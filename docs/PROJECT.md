@@ -16,6 +16,32 @@ Decisions (Wira, 2026-12-20):
   `ac6730b3041a3a05b62ec6a033e9447f7dc87171751c19704ee10d7eb0093cb6`).
 - Scratch data and per-WP work: `/mnt/IA_LAB/agentes/loly/work/`.
 
+## Fidelity and improvement policy
+
+`loly` is **not** a 100% clone of the original, unlike `nanozip-re`: fidelity is required
+for the **format** and for reading original streams, but the original's defects and
+limitations must **not** be reproduced, and improvements are welcome.
+
+- **Decoder**: must decode every valid stream produced by the original `lolz v22c4b`
+  byte-exact. On malformed/damaged input, do the safe thing (clean error, no crash, no
+  memory bug, no out-of-bounds read); do not reproduce the original's crashes, uninitialised
+  reads or garbage output.
+- **Encoder**: must emit valid format that the original decoder (and loly) can read.
+  It does **not** have to produce byte-identical streams to the original encoder. If a loly
+  level compresses better than the original's same level on some or all inputs (e.g. level 1
+  smaller everywhere), keep the improvement; never degrade loly to match the original.
+  Where output bytes must be compared for format correctness, the test is "original decoder
+  reconstructs the input", not "archive bytes equal".
+- **CLI/messages/exit codes**: follow the project's clean design and safety conventions;
+  keeping the original's switches accepted is useful for drop-in use, but its exact console
+  text, bugs and quirks are not a goal.
+- **Compatibility direction**: an original-encoded stream must decode with loly, and a
+  loly-encoded stream should be validated against the original decoder as an oracle so
+  the format stays interchangeable within v22c4b.
+- The original binaries are useful as an **oracle**: for decode output correctness, for
+  probing the format, and for checking that our encoder output is accepted by the original.
+  They are not a specification of intended defects.
+
 ## What lolz is
 
 - Proprietary, closed-source general-purpose compressor from **ProFrager**
