@@ -178,6 +178,27 @@ are open (WP3).
   `-pc[0..4]` (2, ignored with detect), `-dmXY` (34: X 0..3, Y 0..4), `-gmXY` (00: X 0..2,
   Y 0..1).
 
+## Reverse-engineering status (2026-12-20)
+
+- **Wave 1 complete**: `docs/re/decoder-map.md` (decoder structure, header bitfields,
+  routines), `docs/re/x86-and-cls.md` (x86 check + CLS v0.10 protocol), `docs/re/stream-format.md`
+  (empirical framing/header matrix), `docs/re/encoder-options.md` (packer CLI/options,
+  config struct, header emission, detection).
+- **Wave 2 complete**:
+  - `docs/re/entropy.md` — adaptive byte-renormalised rANS (14/15/16-bit models, threshold
+    models, primitives, resets, extracted tables; Python prototype validated on WP3 samples).
+  - `docs/re/lz-core.md` — core LZ token grammar/state machine, 16 match classes, model
+    buffer layouts, static tables, cm=0 vs cm=1 differences, C-ready pseudocode.
+  - `docs/re/detect-models.md` — detection chunk/type/aux wire mapping, context dispatch,
+    DXT/raw special models, flags, width hint; Python header parser validated on samples.
+  - `docs/re/ldmf-blocks.md` — exact mtt0/mtt1 framing, round-robin record order, ldmf blob
+    format/state machine/VM temp spill, encoder-side layout; bit-exact ldmf emulator.
+- **Shared artifacts** (not committed; under `/mnt/IA_LAB/agentes/loly/work/`): `pseudo_x64/`
+  (606 Ghidra pseudocode files of decoder), `pseudo_pack/` (849 of packer), `wp1/` disasm,
+  `wp3/samples/`, `wp5/tables/`, `wp6/`, `wp7/tables/`, `wp8/` prototypes.
+- **Next**: architecture/skeleton in FreePascal + C, decoder implementation, differential
+  test harness vs Wine oracle, CLI (`a`/`x`/`t`/`info`/`bench`/`selftest`), then encoder.
+
 ## References
 
 - Resource: https://krinkels.org/resources/lolz.264/ (description, changelog, history;
