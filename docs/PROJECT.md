@@ -213,6 +213,10 @@ Agent rules:
 - One agent = one WP; write only your own deliverable file and scratch dir. Do not commit,
   push, tag or release (Wira's OK is required). Do not run or modify the reference binaries.
 - Do not use shared `mcp__rea__` tooling unless assigned WP1; it is a single shared session.
+- Shared offline Ghidra pseudocode export for `cls-lolz_x64.exe` (all 606 analyzable
+  functions, Wave 2 onward): `/mnt/IA_LAB/agentes/loly/work/pseudo_x64/functions/0xVA.c`
+  with `decompile-index.json`; read-only, no REA needed. Use `objdump`/`r2` CLI and
+  `/mnt/IA_LAB/agentes/loly/work/wp1/dis.txt` for raw instructions.
 - Record commands/samples/hashes as evidence; keep report concise and reproducible.
 - Best effort: reverse engineering can be slow; rank findings by confidence and leave
   explicit open questions.
