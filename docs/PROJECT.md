@@ -15,6 +15,7 @@ Decisions (Wira, 2026-12-20):
   (extracted from `/home/forum/git/loly/lolz22c4b.7z`, sha256
   `ac6730b3041a3a05b62ec6a033e9447f7dc87171751c19704ee10d7eb0093cb6`).
 - Scratch data and per-WP work: `/mnt/IA_LAB/agentes/loly/work/`.
+- Versioning: **`x.y.z`** (SemVer style).
 
 ## Fidelity and improvement policy
 
