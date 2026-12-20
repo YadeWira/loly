@@ -1,0 +1,10 @@
+credenciales.md
+handoff.md
+handoff*.md
+*.7z
+ref/
+work/
+*.o
+*.ppu
+*.exe
+*.dll
