@@ -42,6 +42,32 @@ limitations must **not** be reproduced, and improvements are welcome.
   probing the format, and for checking that our encoder output is accepted by the original.
   They are not a specification of intended defects.
 
+## CLI modernization (decided 2026-12-20)
+
+The original command line leaves much to be desired (two separate binaries for compress and
+decompress, cryptic glued options, dead/ignored options, no proper help/version, mixed
+settings dump and progress, unclear exit codes, no JSON/stats, no safe overwrite policy).
+`loly` will have a **modern CLI**, aligned with the pack-algorithm / c-ex family
+conventions, in a single multiplatform binary:
+
+- Workflow commands adapted to a raw codec: `a` (compress), `x` (decompress), `t` (test),
+  `info`/`list` (inspect stream header/parameters), `bench`, `selftest`, `--version`,
+  `--help`/`-h`.
+- Clean switches with `=` or a separate value (never glued): `--output-dir`, `-f/--force`,
+  `-th N/--threads=N`, `--max-output=SIZE`, `--no-verify`, `--no-sync`,
+  `--clean-temps`, `-n/--dry-run`, `-q/--quiet`, `--stats`, `--json`, `--`, and readable
+  names for the codec parameters instead of `-d64m`, `-mtt0:mt3:d64m`, `-dm34`, etc.
+- Exit codes: 0 ok, 1 file error, 2 usage error, 3 internal bug (same as the family).
+- Safety: decode output verified before publishing; write to a temporary file, fsync and
+  rename; never overwrite without `-f`; `--max-output` guards the decoder; clean handling of
+  signals/temp files.
+- Multithreading UX improved (e.g. `d` auto-detects the thread/block requirements from the
+  stream header instead of making the user match the encoder's `-mtt0` thread count).
+- **Legacy compatibility layer** kept separate (e.g. a compat subcommand/binary and
+  `CLS.ini`/`arc.ini` support) so FreeArc/unarc/Inno Setup and existing scripts that invoke
+  `lolz_x64.exe` / `cls-lolz_x64.exe` positionally can drop in loly without changes. The
+  modern CLI itself does not reproduce the original's console quirks.
+
 ## What lolz is
 
 - Proprietary, closed-source general-purpose compressor from **ProFrager**
