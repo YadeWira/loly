@@ -54,6 +54,23 @@ compatibility promise; item order/scope can change with Wira's priorities. Only 
 - **Streaming stdin/stdout** and pipes for the modern CLI.
 - **Public library/API** beyond the C ABI: documented C/Pascal library package, examples;
   later optional codec plugins/integration (FreeArc-ex / zpaq-std / 7-Zip) if wanted.
+- **Optional srep/OSREP dedup pipeline (design agreed with Wira, 2026-12-21; WP40 after
+  the container)**: an opt-in pipeline/container layer (own magic and metadata, not a raw
+  v22c4b stream) recording filter `none`/`osrep`/`srep`, method, parameters and version.
+  Compression runs dedup -> lolz v22c4b; decompression runs lolz decode -> inverse dedup
+  -> original; `t` verifies the full pipeline, `info`/`list` show the active filter,
+  writes stay atomic/temp-clean/cancellable and deterministic with the same params/seed.
+  Raw `.lly`/`.loly`/`.lolz` streams remain unchanged pure v22c4b (no filter inside).
+  - **OSREP** (MIT, omega-srep): embed in-process via its Pascal/C units (`osrep_cli.pas`,
+    `osrep_m6.pas`, `libosrep`/`osrep_run`; formats v6/v7, `-m6` default), no external
+    binary, self-contained decode.
+  - **SREP** ("All rights reserved", sources not redistributable): optional external
+    driver (`srep64`/`srep.exe` next to loly or in `PATH`, configurable path) or
+    `libsrep.so`/`srep.dll` (3.97+), require 3.94+ (3.93a can emit undecodable archives),
+    clear error/fallback when absent; decoding needs the SREP driver/library too.
+  - Start per-entry in the folder container; optional whole-tree solid mode later;
+    benchmark ratio/speed against loly `ldmf`. Reading ytool `.ytp` containers is a
+    separate scope (ytool container + precompressor codecs), not included here.
 
 ### Encoder optimizations (beyond 0.2.0)
 

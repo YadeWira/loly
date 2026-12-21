@@ -21,9 +21,10 @@ Decisions (Wira, 2026-12-20):
   are cleanly rejected.
 - Future ideas/backlog (after 0.2.0): see `docs/ROADMAP.md` (live progress bar/details
   planned for 0.3.0; folder/directory compression and extraction, split volumes,
-  multi-file container, encoder/decoder tuning, CLS Windows, optional non-v22c4b
-  extensions). Folder/directory support and progress reporting were explicitly requested
-  by Wira on 2026-12-21.
+  multi-file container, optional srep/OSREP dedup pipeline, encoder/decoder tuning, CLS
+  Windows, optional non-v22c4b extensions). Folder/directory support, progress reporting
+  and the srep/OSREP pipeline design were explicitly requested/agreed with Wira on
+  2026-12-21.
 - File extension policy (Wira, 2026-12-21): loly's default compressed-output extension
   is **`.lly`**; **`.loly`** is also accepted as an alias/input suffix; original **`.lolz`**
   streams remain accepted for decompression/test/inspection. loly does not promise forever
