@@ -290,7 +290,8 @@ Nonzero row contents (complete dump in `tables/dec_ctxrows_5b40.bin`):
 | 8 (bc5) | all zero -> ctx 0 -> `5ac0[0]=0x63` | no special model; type 8 is not produced by v22c4b detector |
 | 12..15 | 15 contexts each: `0x01..0x02`, `0x03..0x06`, `0x07..0x0e`, `0x0f..0x1e` -> all `0x63` | o1 model position-mod-2/4/8/16 context classes (masks 1/3/7/15) |
 | 32..36 | ph0 `0x41..0x48 -> 9..13`; rest `0x42..0x44 -> 0x63` | float0..4 detector classes; states 9..13 have no decoder handler; never emitted |
-| 0x24 (clamped >=0x24, incl 0x3e) | ph0 `0x48 -> 13`, phases1..3 `0x42,0x43,0x44 -> 0x63` | fallback row for no-detection pseudo-type 0x3e; initial mask from `pc` applies |
+| 0x24 (clamped >=0x24, except 0x3e) | ph0 `0x48 -> 13`, phases1..3 `0x42,0x43,0x44 -> 0x63` | fallback row for types >=0x24 (not produced by v22c4b) |
+| 0x3e (packer -dt0 pseudo-type) | uses the fixed 16-context row `0x0f` (`0x0f..0x1e`), literal-only (no second outcome bit, like sentinel states) | **WP14 correction**: original decoder clamps to 0x24 and crashes; packer encodes with row 0x0f, so decoder must special-case `typ == 0x3e` to decode `-dt0` streams with `pc >= 3`; see `refdec-notes.md` §1.10 and `fuzz-notes.md` §1 |
 
 Exact `5ac0` non-sentinel entries:
 `[0x1f]=2,[0x23]=3,[0x27]=4,[0x2f]=0,[0x31]=1,[0x37]=5,[0x38]=6,[0x3a]=7,

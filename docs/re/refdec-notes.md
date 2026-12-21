@@ -270,21 +270,25 @@ decode is now byte-exact.
 ### 1.10 `-dt0` type 0x3e and states 9..13 (packer-compatible literal path)
 
 With detection disabled (`-dt0`) the packer emits chunks of type 0x3e. The
-main decoder clamps the type to 0x24, whose context row maps phase 0 to context
-0x48 -> `state_id = 13`; phases 1..3 map to 0x63 sentinel. The original decoder
-reads the second outcome bit for every `state_id < 99` and then has no switch
-case for states 9..13 (default 0x14002a620, which loops without making progress
-— hence the original decoder page-faults/timeouts on `-dt0` streams; the
-official corpus marks those 4 streams `oracle_unpack=crash` but still expects a
-reference decoder to recover the input bytes).
+original main decoder clamps the type to 0x24, whose context row maps phase 0
+to context 0x48 -> `state_id = 13`; phases 1..3 map to 0x63 sentinel. The
+original decoder reads the second outcome bit for every `state_id < 99` and
+then has no switch case for states 9..13 (default 0x14002a620, which loops
+without making progress — hence the original decoder page-faults/timeouts on
+`-dt0` streams; the official corpus marks those 4 streams `oracle_unpack=crash`
+but still expects a reference decoder to recover the input bytes).
 
-The packer, however, treats `state_id > 8` like the literal-only sentinel: it
-does **not** encode the second binary outcome bit for those contexts. Changing
-the token decision to read the second bit only when `sid != 99 and sid <= 8`
-makes all four `-dt0` fixtures decode byte-exact (`opt_dxt1_32k_dt0`,
-`opt_mixed64k_dt0`, `opt_mixed64k_dt0_pc0`, `opt_raw16_32k_dt0`), and leaves
-all normal streams unaffected. Detect-models.md §2.3/§2.1 should note this
-packer/decoder asymmetry and that states 9..13 are literal-only in practice.
+The packer, however, **encodes** type 0x3e with the fixed 16-context literal
+row `ROWS_5B40[0x0f]` (contexts `0x0f..0x1e`), not the clamped 0x24 row, and
+treats `state_id > 8` like the literal-only sentinel: it does **not** encode
+the second binary outcome bit for those contexts. The reference decoder
+therefore uses `row_off = (0x0f if typ == 0x3e else min(typ, 0x24)) * 16` and
+reads the second bit only when `sid != 99 and sid <= 8`. With both rules all
+`-dt0` fixtures and the `-pc3`/`-pc4` probes decode byte-exact; the row-0x24
+clamp alone desyncs rANS when `pc >= 3` (WP14 `fz_0050`, `fz_0095`; see
+`docs/re/fuzz-notes.md`). Detect-models.md §2.1/§2.3/§4.3 should note this
+packer/decoder asymmetry (type 0x3e uses the 0x0f row) and that states 9..13
+are literal-only in practice; normal streams are unaffected.
 - Missing-terminator tolerance: after at least one complete data record, 1..3
   missing zero bytes of the 32-bit terminator are tolerated (matching the edge
   fixtures). Any other truncation, or a data record exceeding the common-header

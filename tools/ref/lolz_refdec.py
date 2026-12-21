@@ -5040,7 +5040,9 @@ class DecoderState:
         dict_bytes = self.dict_bytes
         cm = self.params['cm']
         mask = self.ctx_mask
-        row_off = (typ if typ < 0x24 else 0x24) * 16
+        # Type 0x3e (packer -dt0 pseudo-type) uses the packer's fixed 0x0f..0x1e
+        # context row, not the clamped 0x24 fallback (WP14 fuzz/feature probes).
+        row_off = (0x0F if typ == 0x3E else (typ if typ < 0x24 else 0x24)) * 16
         hist = self.hist
         lit_state = self.lit_state
         ppos_start = self.ppos
