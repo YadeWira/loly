@@ -217,14 +217,44 @@ reported as an error (exit 1) and no output is created.
   with the same loly encoder options/threads the container output is
   deterministic (tested by `tests/cli/srep_smoke.sh`). SREP output
   determinism follows the SREP driver/version.
-- Ratio sanity on the small loly fixtures: OSREP adds its `.osr` stream
-  overhead plus container metadata, so on already highly-compressible data
-  the filtered container can be larger than an unfiltered `.lly` (e.g.
-  `text_16k.bin`: raw 4804 B vs OSREP container 5201 B; `rep.bin` repetitive
-  raw `loly` 226 B vs OSREP container 596 B; `random_16k.bin`: 16426 B vs
-  16920 B). loly's own `ldmf` already captures the long-range repeats in
-  these samples; OSREP is optional and primarily useful as a preprocessor for
-  data where its whole-input match index helps more than its stream overhead.
+- Ratio sanity on the small committed fixtures (current 0.3.0 measurements;
+  see [FILTERS-BENCH.md](FILTERS-BENCH.md) for all 28): OSREP adds its `.osr`
+  stream overhead plus container metadata, so on already highly-compressible
+  data the filtered container can be larger than an unfiltered `.lly` (e.g.
+  `text_16k.bin` fixture: raw L3 4,775 B vs OSREP default 5,189 B / SREP
+  `-m3` 5,126 B; `zero_64k.bin`: 77 B vs 484 B / 448 B; `random_16k.bin`:
+  16,414 B vs 16,908 B / 16,832 B; `onebyte_16k.bin`: 47 B vs 497 B /
+  454 B).  Every one of the 28 fixtures was larger filtered than raw L3;
+  loly's own `ldmf` already captures the long-range repeats in these
+  samples, and OSREP/SREP are optional preprocessors mainly for data where
+  their whole-input match index helps more (e.g. large repetitive/tiled
+  cases where the measured containers were 56-68% smaller).
+
+## Benchmark
+
+`tools/bench/bench_filters.py` and
+[FILTERS-BENCH.md](FILTERS-BENCH.md) measure raw `.lly` vs OSREP/SREP `.llyc`
+containers on the 28 committed fixture inputs plus 6 deterministic generated
+large cases (48 MiB far repeats, 16 MiB near repeats, 2 MiB text, 8 MiB DXT1-
+like, 8 MiB raw32-like, 8 MiB random; 95,056,261 input bytes total, 7.33 min).
+Summary (2026-12-21, loly 0.3.0, OSREP 0.0.23, SREP 3.96): filters shrank
+`gen_near_rep_16m` by ~67% (5,499 B raw L3 -> 1,782-1,859 B), tiled
+`gen_raw_8m` by ~54-61% (2,745 B -> 1,079-1,266 B), and `gen_rep_far_48m`
+(far repeats) by ~4.5-5.3% (277,611 B -> 262,764-265,221 B, raw L1 275,530 B),
+and encode was faster on the near/tiled repetitive cases because less data
+reached loly.  On all 28 fixtures (raw L3 136,515 B vs 155,108-157,766 B filtered),
+DXT-like (3,607 B -> 5,329-5,872 B), text (485,925 B -> 486,357-487,438 B)
+and random (8,388,644 B -> 8,389,069-8,393,249 B) filters only added
+container/filter overhead.  Filtered decode was 0.6-1.5 s for 8-16 MiB
+repetitive cases and 3.4-7.7 s for 48 MiB (vs 29-105 ms raw decode; SREP also
+spawns an external process per transform, ~50-70 ms on fixtures).  Default
+OSREP (`minlen=512,align=16,block=8M,digest=off`) was slightly better than
+`minlen=64,align=1,block=64K` on 48 MiB long repeats, while `digest=on` only
+added bytes; default SREP `-m3` was faster than `-m3 -l64` overall and
+`-l64` only helped 48 MiB far repeats by 0.17%.  All 238 case x variant
+combinations round-tripped byte-exact with `loly x` and passed `loly t`;
+full tables, commands and caveats (single-run, load 6-28, synthetic corpus)
+are in [FILTERS-BENCH.md](FILTERS-BENCH.md).
 
 ## Tests
 

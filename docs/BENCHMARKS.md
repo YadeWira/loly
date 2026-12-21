@@ -1,71 +1,71 @@
-# Benchmarks: loly vs original lolz v22c4b (current main)
+# Benchmarks: loly vs original lolz v22c4b (current main, 0.3.0)
 
-Reproducible benchmark suite in `tools/bench/` and the measurement campaign
-run on the shared host `pcforum` on 2026-12-21 (UTC), for the v0.2.0 codec
-snapshot (Wave 11: C optimal parser, C detection models, C ldmf encoder,
-`--threads` multithreading / `mtt0`+`mtt1`, native FPC legacy compatibility
-layer).  The detailed tables below are that v0.2.0 campaign; v0.3.0 adds the
-WP38 encoder ratio candidate (encoder corpus quick 0.70898 -> 0.70851, full
-0.18547 -> 0.18524, ~1.2x encode time, 0 regressions) and WP39 decoder
-hot-path speedups (~2.3x-4.4x faster large-stream decode, byte-identical), so
-re-run the suite for fresh 0.3.0 numbers. Raw results are saved in the WP31
-scratch work directory:
+Reproducible benchmark suite in `tools/bench/` and a fresh measurement
+campaign run on the shared host `pcforum` on 2026-12-21 (UTC) for current
+main at commit `9c3868e4265af3bde61eed70da4b4bdc801cbfe9` (branch
+`wp42-bench`; version `0.3.0`; includes WP38 encoder model-context/ldmf
+improvements, WP39 decoder fast paths, WP40 `.llyc` OSREP/SREP filters and
+filter progress/cancellation commits).  The entire 35-case suite including
+the original packer/decoder under Wine was re-run with the same corpus,
+levels, variants, run counts, and commands as the historical v0.2.0
+campaign.  Filter benchmarking is separate: see [FILTERS-BENCH.md](FILTERS-BENCH.md).
 
-- `/mnt/IA_LAB/agentes/loly/work/wp31/bench/bench_report.json`
-- `/mnt/IA_LAB/agentes/loly/work/wp31/bench/bench_report.md`
-- `/mnt/IA_LAB/agentes/loly/work/wp31/bench/streams/<case>/<variant>.lolz`
-- `/mnt/IA_LAB/agentes/loly/work/wp31/supplement/supplement.json` (mtt1
-  multi-block `--block-size=2M` spot check, 2 cases)
+Fresh raw results (saved outside the repository as the work directory):
+
+- `/tmp/loly-wp42-bench/bench/bench_report.json`
+- `/tmp/loly-wp42-bench/bench/bench_report.md`
+- `/tmp/loly-wp42-bench/bench/streams/<case>/<variant>.lolz`
+- `/tmp/loly-wp42-bench/bench/run.log` (full console log)
+- `/tmp/loly-wp42-bench/loly-snapshot` (binary copy timed; never rebuilt during the run)
+- `/tmp/loly-wp42-bench/bench-start.txt`, `/tmp/loly-wp42-bench/bench-end.txt`
+
+Historical v0.2.0 raw results remain untouched under
+`/mnt/IA_LAB/agentes/loly/work/wp31/bench/` and
+`/mnt/IA_LAB/agentes/loly/work/wp31/supplement/`.
 
 ## Environment and measured build
 
-- **Date (UTC):** 2026-12-21, campaign started 13:08:06 UTC.
+- **Date (UTC):** 2026-12-21, campaign started 19:55:32 UTC, finished
+  ~20:10:33 UTC (~15 min wall clock including Wine oracle work).
 - **Host/kernel:** `pcforum`, Linux `6.12.122+deb13-amd64`, x86_64.
 - **CPU:** Intel Xeon E5-2697A v4 @ 2.60 GHz, 64 logical CPUs.
 - **RAM:** 157.1 GiB (`MemTotal` 164,702,556 KiB).
-- **Load average (start/end):** `16.31 21.43 21.90` / `17.90 18.10 19.75`
-  (shared machine, other agents active; lower than the previous campaign's
-  ~39-42, so timings are not directly comparable across campaigns).
+- **Load average (start/end):** `3.44 3.54 3.42` / `7.30 5.86 4.70`
+  (shared machine; lower than the historical v0.2.0 campaign's ~16-22, but
+  other agents became more active near the end).
 - **loly:** snapshot of `build/loly` copied at campaign start to
-  `/mnt/IA_LAB/agentes/loly/work/wp31/loly-snapshot` (never rebuilt during
-  the run, so a concurrent audit rebuild could not change it).
-  - sha256: `97cea8f5b9f161dd7884c247fcf303c72991fba0ad516f79f39a07c15c7601de`
-  - version at measurement time: `loly 0.1.0 (lolz v22c4b stream format)`, codec core
-    `0.1.0 (capabilities: decode encode inspect)`; released as 0.2.0 (same codec, only
-    the version strings changed), FreePascal 3.2.2 release.
-  - git HEAD: `d3d19d8565495da984268985e78993a3f433ba9d`.
-  - Behavior of this snapshot: `--threads 1` gives the deterministic
-    single-stream baseline; `--threads 4` (`mtt0`) splits into up to 4
-    independent per-thread streams (`mt=4` in 32 cases; input-clamped to
-    `mt=1` on 0/1-byte inputs and `mt=2` on the 2-byte input);
-    `--lmode=1 --threads 4` stores `lmode=1, ldmf=0, threads=4` but the
-    default block-size resolution yields one block on this whole corpus (see
-    multithreading section).
+  `/tmp/loly-wp42-bench/loly-snapshot`.
+  - sha256: `e250171a6eb33df0447b3d23c507e1473923b94c616a19e25e56249d3952484d`
+  - version: `loly 0.3.0 (lolz v22c4b stream format)`, codec core
+    `0.3.0 (capabilities: decode encode inspect)`, FreePascal 3.2.2,
+    x86_64-Linux release.
+  - git HEAD: `9c3868e4265af3bde61eed70da4b4bdc801cbfe9`.
 - **Wine:** `wine-10.0 (Debian 10.0~repack-6)`.
 - **Original binaries:** `tools/oracle/oracle.sh` -> lolz v22c4b
-  (`lolz_x64.exe`, `cls-lolz_x64.exe`); printed banner
-  `lolz v22c4b [Dec 30 2018  16:44:58]`.
+  (`lolz_x64.exe`, `cls-lolz_x64.exe`); report banner field null as before.
 - **Oracle Wine startup baseline:** `oracle.sh version` run twice at start,
-  min **2259.1 ms** (runs 2440.2 / 2259.1 ms).  This is included in all
-  original packer/decoder times below.  (`--version`-style invocation exits
-  255 here, so the report's captured banner field is null; the banner text
-  above was observed directly.)
+  min **2483.6 ms** (runs 2483.6 / 2517.1 ms).  Included in all original
+  packer/decoder times below.
 - **Python:** 3.13.5.
+
+**Cross-campaign timing caveat:** the host state differed from the v0.2.0
+campaign (13:08:06 UTC, load ~16-22, Wine baseline 2259.1 ms).  Original
+Wine pack/unpack totals in this run are ~1.45-1.9x slower than the historical
+totals (e.g. `orig_default` pack 59.86 s vs 41.14 s; oracle unpack 42.88 s
+vs 22.71 s), while loly L1 encode is faster (2.65 s vs 3.20 s).  Do not
+compare absolute wall times across campaigns as if they were controlled;
+stream sizes/ratios are deterministic and directly comparable.
 
 ## Suite and commands
 
-Scripts:
+Scripts (unchanged by this wave):
 
-- `tools/bench/compare_lolz.py` — stdlib-only orchestrator, now with
-  `--threads`, `--ldmf-off-level`, `--mt-level`, `--mt-threads`, and
-  repeatable `--variant NAME=ARGS` / `--variant-label NAME=LABEL` in
-  addition to `--levels`, `--corpus`, `--filter`, `--runs`, `--oracle`/`--no-oracle`,
-  `--no-oracle-verify`, `--work-dir`, `--json-out`, `--md-out`, ...;
+- `tools/bench/compare_lolz.py` — stdlib-only orchestrator;
 - `tools/bench/compare_lolz.sh` — wrapper invoking `python3 -I`;
-- `tools/bench/README.md` — full option/corpus reference.
+- `tools/bench/README.md` — full option/corpus reference (unchanged);
+- `tools/bench/bench_filters.py` — separate OSREP/SREP filter benchmark.
 
-Exact command templates timed by the suite (paths and options recorded per
-case in the JSON report):
+Exact command templates timed by the suite:
 
 ```sh
 # loly encode, timed with verification/fsync disabled:
@@ -78,16 +78,16 @@ tools/oracle/oracle.sh pack in.bin out.lolz <orig-opts>
 tools/oracle/oracle.sh unpack in.lolz out.bin
 ```
 
-Campaign command:
+Campaign command actually run:
 
 ```sh
 tools/bench/compare_lolz.sh \
   --corpus full --levels 1,3,5 --threads 1 \
   --detect-off-level 3 --ldmf-off-level 3 --mt-level 3 --mt-threads 4 \
-  --loly /mnt/IA_LAB/agentes/loly/work/wp31/loly-snapshot \
-  --work-dir /mnt/IA_LAB/agentes/loly/work/wp31/bench \
-  --json-out /mnt/IA_LAB/agentes/loly/work/wp31/bench/bench_report.json \
-  --md-out   /mnt/IA_LAB/agentes/loly/work/wp31/bench/bench_report.md \
+  --loly /tmp/loly-wp42-bench/loly-snapshot \
+  --work-dir /tmp/loly-wp42-bench/bench \
+  --json-out /tmp/loly-wp42-bench/bench/bench_report.json \
+  --md-out   /tmp/loly-wp42-bench/bench/bench_report.md \
   --timeout 600
 ```
 
@@ -103,120 +103,91 @@ loly variants measured (all pass explicit `--threads`):
 | `loly_l3_t4` | `--level=3 --threads=4` | `mtt0` 4 streams |
 | `loly_l3_mtt1_t4` | `--level=3 --lmode=1 --threads=4` | `mtt1` independent blocks |
 
-Original packer variants measured:
-
-| variant | options | cases |
-|---|---|---|
-| `orig_default` | `-mt1 -d16m` (oracle wrapper default) | 13-case oracle subset |
-| `orig_ldmf0` | `-mt1 -d16m -ldmf0` | 13-case oracle subset |
-| `orig_ldmf1` | `-mt1 -d16m -ldmf1` | `fix_mixed_64k`, `gen_mixed_1m` |
-| `orig_mtt0_mt3_d64m` | `-mtt0 -mt3 -d64m` | `fix_mixed_64k`, `gen_mixed_1m` |
-| `orig_mtt1` | `-mtt1 -mt1 -d16m` | `fix_mixed_64k`, `fix_text_64k` |
+Original packer variants measured: `orig_default` (`-mt1 -d16m`) and
+`orig_ldmf0` (`-mt1 -d16m -ldmf0`) on the 13-case oracle subset; plus
+`orig_ldmf1` (`-mt1 -d16m -ldmf1`), `orig_mtt0_mt3_d64m`
+(`-mtt0 -mt3 -d64m`) and `orig_mtt1` (`-mtt1 -mt1 -d16m`) on their
+2-case special subsets.
 
 Corpus: **35 cases**, 14,315,909 input bytes total: all 28 committed
 `tests/fixtures/inputs/*.bin` (read-only) plus 7 deterministic generated
 inputs (`gen_text_1m`, `gen_mixed_1m`, `gen_zero_1m`, `gen_repeat_1m`,
-`gen_random_1m`, `gen_text_4m`, `gen_mixed_4m`) = 35 cases.  The oracle
-subset is the same 13 cases as the previous report: 8 content/size fixtures
-(`fix_text_64k`, `fix_mixed_64k`, `fix_structured_64k`, `fix_exe_16k`,
-`fix_raw32_64k`, `fix_dxt1_32k`, `fix_dxt5_16k`, `fix_random_64k`), 4
-generated 1 MiB cases (`gen_text_1m`, `gen_mixed_1m`, `gen_repeat_1m`,
-`gen_zero_1m`), and `gen_mixed_4m`.
+`gen_random_1m`, `gen_text_4m`, `gen_mixed_4m`).  Oracle subset: 13 cases
+(8 content/size fixtures, 4 generated 1 MiB cases, `gen_mixed_4m`).
+Original-decoder acceptance subset: 7 representative cases (`fix_text_64k`,
+`fix_mixed_64k`, `fix_raw32_64k`, `fix_dxt1_32k`, `gen_text_1m`,
+`gen_mixed_1m`, `gen_mixed_4m`) x 7 loly variants = 49 checks.
 
-Timing methodology:
+Timing methodology is unchanged: loly encode/decode wall time = best of 3
+runs for inputs <= 2 MiB, best of 1 run for the two 4 MiB inputs, fresh CLI
+processes with `--no-verify --no-sync` (encode) / `--no-sync` (decode);
+original packer/decoder = single run under Wine including startup.  Every
+stream is decoded and compared by size + SHA-256; Python refdec is not timed.
 
-- loly encode/decode wall time = **best of 3 runs** for inputs <= 2 MiB and
-  **best of 1 run** for the two 4 MiB inputs; every run is a fresh CLI
-  process with `--no-verify --no-sync` (encode) and `--no-sync` (decode), so
-  codec + CLI work is measured separately from round-trip verification and
-  fsync.  Warm caches; no explicit warm-up run.  Decode is always
-  single-threaded (the CLI derives `mtt0` stream count / `mtt1` block count
-  from the stream header).
-- Original packer/decoder = **single run** under Wine, including Wine
-  process startup and Windows path overhead; `oracle.sh version` was run
-  twice at the start as a startup baseline.
-- Every stream is decoded and compared by size + SHA-256 against the input:
-  loly streams by `build/loly x`, original streams by both `build/loly x`
-  and `oracle.sh unpack`.  loly streams on 7 representative cases
-  (`fix_text_64k`, `fix_mixed_64k`, `fix_raw32_64k`, `fix_dxt1_32k`,
-  `gen_text_1m`, `gen_mixed_1m`, `gen_mixed_4m`) are also unpacked by the
-  original decoder for EVERY loly variant (7 x 7 = 49 checks).
-- Every input's SHA-256 is checked before and after the case; no input was
-  modified.  All **245** loly encodes/decodes (35 cases x 7 variants) verified
-  byte-exact; all **32** original-packed streams (26 default/ldmf0 + 6
-  special-variant streams) decoded byte-exact with both loly and the original
-  decoder; all **49/49** original-decoder acceptance checks passed.  The
-  Python reference decoder (`tools/ref/lolz_refdec.py`) is **not** used for
-  timing.
-- Oracle calls use relative filenames from a scratch cwd because the
-  original decoder rejects Unix-absolute paths; `oracle.sh` serializes Wine
-  calls with `flock`.
+Verification outcome: **0 failures**; all **245** loly streams (35 cases x 7
+variants) round-tripped byte-exact with `loly x`; all **32** original-packed
+streams (26 default/ldmf0 + 6 special-variant streams) decoded byte-exact
+with both `loly x` and the original decoder; all **49/49** original-decoder
+acceptance checks passed; no input was modified.
 
-## Summary: aggregate stream sizes and times
+## Summary: aggregate stream sizes and times (fresh current main)
 
 loly variants over all **35 cases / 14,315,909 input bytes**:
 
 | variant | cases | input B | stream B | ratio | encode total | encode mean | decode total | decode mean |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `loly_l1` (L1, t1) | 35 | 14,315,909 | 3,667,390 | 25.618% | 3.20 s | 91.4 ms | 1.32 s | 37.7 ms |
-| `loly_l3` (L3, t1) | 35 | 14,315,909 | 3,534,681 | 24.691% | 23.66 s | 675.9 ms | 1.41 s | 40.3 ms |
-| `loly_l5` (L5, t1) | 35 | 14,315,909 | 3,456,249 | 24.143% | 85.83 s | 2.45 s | 1.42 s | 40.7 ms |
-| `loly_l3_dt0` (L3 detect-off, t1) | 35 | 14,315,909 | 3,640,124 | 25.427% | 20.29 s | 579.7 ms | 1.43 s | 40.9 ms |
-| `loly_l3_ldmf0` (L3 ldmf-off, t1) | 35 | 14,315,909 | 3,534,278 | 24.688% | 23.49 s | 671.1 ms | 1.32 s | 37.7 ms |
-| `loly_l3_t4` (L3, mtt0, t4) | 35 | 14,315,909 | 3,577,580 | 24.990% | 8.05 s | 229.9 ms | 2.06 s | 58.8 ms |
-| `loly_l3_mtt1_t4` (L3, lmode=1, t4) | 35 | 14,315,909 | 3,534,270 | 24.688% | 24.55 s | 701.4 ms | 1.36 s | 38.8 ms |
+| `loly_l1` (L1, t1) | 35 | 14,315,909 | 3,667,390 | 25.618% | 2.65 s | 75.8 ms | 669.6 ms | 19.1 ms |
+| `loly_l3` (L3, t1) | 35 | 14,315,909 | 3,533,876 | 24.685% | 41.88 s | 1.20 s | 691.7 ms | 19.8 ms |
+| `loly_l5` (L5, t1) | 35 | 14,315,909 | 3,455,543 | 24.138% | 125.01 s | 3.57 s | 692.8 ms | 19.8 ms |
+| `loly_l3_dt0` (L3 detect-off, t1) | 35 | 14,315,909 | 3,638,900 | 25.419% | 36.48 s | 1.04 s | 712.8 ms | 20.4 ms |
+| `loly_l3_ldmf0` (L3 ldmf-off, t1) | 35 | 14,315,909 | 3,533,876 | 24.685% | 41.67 s | 1.19 s | 695.6 ms | 19.9 ms |
+| `loly_l3_t4` (L3, mtt0, t4) | 35 | 14,315,909 | 3,575,233 | 24.974% | 14.40 s | 411.3 ms | 1.29 s | 37.0 ms |
+| `loly_l3_mtt1_t4` (L3, lmode=1, t4) | 35 | 14,315,909 | 3,533,868 | 24.685% | 41.85 s | 1.20 s | 691.3 ms | 19.8 ms |
 
 Original packer/decoder variants (different case subsets; compare only
 within the same subset):
 
 | variant | cases | input B | stream B | ratio | pack total | pack mean | oracle unpack total | oracle unpack mean |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `orig_default` (`-mt1 -d16m`) | 13 | 8,781,824 | 1,421,142 | 16.183% | 41.14 s | 3.16 s | 22.71 s | 1.75 s |
-| `orig_ldmf0` (`-mt1 -d16m -ldmf0`) | 13 | 8,781,824 | 1,420,986 | 16.181% | 39.43 s | 3.03 s | 22.64 s | 1.74 s |
-| `orig_ldmf1` (`-mt1 -d16m -ldmf1`) | 2 | 1,114,112 | 234,256 | 21.026% | 6.77 s | 3.39 s | 3.96 s | 1.98 s |
-| `orig_mtt0_mt3_d64m` (`-mtt0 -mt3 -d64m`) | 2 | 1,114,112 | 238,522 | 21.409% | 5.55 s | 2.78 s | 3.96 s | 1.98 s |
-| `orig_mtt1` (`-mtt1 -mt1 -d16m`) | 2 | 131,072 | 31,903 | 24.340% | 2.14 s | 1.07 s | 1.91 s | 956.2 ms |
+| `orig_default` (`-mt1 -d16m`) | 13 | 8,781,824 | 1,421,142 | 16.183% | 59.86 s | 4.60 s | 42.88 s | 3.30 s |
+| `orig_ldmf0` (`-mt1 -d16m -ldmf0`) | 13 | 8,781,824 | 1,420,986 | 16.181% | 61.64 s | 4.74 s | 42.87 s | 3.30 s |
+| `orig_ldmf1` (`-mt1 -d16m -ldmf1`) | 2 | 1,114,112 | 234,256 | 21.026% | 9.23 s | 4.62 s | 6.67 s | 3.34 s |
+| `orig_mtt0_mt3_d64m` (`-mtt0 -mt3 -d64m`) | 2 | 1,114,112 | 238,522 | 21.409% | 8.29 s | 4.14 s | 6.60 s | 3.30 s |
+| `orig_mtt1` (`-mtt1 -mt1 -d16m`) | 2 | 131,072 | 31,903 | 24.340% | 6.67 s | 3.33 s | 6.88 s | 3.44 s |
 
-The L1/L3/L5/dt0 stream bytes are **identical to the previous report**
-(3,667,390 / 3,534,681 / 3,456,249 / 3,640,124 B); the current main adds the
-threading/ldmf/mtt measurements and the compat layer without changing the
-single-stream ratio baseline.  Absolute timings are lower than the previous
-campaign (L3 23.66 s vs 55.88 s, original pack 41.14 s vs 94.63 s) while the
-host load was ~16-18 rather than ~39-42 and the Wine baseline 2.26 s rather
-than 3.42 s; do not attribute the speed difference to code changes from this
-campaign alone.
+## Paired comparison on the 13-case oracle subset (fresh)
 
-## Paired comparison on the 13-case oracle subset
-
-Same 13 cases (8,781,824 input bytes) for loly and original variants.
-"loly/orig" is the ratio of summed stream bytes; delta is relative to the
-original.  "smaller/equal/larger" counts per-case stream-size outcomes.
-"loly dec (own)" = loly decoding loly streams; "loly dec (orig)" = loly
-decoding original streams; "orig dec" = original decoder under Wine.
-"loly enc" is the subset's summed loly encode time (best-of-runs).
+Same 13 cases (8,781,824 input bytes) for loly and original.  "loly/orig" is
+summed stream bytes ratio; delta relative to original; "smaller/equal/larger"
+counts per-case stream-size outcomes.  "loly dec (own)" = loly decoding loly
+streams; "loly dec (orig)" = loly decoding original streams; "orig dec" =
+original decoder under Wine.
 
 | pair (loly / original) | cases | loly B | orig B | loly/orig | delta | smaller/equal/larger | loly enc | loly dec (own) | loly dec (orig) | orig dec |
 |---|---:|---:|---:|---:|---:|---|---:|---:|---:|---:|
-| `loly_l1` / `orig_default` | 13 | 1,501,822 | 1,421,142 | 1.0568 | +5.68% | 5/0/8 | 1.63 s | 678.6 ms | 641.6 ms | 22.71 s |
-| `loly_l3` / `orig_default` | 13 | 1,485,258 | 1,421,142 | 1.0451 | +4.51% | 7/1/5 | 12.78 s | 708.1 ms | 641.6 ms | 22.71 s |
-| `loly_l5` / `orig_default` | 13 | 1,459,418 | 1,421,142 | 1.0269 | +2.69% | 7/1/5 | 42.56 s | 723.4 ms | 641.6 ms | 22.71 s |
-| `loly_l3_dt0` / `orig_default` | 13 | 1,532,282 | 1,421,142 | 1.0782 | +7.82% | 5/1/7 | 9.29 s | 691.5 ms | 641.6 ms | 22.71 s |
-| `loly_l3_ldmf0` / `orig_default` | 13 | 1,485,102 | 1,421,142 | 1.0450 | +4.50% | 8/0/5 | 12.35 s | 670.1 ms | 641.6 ms | 22.71 s |
-| `loly_l3_t4` / `orig_default` | 13 | 1,507,265 | 1,421,142 | 1.0606 | +6.06% | 0/0/13 | 4.47 s | 964.6 ms | 641.6 ms | 22.71 s |
-| `loly_l3_mtt1_t4` / `orig_default` | 13 | 1,485,102 | 1,421,142 | 1.0450 | +4.50% | 8/0/5 | 12.91 s | 694.8 ms | 641.6 ms | 22.71 s |
-| `loly_l1` / `orig_ldmf0` | 13 | 1,501,822 | 1,420,986 | 1.0569 | +5.69% | 4/0/9 | 1.63 s | 678.6 ms | 566.8 ms | 22.64 s |
-| `loly_l3` / `orig_ldmf0` | 13 | 1,485,258 | 1,420,986 | 1.0452 | +4.52% | 5/0/8 | 12.78 s | 708.1 ms | 566.8 ms | 22.64 s |
-| `loly_l5` / `orig_ldmf0` | 13 | 1,459,418 | 1,420,986 | 1.0270 | +2.70% | 5/0/8 | 42.56 s | 723.4 ms | 566.8 ms | 22.64 s |
-| `loly_l3_dt0` / `orig_ldmf0` | 13 | 1,532,282 | 1,420,986 | 1.0783 | +7.83% | 3/0/10 | 9.29 s | 691.5 ms | 566.8 ms | 22.64 s |
-| `loly_l3_ldmf0` / `orig_ldmf0` | 13 | 1,485,102 | 1,420,986 | 1.0451 | +4.51% | 7/1/5 | 12.35 s | 670.1 ms | 566.8 ms | 22.64 s |
-| `loly_l3_t4` / `orig_ldmf0` | 13 | 1,507,265 | 1,420,986 | 1.0607 | +6.07% | 0/0/13 | 4.47 s | 964.6 ms | 566.8 ms | 22.64 s |
-| `loly_l3_mtt1_t4` / `orig_ldmf0` | 13 | 1,485,102 | 1,420,986 | 1.0451 | +4.51% | 7/1/5 | 12.91 s | 694.8 ms | 566.8 ms | 22.64 s |
+| `loly_l1` / `orig_default` | 13 | 1,501,822 | 1,421,142 | 1.0568 | +5.68% | 5/0/8 | 1.29 s | 275.4 ms | 287.4 ms | 42.88 s |
+| `loly_l3` / `orig_default` | 13 | 1,484,835 | 1,421,142 | 1.0448 | +4.48% | 8/0/5 | 22.70 s | 301.1 ms | 287.4 ms | 42.88 s |
+| `loly_l5` / `orig_default` | 13 | 1,459,093 | 1,421,142 | 1.0267 | +2.67% | 8/0/5 | 51.84 s | 309.8 ms | 287.4 ms | 42.88 s |
+| `loly_l3_dt0` / `orig_default` | 13 | 1,531,655 | 1,421,142 | 1.0778 | +7.78% | 6/0/7 | 16.73 s | 314.5 ms | 287.4 ms | 42.88 s |
+| `loly_l3_ldmf0` / `orig_default` | 13 | 1,484,835 | 1,421,142 | 1.0448 | +4.48% | 8/0/5 | 21.72 s | 306.5 ms | 287.4 ms | 42.88 s |
+| `loly_l3_t4` / `orig_default` | 13 | 1,506,034 | 1,421,142 | 1.0597 | +5.97% | 0/0/13 | 7.94 s | 562.4 ms | 287.4 ms | 42.88 s |
+| `loly_l3_mtt1_t4` / `orig_default` | 13 | 1,484,835 | 1,421,142 | 1.0448 | +4.48% | 8/0/5 | 21.47 s | 296.4 ms | 287.4 ms | 42.88 s |
+| `loly_l1` / `orig_ldmf0` | 13 | 1,501,822 | 1,420,986 | 1.0569 | +5.69% | 4/0/9 | 1.29 s | 275.4 ms | 257.6 ms | 42.87 s |
+| `loly_l3` / `orig_ldmf0` | 13 | 1,484,835 | 1,420,986 | 1.0449 | +4.49% | 8/0/5 | 22.70 s | 301.1 ms | 257.6 ms | 42.87 s |
+| `loly_l5` / `orig_ldmf0` | 13 | 1,459,093 | 1,420,986 | 1.0268 | +2.68% | 8/0/5 | 51.84 s | 309.8 ms | 257.6 ms | 42.87 s |
+| `loly_l3_dt0` / `orig_ldmf0` | 13 | 1,531,655 | 1,420,986 | 1.0779 | +7.79% | 6/0/7 | 16.73 s | 314.5 ms | 257.6 ms | 42.87 s |
+| `loly_l3_ldmf0` / `orig_ldmf0` | 13 | 1,484,835 | 1,420,986 | 1.0449 | +4.49% | 8/0/5 | 21.72 s | 306.5 ms | 257.6 ms | 42.87 s |
+| `loly_l3_t4` / `orig_ldmf0` | 13 | 1,506,034 | 1,420,986 | 1.0599 | +5.99% | 0/0/13 | 7.94 s | 562.4 ms | 257.6 ms | 42.87 s |
+| `loly_l3_mtt1_t4` / `orig_ldmf0` | 13 | 1,484,835 | 1,420,986 | 1.0449 | +4.49% | 8/0/5 | 21.47 s | 296.4 ms | 257.6 ms | 42.87 s |
 
-(loly decode/encode totals repeat across the two original columns because
-they are the same loly streams; the `loly_l3_ldmf0` and `loly_l3_mtt1_t4`
-streams have identical sizes but different framing/headers.)
+Special original pairs (`orig_ldmf1`, `orig_mtt0_mt3_d64m`, `orig_mtt1` on
+their 2-case subsets) are in the generated Markdown report and summarized
+under "Special oracle variants" below; original stream sizes match the
+historical numbers exactly while fresh `loly_l3` deltas are slightly
+smaller (`orig_ldmf1` +4.54%, `orig_mtt0_mt3_d64m` +2.67%, `orig_mtt1`
++0.87%).
 
-## Per-case stream sizes (35 cases)
+## Per-case stream sizes (35 cases, fresh)
 
 `L1` = `--level=1 --threads=1`; `L3` = `--level=3 --threads=1`; `L5` =
 `--level=5 --threads=1`; `dt0` = `--level=3 --detect=off --threads=1`;
@@ -227,263 +198,317 @@ ratio).
 
 | case | input B | L1 | L3 | L5 | dt0 | ldmf0 | L3 t4 | mtt1 t4 | L3 ratio |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fix_dds_dxt1_8320 | 8,320 | 964 | 975 | 975 | 3,148 | 964 | 1,660 | 964 | 11.72% |
-| fix_dxt1_32k | 32,768 | 1,458 | 1,470 | 1,483 | 5,686 | 1,458 | 3,300 | 1,458 | 4.49% |
-| fix_dxt5_16k | 16,384 | 1,115 | 1,127 | 1,127 | 3,134 | 1,115 | 2,195 | 1,115 | 6.88% |
-| fix_elf_16k | 16,384 | 1,406 | 1,384 | 1,384 | 1,384 | 1,372 | 1,970 | 1,372 | 8.45% |
-| fix_exe_16k | 16,384 | 1,391 | 1,369 | 1,369 | 1,369 | 1,357 | 1,931 | 1,357 | 8.36% |
-| fix_mixed_64k | 65,536 | 16,167 | 15,815 | 15,816 | 15,815 | 15,803 | 16,196 | 15,803 | 24.13% |
-| fix_onebyte_16k | 16,384 | 47 | 59 | 59 | 59 | 47 | 161 | 47 | 0.36% |
-| fix_random_16k | 16,384 | 16,414 | 16,426 | 16,426 | 16,426 | 16,414 | 16,505 | 16,414 | 100.26% |
-| fix_random_64k | 65,536 | 65,566 | 65,578 | 65,578 | 65,578 | 65,566 | 65,665 | 65,566 | 100.06% |
-| fix_raw16_32k | 32,768 | 435 | 447 | 447 | 21,157 | 435 | 996 | 435 | 1.36% |
-| fix_raw24_48k | 49,152 | 844 | 856 | 856 | 34,735 | 844 | 1,669 | 844 | 1.74% |
-| fix_raw32_64k | 65,536 | 643 | 655 | 655 | 40,328 | 643 | 1,338 | 643 | 1.00% |
-| fix_raw8_32k | 32,768 | 5,261 | 5,273 | 5,273 | 6,854 | 5,261 | 10,969 | 5,261 | 16.09% |
-| fix_structured_16k | 16,384 | 1,458 | 1,470 | 1,470 | 1,546 | 1,458 | 2,418 | 1,458 | 8.97% |
-| fix_structured_64k | 65,536 | 2,393 | 2,405 | 2,405 | 3,533 | 2,393 | 5,775 | 2,393 | 3.67% |
-| fix_text_16k | 16,384 | 4,977 | 4,804 | 4,801 | 4,804 | 4,792 | 5,929 | 4,792 | 29.32% |
-| fix_text_64k | 65,536 | 17,777 | 16,567 | 16,296 | 16,567 | 16,555 | 19,108 | 16,555 | 25.28% |
-| fix_zero_0 | 0 | 23 | 32 | 32 | 32 | 23 | 32 | 15 | - |
-| fix_zero_1 | 1 | 29 | 39 | 39 | 39 | 29 | 39 | 29 | 3900.00% |
-| fix_zero_100 | 100 | 37 | 48 | 48 | 48 | 37 | 149 | 37 | 48.00% |
-| fix_zero_15 | 15 | 36 | 46 | 46 | 46 | 36 | 128 | 36 | 306.67% |
-| fix_zero_16 | 16 | 36 | 46 | 46 | 46 | 36 | 129 | 36 | 287.50% |
-| fix_zero_16k | 16,384 | 47 | 59 | 59 | 59 | 47 | 161 | 47 | 0.36% |
-| fix_zero_2 | 2 | 30 | 40 | 40 | 40 | 30 | 65 | 30 | 2000.00% |
-| fix_zero_4k | 4,096 | 39 | 50 | 50 | 50 | 39 | 157 | 39 | 1.22% |
-| fix_zero_63 | 63 | 37 | 47 | 47 | 47 | 37 | 145 | 37 | 74.60% |
-| fix_zero_64 | 64 | 37 | 48 | 48 | 48 | 37 | 145 | 37 | 75.00% |
-| fix_zero_64k | 65,536 | 77 | 89 | 89 | 89 | 77 | 197 | 77 | 0.14% |
-| gen_mixed_1m | 1,048,576 | 232,076 | 229,134 | 227,093 | 229,134 | 229,122 | 230,527 | 229,122 | 21.85% |
-| gen_mixed_4m | 4,194,304 | 889,945 | 905,624 | 894,934 | 905,624 | 905,612 | 908,907 | 905,612 | 21.59% |
-| gen_random_1m | 1,048,576 | 1,048,612 | 1,048,618 | 1,048,618 | 1,048,618 | 1,048,606 | 1,048,705 | 1,048,606 | 100.00% |
-| gen_repeat_1m | 1,048,576 | 473 | 457 | 457 | 457 | 445 | 909 | 445 | 0.04% |
-| gen_text_1m | 1,048,576 | 272,423 | 244,677 | 231,825 | 244,677 | 244,665 | 250,785 | 244,665 | 23.33% |
-| gen_text_4m | 4,194,304 | 1,084,722 | 968,567 | 915,978 | 968,567 | 968,555 | 977,986 | 968,555 | 23.09% |
-| gen_zero_1m | 1,048,576 | 395 | 380 | 380 | 380 | 368 | 629 | 368 | 0.04% |
+| fix_dds_dxt1_8320 | 8,320 | 964 | 955 | 955 | 3058 | 955 | 1591 | 955 | 11.48% |
+| fix_dxt1_32k | 32,768 | 1458 | 1449 | 1463 | 5432 | 1449 | 3226 | 1449 | 4.42% |
+| fix_dxt5_16k | 16,384 | 1115 | 1096 | 1096 | 3110 | 1096 | 2112 | 1096 | 6.69% |
+| fix_elf_16k | 16,384 | 1406 | 1343 | 1343 | 1343 | 1343 | 1856 | 1343 | 8.20% |
+| fix_exe_16k | 16,384 | 1391 | 1330 | 1330 | 1330 | 1330 | 1823 | 1330 | 8.12% |
+| fix_mixed_64k | 65,536 | 16167 | 15762 | 15761 | 15762 | 15762 | 16084 | 15762 | 24.05% |
+| fix_onebyte_16k | 16,384 | 47 | 47 | 47 | 47 | 47 | 117 | 47 | 0.29% |
+| fix_random_16k | 16,384 | 16414 | 16414 | 16414 | 16414 | 16414 | 16461 | 16414 | 100.18% |
+| fix_random_64k | 65,536 | 65566 | 65566 | 65566 | 65566 | 65566 | 65617 | 65566 | 100.05% |
+| fix_raw16_32k | 32,768 | 435 | 435 | 435 | 21015 | 435 | 952 | 435 | 1.33% |
+| fix_raw24_48k | 49,152 | 844 | 844 | 844 | 34723 | 844 | 1625 | 844 | 1.72% |
+| fix_raw32_64k | 65,536 | 643 | 643 | 643 | 40316 | 643 | 1290 | 643 | 0.98% |
+| fix_raw8_32k | 32,768 | 5261 | 5207 | 5207 | 6748 | 5207 | 10859 | 5207 | 15.89% |
+| fix_structured_16k | 16,384 | 1458 | 1432 | 1432 | 1533 | 1432 | 2357 | 1432 | 8.74% |
+| fix_structured_64k | 65,536 | 2393 | 2371 | 2371 | 3521 | 2371 | 5627 | 2371 | 3.62% |
+| fix_text_16k | 16,384 | 4977 | 4775 | 4773 | 4775 | 4775 | 5814 | 4775 | 29.14% |
+| fix_text_64k | 65,536 | 17777 | 16418 | 16246 | 16418 | 16418 | 19031 | 16418 | 25.05% |
+| fix_zero_0 | 0 | 23 | 23 | 23 | 23 | 23 | 23 | 15 | - |
+| fix_zero_1 | 1 | 29 | 29 | 29 | 29 | 29 | 29 | 29 | 2900.00% |
+| fix_zero_100 | 100 | 37 | 37 | 37 | 37 | 37 | 109 | 37 | 37.00% |
+| fix_zero_15 | 15 | 36 | 36 | 36 | 36 | 36 | 88 | 36 | 240.00% |
+| fix_zero_16 | 16 | 36 | 36 | 36 | 36 | 36 | 89 | 36 | 225.00% |
+| fix_zero_16k | 16,384 | 47 | 47 | 47 | 47 | 47 | 117 | 47 | 0.29% |
+| fix_zero_2 | 2 | 30 | 30 | 30 | 30 | 30 | 45 | 30 | 1500.00% |
+| fix_zero_4k | 4,096 | 39 | 39 | 39 | 39 | 39 | 113 | 39 | 0.95% |
+| fix_zero_63 | 63 | 37 | 37 | 37 | 37 | 37 | 105 | 37 | 58.73% |
+| fix_zero_64 | 64 | 37 | 37 | 37 | 37 | 37 | 105 | 37 | 57.81% |
+| fix_zero_64k | 65,536 | 77 | 77 | 77 | 77 | 77 | 149 | 77 | 0.12% |
+| gen_mixed_1m | 1,048,576 | 232076 | 229122 | 227081 | 229122 | 229122 | 230253 | 229122 | 21.85% |
+| gen_mixed_4m | 4,194,304 | 889945 | 905612 | 894922 | 905612 | 905612 | 908859 | 905612 | 21.59% |
+| gen_random_1m | 1,048,576 | 1048612 | 1048606 | 1048606 | 1048606 | 1048606 | 1048657 | 1048606 | 100.00% |
+| gen_repeat_1m | 1,048,576 | 473 | 433 | 433 | 433 | 433 | 843 | 433 | 0.04% |
+| gen_text_1m | 1,048,576 | 272423 | 244665 | 231813 | 244665 | 244665 | 250688 | 244665 | 23.33% |
+| gen_text_4m | 4,194,304 | 1084722 | 968555 | 915966 | 968555 | 968555 | 977938 | 968555 | 23.09% |
+| gen_zero_1m | 1,048,576 | 395 | 368 | 368 | 368 | 368 | 581 | 368 | 0.04% |
 
-## Per-case loly timings (best-of-runs wall time)
+## Per-case loly encode timings (best-of-runs wall time, fresh)
 
-Same variant columns as above (`enc` = `loly a`, `dec` = `loly x`).  Best of
-3 runs for inputs <= 2 MiB; best of 1 run for the two 4 MiB inputs (marked
-with `s` values where >= 1 s).
+`enc` = `loly a` wall time. Best of 3 runs for inputs <= 2 MiB; best of 1
+run for the two 4 MiB inputs.
 
-| case | enc L1 | enc L3 | enc L5 | enc dt0 | enc ldmf0 | enc t4 | enc mtt1 | dec L1 | dec L3 | dec L5 | dec dt0 | dec ldmf0 | dec t4 | dec mtt1 |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fix_dds_dxt1_8320 | 32.4 ms | 102.8 ms | 212.4 ms | 31.8 ms | 98.1 ms | 94.8 ms | 96.8 ms | 13.5 ms | 16.6 ms | 14.2 ms | 13.8 ms | 14.4 ms | 34.9 ms | 16.1 ms |
-| fix_dxt1_32k | 53.2 ms | 173.8 ms | 453.5 ms | 45.5 ms | 169.7 ms | 138.9 ms | 185.6 ms | 17.5 ms | 18.3 ms | 18.7 ms | 18.0 ms | 15.9 ms | 37.8 ms | 16.6 ms |
-| fix_dxt5_16k | 37.3 ms | 192.2 ms | 525.5 ms | 52.7 ms | 198.2 ms | 123.7 ms | 197.8 ms | 12.5 ms | 16.6 ms | 16.2 ms | 16.0 ms | 15.5 ms | 35.4 ms | 14.0 ms |
-| fix_elf_16k | 14.8 ms | 51.0 ms | 122.2 ms | 54.7 ms | 51.7 ms | 46.3 ms | 52.3 ms | 13.0 ms | 15.4 ms | 15.0 ms | 15.0 ms | 15.1 ms | 36.0 ms | 15.3 ms |
-| fix_exe_16k | 15.0 ms | 59.2 ms | 125.2 ms | 55.7 ms | 50.0 ms | 44.6 ms | 50.4 ms | 15.5 ms | 15.4 ms | 18.6 ms | 14.5 ms | 13.4 ms | 34.0 ms | 15.9 ms |
-| fix_mixed_64k | 20.9 ms | 83.7 ms | 215.9 ms | 86.3 ms | 88.1 ms | 64.5 ms | 90.2 ms | 17.8 ms | 18.6 ms | 20.3 ms | 16.4 ms | 16.5 ms | 34.4 ms | 15.2 ms |
-| fix_onebyte_16k | 12.1 ms | 21.3 ms | 19.7 ms | 19.8 ms | 22.1 ms | 34.1 ms | 19.1 ms | 14.1 ms | 13.4 ms | 14.5 ms | 14.0 ms | 11.4 ms | 33.4 ms | 14.4 ms |
-| fix_random_16k | 21.1 ms | 16.4 ms | 21.1 ms | 20.0 ms | 15.1 ms | 26.6 ms | 19.4 ms | 9.6 ms | 16.0 ms | 13.9 ms | 12.0 ms | 11.6 ms | 33.0 ms | 13.6 ms |
-| fix_random_64k | 39.9 ms | 37.0 ms | 39.3 ms | 35.4 ms | 34.2 ms | 28.3 ms | 35.1 ms | 14.0 ms | 14.6 ms | 12.9 ms | 16.5 ms | 11.1 ms | 33.8 ms | 11.2 ms |
-| fix_raw16_32k | 41.8 ms | 88.1 ms | 98.3 ms | 48.8 ms | 92.0 ms | 66.4 ms | 91.5 ms | 18.0 ms | 17.7 ms | 17.6 ms | 20.6 ms | 18.1 ms | 35.8 ms | 19.0 ms |
-| fix_raw24_48k | 51.1 ms | 103.3 ms | 134.5 ms | 60.8 ms | 105.3 ms | 71.1 ms | 102.1 ms | 18.0 ms | 19.6 ms | 21.9 ms | 19.2 ms | 15.2 ms | 37.7 ms | 15.1 ms |
-| fix_raw32_64k | 55.4 ms | 121.2 ms | 120.8 ms | 78.0 ms | 118.2 ms | 77.9 ms | 121.4 ms | 18.9 ms | 18.5 ms | 22.6 ms | 25.3 ms | 19.2 ms | 39.0 ms | 19.9 ms |
-| fix_raw8_32k | 27.0 ms | 85.6 ms | 172.2 ms | 67.2 ms | 88.7 ms | 59.6 ms | 82.3 ms | 15.1 ms | 17.4 ms | 13.3 ms | 18.6 ms | 12.0 ms | 36.6 ms | 16.3 ms |
-| fix_structured_16k | 20.1 ms | 113.8 ms | 339.7 ms | 50.6 ms | 115.9 ms | 75.5 ms | 114.8 ms | 15.1 ms | 15.1 ms | 14.5 ms | 16.7 ms | 10.6 ms | 37.6 ms | 16.3 ms |
-| fix_structured_64k | 33.1 ms | 392.9 ms | 1.36 s | 145.9 ms | 408.3 ms | 150.8 ms | 399.1 ms | 15.9 ms | 16.3 ms | 17.7 ms | 21.7 ms | 18.1 ms | 40.3 ms | 17.8 ms |
-| fix_text_16k | 14.5 ms | 49.2 ms | 103.1 ms | 47.2 ms | 49.9 ms | 41.4 ms | 48.7 ms | 10.7 ms | 15.2 ms | 14.9 ms | 15.9 ms | 14.7 ms | 35.5 ms | 17.0 ms |
-| fix_text_64k | 22.6 ms | 148.8 ms | 409.9 ms | 149.8 ms | 143.1 ms | 67.1 ms | 149.1 ms | 19.1 ms | 19.5 ms | 20.5 ms | 19.5 ms | 17.1 ms | 36.9 ms | 18.9 ms |
-| fix_zero_0 | 7.9 ms | 8.9 ms | 7.9 ms | 6.7 ms | 7.3 ms | 8.6 ms | 1.4 ms | 11.7 ms | 13.4 ms | 13.6 ms | 14.0 ms | 11.1 ms | 13.6 ms | 7.0 ms |
-| fix_zero_1 | 12.3 ms | 15.5 ms | 13.9 ms | 10.2 ms | 13.4 ms | 10.2 ms | 13.0 ms | 13.2 ms | 14.1 ms | 13.9 ms | 13.8 ms | 11.3 ms | 13.4 ms | 13.3 ms |
-| fix_zero_100 | 9.0 ms | 22.4 ms | 25.8 ms | 22.6 ms | 21.8 ms | 37.5 ms | 23.1 ms | 11.6 ms | 11.6 ms | 13.6 ms | 12.3 ms | 13.8 ms | 32.5 ms | 13.7 ms |
-| fix_zero_15 | 13.3 ms | 21.9 ms | 23.6 ms | 23.8 ms | 20.4 ms | 20.8 ms | 20.6 ms | 12.5 ms | 15.0 ms | 14.9 ms | 14.3 ms | 12.5 ms | 34.2 ms | 12.6 ms |
-| fix_zero_16 | 12.0 ms | 24.4 ms | 19.9 ms | 17.9 ms | 19.8 ms | 20.1 ms | 21.7 ms | 11.0 ms | 13.6 ms | 15.1 ms | 11.7 ms | 10.0 ms | 33.8 ms | 13.2 ms |
-| fix_zero_16k | 13.6 ms | 21.3 ms | 21.4 ms | 20.5 ms | 21.3 ms | 37.4 ms | 23.0 ms | 14.2 ms | 14.0 ms | 11.6 ms | 13.9 ms | 12.6 ms | 33.0 ms | 12.2 ms |
-| fix_zero_2 | 15.4 ms | 14.0 ms | 12.2 ms | 13.5 ms | 9.8 ms | 17.3 ms | 13.7 ms | 13.0 ms | 14.8 ms | 13.5 ms | 14.5 ms | 13.9 ms | 18.6 ms | 14.0 ms |
-| fix_zero_4k | 11.0 ms | 20.1 ms | 24.1 ms | 21.9 ms | 22.8 ms | 36.9 ms | 20.9 ms | 12.0 ms | 14.2 ms | 13.5 ms | 13.8 ms | 11.5 ms | 34.0 ms | 13.0 ms |
-| fix_zero_63 | 12.0 ms | 22.0 ms | 22.7 ms | 21.4 ms | 22.1 ms | 35.2 ms | 17.8 ms | 12.9 ms | 11.7 ms | 15.8 ms | 13.4 ms | 13.0 ms | 36.9 ms | 11.3 ms |
-| fix_zero_64 | 12.9 ms | 19.8 ms | 22.5 ms | 21.2 ms | 19.4 ms | 33.8 ms | 24.2 ms | 12.9 ms | 14.6 ms | 13.6 ms | 13.7 ms | 11.0 ms | 35.1 ms | 10.7 ms |
-| fix_zero_64k | 12.1 ms | 25.5 ms | 27.6 ms | 22.1 ms | 25.5 ms | 36.8 ms | 21.7 ms | 14.4 ms | 11.7 ms | 14.3 ms | 14.6 ms | 13.0 ms | 34.1 ms | 12.3 ms |
-| gen_mixed_1m | 131.4 ms | 1.13 s | 3.69 s | 1.14 s | 1.13 s | 580.8 ms | 1.14 s | 82.9 ms | 81.3 ms | 83.6 ms | 85.0 ms | 78.2 ms | 100.1 ms | 84.4 ms |
-| gen_mixed_4m | 966.9 ms | 7.91 s | 26.65 s | 4.94 s | 7.59 s | 2.42 s | 8.13 s | 291.1 ms | 316.1 ms | 318.5 ms | 279.8 ms | 289.7 ms | 339.4 ms | 307.3 ms |
-| gen_random_1m | 418.1 ms | 383.9 ms | 385.9 ms | 385.0 ms | 397.5 ms | 122.8 ms | 421.7 ms | 26.9 ms | 26.9 ms | 31.9 ms | 27.4 ms | 27.6 ms | 47.3 ms | 27.6 ms |
-| gen_repeat_1m | 35.6 ms | 57.4 ms | 59.3 ms | 62.3 ms | 58.3 ms | 54.9 ms | 59.9 ms | 57.8 ms | 56.2 ms | 56.4 ms | 58.9 ms | 57.1 ms | 77.4 ms | 57.1 ms |
-| gen_text_1m | 178.8 ms | 2.41 s | 8.85 s | 2.44 s | 2.31 s | 669.8 ms | 2.30 s | 96.9 ms | 98.1 ms | 97.2 ms | 100.4 ms | 100.4 ms | 118.7 ms | 97.7 ms |
-| gen_text_4m | 787.2 ms | 9.65 s | 41.44 s | 10.01 s | 9.90 s | 2.65 s | 10.39 s | 348.4 ms | 381.3 ms | 374.9 ms | 417.8 ms | 363.7 ms | 405.1 ms | 360.6 ms |
-| gen_zero_1m | 37.0 ms | 59.7 ms | 58.9 ms | 59.8 ms | 57.4 ms | 48.2 ms | 54.3 ms | 18.8 ms | 18.8 ms | 20.2 ms | 19.5 ms | 17.8 ms | 37.5 ms | 18.7 ms |
+| case | enc L1 | enc L3 | enc L5 | enc dt0 | enc ldmf0 | enc L3 t4 | enc mtt1 t4 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| fix_dds_dxt1_8320 | 33.1 ms | 151.9 ms | 381.5 ms | 46.5 ms | 150.3 ms | 138.8 ms | 165.5 ms |
+| fix_dxt1_32k | 44.6 ms | 282.6 ms | 778.2 ms | 66.8 ms | 289.9 ms | 252.6 ms | 292.7 ms |
+| fix_dxt5_16k | 36.7 ms | 356.1 ms | 944.7 ms | 90.0 ms | 288.8 ms | 199.2 ms | 298.6 ms |
+| fix_elf_16k | 12.4 ms | 94.0 ms | 241.7 ms | 93.7 ms | 84.0 ms | 74.4 ms | 84.8 ms |
+| fix_exe_16k | 11.1 ms | 91.4 ms | 211.1 ms | 79.6 ms | 89.6 ms | 78.1 ms | 98.7 ms |
+| fix_mixed_64k | 17.0 ms | 138.1 ms | 400.6 ms | 140.4 ms | 147.6 ms | 111.8 ms | 128.5 ms |
+| fix_onebyte_16k | 11.0 ms | 23.8 ms | 22.5 ms | 32.9 ms | 26.2 ms | 54.7 ms | 29.3 ms |
+| fix_random_16k | 17.4 ms | 20.3 ms | 20.3 ms | 19.8 ms | 13.6 ms | 23.0 ms | 19.9 ms |
+| fix_random_64k | 31.2 ms | 37.1 ms | 33.8 ms | 32.3 ms | 30.8 ms | 28.6 ms | 31.7 ms |
+| fix_raw16_32k | 41.8 ms | 136.6 ms | 143.4 ms | 61.1 ms | 115.9 ms | 90.9 ms | 117.9 ms |
+| fix_raw24_48k | 44.2 ms | 155.2 ms | 172.8 ms | 83.2 ms | 137.6 ms | 119.4 ms | 130.7 ms |
+| fix_raw32_64k | 50.5 ms | 148.8 ms | 169.5 ms | 101.9 ms | 158.3 ms | 122.8 ms | 154.5 ms |
+| fix_raw8_32k | 23.6 ms | 163.3 ms | 318.6 ms | 105.1 ms | 146.3 ms | 101.9 ms | 168.6 ms |
+| fix_structured_16k | 22.9 ms | 129.2 ms | 354.4 ms | 62.1 ms | 134.8 ms | 126.4 ms | 130.0 ms |
+| fix_structured_64k | 35.8 ms | 396.8 ms | 1.38 s | 156.4 ms | 416.6 ms | 194.5 ms | 437.9 ms |
+| fix_text_16k | 17.4 ms | 97.8 ms | 180.8 ms | 98.6 ms | 102.1 ms | 81.1 ms | 88.5 ms |
+| fix_text_64k | 24.6 ms | 265.2 ms | 724.5 ms | 321.0 ms | 265.1 ms | 122.8 ms | 263.7 ms |
+| fix_zero_0 | 7.1 ms | 9.5 ms | 6.7 ms | 8.8 ms | 5.3 ms | 7.1 ms | 2.2 ms |
+| fix_zero_1 | 16.1 ms | 15.0 ms | 13.2 ms | 15.8 ms | 12.9 ms | 17.8 ms | 20.5 ms |
+| fix_zero_100 | 16.3 ms | 34.5 ms | 38.6 ms | 26.0 ms | 23.4 ms | 58.6 ms | 36.1 ms |
+| fix_zero_15 | 15.7 ms | 31.1 ms | 32.8 ms | 32.9 ms | 35.8 ms | 22.0 ms | 26.6 ms |
+| fix_zero_16 | 12.7 ms | 34.6 ms | 34.0 ms | 30.7 ms | 31.2 ms | 21.3 ms | 34.8 ms |
+| fix_zero_16k | 14.9 ms | 30.3 ms | 31.7 ms | 26.6 ms | 30.8 ms | 68.4 ms | 40.9 ms |
+| fix_zero_2 | 16.0 ms | 11.2 ms | 18.3 ms | 12.4 ms | 12.3 ms | 20.1 ms | 11.5 ms |
+| fix_zero_4k | 17.6 ms | 33.7 ms | 32.6 ms | 31.6 ms | 40.7 ms | 60.4 ms | 28.0 ms |
+| fix_zero_63 | 14.6 ms | 33.8 ms | 40.5 ms | 29.5 ms | 33.9 ms | 65.8 ms | 33.0 ms |
+| fix_zero_64 | 14.5 ms | 32.8 ms | 40.9 ms | 28.4 ms | 30.2 ms | 54.0 ms | 34.2 ms |
+| fix_zero_64k | 17.8 ms | 29.1 ms | 30.9 ms | 32.4 ms | 30.8 ms | 66.4 ms | 32.9 ms |
+| gen_mixed_1m | 131.2 ms | 2.15 s | 6.57 s | 1.91 s | 1.89 s | 1.02 s | 1.89 s |
+| gen_mixed_4m | 690.4 ms | 14.35 s | 25.48 s | 9.07 s | 13.70 s | 4.44 s | 13.42 s |
+| gen_random_1m | 327.6 ms | 307.1 ms | 314.4 ms | 321.0 ms | 310.8 ms | 102.6 ms | 293.7 ms |
+| gen_repeat_1m | 26.0 ms | 57.1 ms | 56.0 ms | 54.2 ms | 50.1 ms | 74.3 ms | 55.5 ms |
+| gen_text_1m | 164.8 ms | 4.35 s | 15.02 s | 4.64 s | 4.34 s | 1.22 s | 4.33 s |
+| gen_text_4m | 650.6 ms | 17.61 s | 70.70 s | 18.55 s | 18.44 s | 5.08 s | 18.86 s |
+| gen_zero_1m | 25.6 ms | 75.6 ms | 74.3 ms | 73.8 ms | 64.5 ms | 68.0 ms | 62.2 ms |
 
-## Per-case original packer results (13-case oracle subset)
+## Per-case loly decode timings (best-of-runs wall time, fresh)
+
+`dec` = `loly x` wall time.
+
+| case | dec L1 | dec L3 | dec L5 | dec dt0 | dec ldmf0 | dec L3 t4 | dec mtt1 t4 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| fix_dds_dxt1_8320 | 16.8 ms | 11.2 ms | 12.1 ms | 13.7 ms | 15.8 ms | 33.1 ms | 9.5 ms |
+| fix_dxt1_32k | 17.2 ms | 14.1 ms | 13.4 ms | 14.3 ms | 13.8 ms | 33.8 ms | 16.3 ms |
+| fix_dxt5_16k | 15.5 ms | 12.4 ms | 14.8 ms | 14.5 ms | 9.1 ms | 32.3 ms | 21.0 ms |
+| fix_elf_16k | 12.6 ms | 11.5 ms | 14.9 ms | 11.3 ms | 14.8 ms | 35.2 ms | 14.4 ms |
+| fix_exe_16k | 12.3 ms | 10.8 ms | 15.2 ms | 14.1 ms | 10.4 ms | 32.9 ms | 9.4 ms |
+| fix_mixed_64k | 11.2 ms | 12.2 ms | 14.4 ms | 12.9 ms | 15.5 ms | 24.4 ms | 11.8 ms |
+| fix_onebyte_16k | 13.9 ms | 14.9 ms | 15.3 ms | 14.7 ms | 15.1 ms | 32.2 ms | 9.5 ms |
+| fix_random_16k | 9.9 ms | 17.3 ms | 13.2 ms | 16.5 ms | 11.0 ms | 33.3 ms | 15.2 ms |
+| fix_random_64k | 15.0 ms | 14.4 ms | 15.0 ms | 15.9 ms | 12.5 ms | 31.5 ms | 13.0 ms |
+| fix_raw16_32k | 16.5 ms | 15.6 ms | 17.9 ms | 17.3 ms | 13.5 ms | 30.2 ms | 17.0 ms |
+| fix_raw24_48k | 18.7 ms | 18.3 ms | 16.2 ms | 13.8 ms | 16.2 ms | 30.9 ms | 17.2 ms |
+| fix_raw32_64k | 13.9 ms | 18.5 ms | 17.2 ms | 19.0 ms | 16.9 ms | 31.6 ms | 13.5 ms |
+| fix_raw8_32k | 17.3 ms | 17.2 ms | 15.4 ms | 14.4 ms | 16.7 ms | 32.2 ms | 14.4 ms |
+| fix_structured_16k | 13.7 ms | 15.2 ms | 16.1 ms | 16.6 ms | 11.4 ms | 35.5 ms | 16.2 ms |
+| fix_structured_64k | 14.8 ms | 15.9 ms | 17.0 ms | 13.6 ms | 17.0 ms | 33.0 ms | 15.4 ms |
+| fix_text_16k | 17.1 ms | 14.8 ms | 16.6 ms | 15.8 ms | 14.4 ms | 33.1 ms | 14.0 ms |
+| fix_text_64k | 15.5 ms | 15.3 ms | 14.1 ms | 16.0 ms | 17.2 ms | 37.1 ms | 13.8 ms |
+| fix_zero_0 | 11.6 ms | 9.8 ms | 10.3 ms | 9.2 ms | 9.8 ms | 10.1 ms | 8.6 ms |
+| fix_zero_1 | 14.4 ms | 13.1 ms | 11.3 ms | 15.1 ms | 14.3 ms | 14.1 ms | 13.5 ms |
+| fix_zero_100 | 11.1 ms | 11.3 ms | 10.3 ms | 9.3 ms | 18.1 ms | 35.7 ms | 10.4 ms |
+| fix_zero_15 | 14.6 ms | 14.0 ms | 13.6 ms | 14.6 ms | 16.1 ms | 32.1 ms | 15.3 ms |
+| fix_zero_16 | 10.6 ms | 14.4 ms | 10.7 ms | 10.5 ms | 14.5 ms | 30.7 ms | 13.2 ms |
+| fix_zero_16k | 14.4 ms | 11.8 ms | 15.0 ms | 14.9 ms | 16.6 ms | 29.3 ms | 14.7 ms |
+| fix_zero_2 | 13.4 ms | 17.0 ms | 15.4 ms | 15.3 ms | 13.4 ms | 15.6 ms | 10.7 ms |
+| fix_zero_4k | 12.3 ms | 10.8 ms | 15.7 ms | 10.7 ms | 11.9 ms | 37.8 ms | 12.1 ms |
+| fix_zero_63 | 11.3 ms | 15.4 ms | 15.7 ms | 14.0 ms | 15.0 ms | 32.5 ms | 13.3 ms |
+| fix_zero_64 | 14.2 ms | 14.9 ms | 12.1 ms | 13.8 ms | 13.7 ms | 26.9 ms | 14.7 ms |
+| fix_zero_64k | 14.8 ms | 16.0 ms | 11.1 ms | 10.9 ms | 11.0 ms | 32.9 ms | 11.1 ms |
+| gen_mixed_1m | 32.5 ms | 30.8 ms | 34.5 ms | 32.5 ms | 33.8 ms | 53.2 ms | 29.6 ms |
+| gen_mixed_4m | 65.8 ms | 102.0 ms | 94.5 ms | 95.2 ms | 97.9 ms | 134.5 ms | 93.1 ms |
+| gen_random_1m | 16.3 ms | 14.9 ms | 16.2 ms | 19.1 ms | 13.4 ms | 30.5 ms | 16.3 ms |
+| gen_repeat_1m | 12.8 ms | 10.4 ms | 14.1 ms | 15.7 ms | 14.7 ms | 32.3 ms | 10.1 ms |
+| gen_text_1m | 35.7 ms | 31.5 ms | 27.5 ms | 33.0 ms | 30.7 ms | 51.2 ms | 34.3 ms |
+| gen_text_4m | 98.7 ms | 91.0 ms | 87.9 ms | 106.8 ms | 92.3 ms | 108.7 ms | 113.7 ms |
+| gen_zero_1m | 13.2 ms | 12.8 ms | 18.1 ms | 17.9 ms | 16.9 ms | 34.6 ms | 15.0 ms |
+
+## Per-case original packer results (13-case oracle subset, fresh)
 
 `orig def` = `-mt1 -d16m`; `orig ldmf0` = `-mt1 -d16m -ldmf0`.
-`L3/def` and `L5/def` are loly L3/L5 stream bytes divided by original
-default stream bytes.  All decoded outputs matched the input byte-for-byte.
-`pack` and `oracle dec` are raw Wine wall times including startup overhead.
+`L3/def` and `L3/ldmf0` are loly L3 stream bytes divided by the original
+stream bytes.  All decoded outputs matched the input byte-for-byte.  `pack`
+and `oracle dec` are raw Wine wall times including startup overhead.
 
-| case | input B | orig def B | pack def | oracle dec def | orig ldmf0 B | pack ldmf0 | oracle dec ldmf0 | loly L3 B | loly L5 B | L3/def | L5/def |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| fix_dxt1_32k | 32,768 | 1,333 | 3.11 s | 3.01 s | 1,321 | 3.11 s | 3.03 s | 1,470 | 1,483 | 1.1028 | 1.1125 |
-| fix_dxt5_16k | 16,384 | 1,178 | 3.15 s | 3.00 s | 1,166 | 3.22 s | 3.07 s | 1,127 | 1,127 | 0.9567 | 0.9567 |
-| fix_exe_16k | 16,384 | 1,369 | 3.25 s | 3.08 s | 1,357 | 3.19 s | 3.05 s | 1,369 | 1,369 | 1.0000 | 1.0000 |
-| fix_mixed_64k | 65,536 | 15,856 | 1.11 s | 948.0 ms | 15,844 | 1.10 s | 910.4 ms | 15,815 | 15,816 | 0.9974 | 0.9975 |
-| fix_random_64k | 65,536 | 65,584 | 983.8 ms | 881.4 ms | 65,572 | 995.3 ms | 955.0 ms | 65,578 | 65,578 | 0.9999 | 0.9999 |
-| fix_raw32_64k | 65,536 | 976 | 935.2 ms | 955.6 ms | 964 | 954.2 ms | 913.1 ms | 655 | 655 | 0.6711 | 0.6711 |
-| fix_structured_64k | 65,536 | 3,804 | 2.29 s | 915.9 ms | 3,792 | 1.26 s | 908.4 ms | 2,405 | 2,405 | 0.6322 | 0.6322 |
-| fix_text_64k | 65,536 | 16,071 | 981.2 ms | 881.8 ms | 16,059 | 934.4 ms | 965.7 ms | 16,567 | 16,296 | 1.0309 | 1.0140 |
-| gen_mixed_1m | 1,048,576 | 218,400 | 5.53 s | 3.06 s | 218,388 | 5.57 s | 3.07 s | 229,134 | 227,093 | 1.0491 | 1.0398 |
-| gen_mixed_4m | 4,194,304 | 875,953 | 11.86 s | 965.6 ms | 875,941 | 10.93 s | 918.6 ms | 905,624 | 894,934 | 1.0339 | 1.0217 |
-| gen_repeat_1m | 1,048,576 | 474 | 1.34 s | 915.5 ms | 462 | 1.37 s | 874.1 ms | 457 | 457 | 0.9641 | 0.9641 |
-| gen_text_1m | 1,048,576 | 219,761 | 4.60 s | 3.14 s | 219,749 | 4.79 s | 3.06 s | 244,677 | 231,825 | 1.1134 | 1.0549 |
-| gen_zero_1m | 1,048,576 | 383 | 1.99 s | 944.4 ms | 371 | 2.00 s | 931.2 ms | 380 | 380 | 0.9922 | 0.9922 |
+| case | input B | orig def B | pack def | oracle dec def | orig ldmf0 B | pack ldmf0 | oracle dec ldmf0 | loly L3 B | loly L3/def | L3/ldmf0 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| fix_dxt1_32k | 32,768 | 1,333 | 3.33 s | 3.35 s | 1,321 | 3.31 s | 3.38 s | 1,449 | 1.0870 | 1.0969 |
+| fix_dxt5_16k | 16,384 | 1,178 | 3.46 s | 3.34 s | 1,166 | 3.45 s | 3.27 s | 1,096 | 0.9304 | 0.9400 |
+| fix_exe_16k | 16,384 | 1,369 | 3.30 s | 3.31 s | 1,357 | 3.35 s | 3.27 s | 1,330 | 0.9715 | 0.9801 |
+| fix_mixed_64k | 65,536 | 15,856 | 3.40 s | 3.15 s | 15,844 | 3.46 s | 3.41 s | 15,762 | 0.9941 | 0.9948 |
+| fix_random_64k | 65,536 | 65,584 | 3.35 s | 3.36 s | 65,572 | 3.29 s | 3.33 s | 65,566 | 0.9997 | 0.9999 |
+| fix_raw32_64k | 65,536 | 976 | 3.18 s | 3.28 s | 964 | 3.29 s | 3.40 s | 643 | 0.6588 | 0.6670 |
+| fix_structured_64k | 65,536 | 3,804 | 3.82 s | 3.27 s | 3,792 | 3.64 s | 3.27 s | 2,371 | 0.6233 | 0.6253 |
+| fix_text_64k | 65,536 | 16,071 | 3.34 s | 3.30 s | 16,059 | 3.49 s | 3.30 s | 16,418 | 1.0216 | 1.0224 |
+| gen_mixed_1m | 1,048,576 | 218,400 | 5.86 s | 3.32 s | 218,388 | 5.81 s | 3.30 s | 229,122 | 1.0491 | 1.0492 |
+| gen_mixed_4m | 4,194,304 | 875,953 | 13.60 s | 3.28 s | 875,941 | 13.55 s | 3.29 s | 905,612 | 1.0339 | 1.0339 |
+| gen_repeat_1m | 1,048,576 | 474 | 3.77 s | 3.28 s | 462 | 4.01 s | 3.16 s | 433 | 0.9135 | 0.9372 |
+| gen_text_1m | 1,048,576 | 219,761 | 4.97 s | 3.35 s | 219,749 | 6.60 s | 3.28 s | 244,665 | 1.1133 | 1.1134 |
+| gen_zero_1m | 1,048,576 | 383 | 4.48 s | 3.30 s | 371 | 4.39 s | 3.23 s | 368 | 0.9608 | 0.9919 |
 
-Header inspection (`loly info`): all loly streams have `dict=16M`, block 2 MiB
-(4 MiB on the two 4 MiB inputs), `lmode=0`, `threads=1` for the t1 variants,
-`ldmf=0` for L1/ldmf0 and `ldmf=1` for L3/L5/dt0/t4; `mtt1` streams have
-`lmode=1`, `ldmf=0`, `threads=4`, `mt` in the header, block 2 MiB (4 MiB on
-the two 4 MiB inputs).  `mtt0` t4 has `threads=4` on 32 cases, `threads=2` on
-`fix_zero_2`, `threads=1` on `fix_zero_0`/`fix_zero_1` (input-size clamp).
-Original default/ldmf0 streams use `dict=16M`, `lmode=0`, `threads=1`,
-`block=2M` (4 MiB block for `gen_mixed_4m`); the original packer clamps
-dictionary/block settings by input size, so presets above 16 MiB are
-indistinguishable on this corpus.
+## Special oracle variants (2 cases each, fresh)
 
-## Special original variants (2 cases each)
-
-| case | variant | stream B | loly L3 / orig | pack | oracle dec | header ldmf/lmode/threads | block |
+| case | variant | stream B | pack | oracle dec | loly L3 / orig | ldmf/lmode/threads | block |
 |---|---|---:|---:|---:|---:|---|---:|
-| fix_mixed_64k | `orig_ldmf1` (`-mt1 -d16m -ldmf1`) | 15,856 | 0.9974 | 1.12 s | 914.0 ms | 1/0/t1 | 2M |
-| fix_mixed_64k | `orig_mtt0_mt3_d64m` (`-mtt0 -mt3 -d64m`) | 16,217 | 0.9752 | 1.04 s | 928.4 ms | 1/0/t3 | 2M |
-| fix_mixed_64k | `orig_mtt1` (`-mtt1 -mt1 -d16m`) | 15,844 | 0.9982 | 1.16 s | 960.5 ms | 0/1/t1 | 16M |
-| fix_text_64k | `orig_mtt1` (`-mtt1 -mt1 -d16m`) | 16,059 | 1.0316 | 979.7 ms | 951.9 ms | 0/1/t1 | 16M |
-| gen_mixed_1m | `orig_ldmf1` (`-mt1 -d16m -ldmf1`) | 218,400 | 1.0491 | 5.65 s | 3.04 s | 1/0/t1 | 2M |
-| gen_mixed_1m | `orig_mtt0_mt3_d64m` (`-mtt0 -mt3 -d64m`) | 222,305 | 1.0307 | 4.51 s | 3.03 s | 1/0/t3 | 2M |
+| fix_mixed_64k | `orig_ldmf1` (`-mt1 -d16m -ldmf1`) | 15,856 | 3.48 s | 3.32 s | 0.9941 | 1/0/t1 | 2M |
+| fix_mixed_64k | `orig_mtt0_mt3_d64m` (`-mtt0 -mt3 -d64m`) | 16,217 | 3.34 s | 3.35 s | 0.9719 | 1/0/t3 | 2M |
+| fix_mixed_64k | `orig_mtt1` (`-mtt1 -mt1 -d16m`) | 15,844 | 3.34 s | 3.51 s | 0.9948 | 0/1/t1 | 16M |
+| fix_text_64k | `orig_mtt1` (`-mtt1 -mt1 -d16m`) | 16,059 | 3.33 s | 3.37 s | 1.0224 | 0/1/t1 | 16M |
+| gen_mixed_1m | `orig_ldmf1` (`-mt1 -d16m -ldmf1`) | 218,400 | 5.75 s | 3.35 s | 1.0491 | 1/0/t1 | 2M |
+| gen_mixed_1m | `orig_mtt0_mt3_d64m` (`-mtt0 -mt3 -d64m`) | 222,305 | 4.94 s | 3.25 s | 1.0307 | 1/0/t3 | 2M |
 
-Notes:
-- `-ldmf1` produced byte-identical streams to `orig_default` (same SHA-256)
-  on both tested cases; the header shows `ldmf=1` in both.
-- `orig_ldmf0` streams are exactly 12 bytes smaller than `orig_default` on
-  every one of the 13 oracle-subset cases (1,420,986 vs 1,421,142 aggregate):
-  ldmf header/blob overhead without offsetting long-distance matches on this
-  (<= 4 MiB) corpus.
-- `-mtt1` forces `ldmf=0` and `lmode=1` (`threads=1`, 16 MiB block on the
-  64 KiB cases), producing the same sizes as `-ldmf0` on both tested cases;
-  `-mtt0 -mt3 -d64m` sets `threads=3` and is larger on both tested mixed
-  cases (+2.3% / +1.8%) though faster to pack (e.g. 4.51 s vs 5.53 s on
-  `gen_mixed_1m`).
+`-ldmf1` produced byte-identical streams to `orig_default` (same SHA-256) on
+both tested cases.  `orig_ldmf0` streams are exactly 12 bytes smaller than
+`orig_default` on every one of the 13 oracle-subset cases (1,420,986 vs
+1,421,142 aggregate).  `orig_mtt1` forces `ldmf=0` and `lmode=1`.
 
-## Ablations and speed breakdown
+## Changes versus the historical v0.2.0 campaign
+
+Deterministic stream sizes and ratios:
+
+- **L1 unchanged:** `loly_l1` is byte-size identical to the v0.2.0 table
+  (3,667,390 B aggregate).  All original packer stream sizes are also
+  identical to v0.2.0.
+- **L3/L5/dt0/t4 smaller (WP38):** `loly_l3` 3,533,876 B vs 3,534,681
+  (-805 B, -0.0228%, ratio 24.691% -> 24.685%); `loly_l5` 3,455,543 vs
+  3,456,249 (-706 B); `loly_l3_dt0` 3,638,900 vs 3,640,124 (-1,224 B);
+  `loly_l3_t4` 3,575,233 vs 3,577,580 (-2,347 B); `loly_l3_mtt1_t4`
+  3,533,868 vs 3,534,270 (-402 B).  Per-case improvements include
+  `fix_text_64k` 16,567 -> 16,418 (-149 B), `fix_dxt5_16k` 1,127 -> 1,096
+  (-31 B), `fix_dxt1_32k` 1,470 -> 1,449 (-21 B), `fix_dds_dxt1_8320`
+  975 -> 955 (-20 B), `fix_raw8_32k` 5,273 -> 5,207 (-66 B),
+  `fix_structured_16k` 1,470 -> 1,432 (-38 B), `fix_exe_16k`
+  1,369 -> 1,330 (-39 B), `fix_elf_16k` 1,384 -> 1,343 (-41 B),
+  `gen_repeat_1m` 457 -> 433 (-24 B).  Many 64 KiB/1 MiB/4 MiB cases are
+  exactly 12 B smaller (see ldmf note below); all 35 L3 cases are smaller or
+  equal.
+- **WP38 omits unused ldmf metadata:** the fresh headers for L3/L5/dt0/t4
+  report `ldmf=0` on this corpus, and `loly_l3` (`--level=3`, ldmf enabled by
+  preset) now produces byte-identical streams to `loly_l3_ldmf0`
+  (`--ldmf=off`) on all 35 cases (3,533,876 B both).  Previously ldmf on was
+  403 B larger than ldmf off (3,534,681 vs 3,534,278).  `mtt1 t4` equals
+  L3/ldmf0 on all cases except empty `fix_zero_0` (15 B vs 23 B; aggregate
+  -8 B).  This means the ldmf ablation no longer separates on <= 4 MiB
+  inputs: there are no long-distance pieces beyond the dictionary, so WP38
+  emits no ldmf bit/blob.  Long-distance benefit still needs inputs larger
+  than the dictionary (see `src/c/README.md`).
+- **Paired vs original:** loly/orig deltas improved slightly: L3 +4.48%
+  (was +4.51%), L5 +2.67% (was +2.69%), dt0 +7.78% (was +7.82%), t4 +5.97%
+  (was +6.06%); per-case smaller/equal/larger counts improved by one win
+  (`fix_exe_16k` is now 1,330 vs 1,369 original): L3 8/0/5 (was 7/1/5), L5
+  8/0/5 (was 7/1/5), ldmf0 8/0/5 (was 7/1/5).  Clear loly wins in fresh
+  data: `fix_structured_64k` (-37.7% vs orig default), `fix_raw32_64k`
+  (-34.1%), `fix_dxt5_16k` (-7.0%), `gen_repeat_1m` (-8.6%), `gen_zero_1m`
+  (-3.9%), `fix_exe_16k` (-2.8%), `fix_mixed_64k` (-0.6%),
+  `fix_random_64k` (-0.03%).
+  Clear loly losses: `gen_text_1m` (+11.3%), `fix_dxt1_32k` (+8.7%),
+  `gen_mixed_1m` (+4.9%), `gen_mixed_4m` (+3.4%), `fix_text_64k` (+2.2%).
+
+Timings (read with the host caveat above):
+
+- **Decode faster (WP39):** aggregate decode over 35 cases 691.7 ms (L3) vs
+  1.41 s historical (~2.04x faster); L1 669.6 ms vs 1.32 s; L5 692.8 ms vs
+  1.42 s; t4 1.29 s vs 2.06 s.  On the 13-case oracle subset, loly decoding
+  loly streams is 301.1 ms vs 708.1 ms historical (~2.35x), and loly
+  decoding original streams 287.4 ms vs 566.8 ms (~1.97x).  Largest cases:
+  `gen_text_4m` 91.0 ms vs 381.3 ms, `gen_mixed_4m` 102.0 ms vs 316.1 ms,
+  `gen_text_1m` 31.5 ms vs 98.1 ms, `gen_mixed_1m` 30.8 ms vs 81.3 ms.
+- **Encode slower in this campaign:** aggregate encode L1 2.65 s (vs 3.20 s),
+  L3 41.88 s (vs 23.66 s), L5 125.01 s (vs 85.83 s), dt0 36.48 s (vs
+  20.29 s), t4 14.40 s (vs 8.05 s), mtt1 41.85 s (vs 24.55 s).  The host
+  was not comparable: original Wine pack/unpack totals were 1.45-1.9x
+  slower in this run (59.86 s vs 41.14 s pack; 42.88 s vs 22.71 s unpack) and
+  Wine startup baseline rose from 2.26 s to 2.48 s; load was 3.4-7.3 vs
+  16-22.  WP38 adds model-context candidate work / ldmf finder changes
+  (documented ~1.2x encode result on the encoder corpus), so the measured
+  1.77x L3 / 1.46x L5 increase combines code and host effects and should be
+  re-measured on a quiet controlled host.  L1 (unchanged parser) was faster
+  than historical despite the host.
+
+## Ablations and speed breakdown (fresh)
 
 ### Detection (`--detect=off`, `dt0`)
 
-Stream size: 3,640,124 B vs 3,534,681 B at L3 = **+105,443 B (+2.98%)**.
+Stream size: 3,638,900 B vs 3,533,876 B at L3 = **+105,024 B (+2.97%)**.
 All extra bytes are on 9 special-content cases; the other 26 cases are
 byte-size identical to L3:
 
 | case | L3 B | dt0 B | delta |
 |---|---:|---:|---:|
-| fix_dds_dxt1_8320 | 975 | 3,148 | +2,173 (3.2x) |
-| fix_dxt1_32k | 1,470 | 5,686 | +4,216 (3.9x) |
-| fix_dxt5_16k | 1,127 | 3,134 | +2,007 (2.8x) |
-| fix_raw16_32k | 447 | 21,157 | +20,710 (47x) |
-| fix_raw24_48k | 856 | 34,735 | +33,879 (41x) |
-| fix_raw32_64k | 655 | 40,328 | +39,673 (62x) |
-| fix_raw8_32k | 5,273 | 6,854 | +1,581 (1.3x) |
-| fix_structured_16k | 1,470 | 1,546 | +76 (1.05x) |
-| fix_structured_64k | 2,405 | 3,533 | +1,128 (1.47x) |
+| fix_dds_dxt1_8320 | 955 | 3,058 | +2,103 (3.2x) |
+| fix_dxt1_32k | 1,449 | 5,432 | +3,983 (3.75x) |
+| fix_dxt5_16k | 1,096 | 3,110 | +2,014 (2.84x) |
+| fix_raw16_32k | 435 | 21,015 | +20,580 (48.3x) |
+| fix_raw24_48k | 844 | 34,723 | +33,879 (41.1x) |
+| fix_raw32_64k | 643 | 40,316 | +39,673 (62.7x) |
+| fix_raw8_32k | 5,207 | 6,748 | +1,541 (1.30x) |
+| fix_structured_16k | 1,432 | 1,533 | +101 (1.07x) |
+| fix_structured_64k | 2,371 | 3,521 | +1,150 (1.48x) |
 
-Detection costs encode time when candidates are present/tried: total encode
-20.29 s vs 23.66 s without detection (14% faster without detection; per case
-`gen_mixed_4m` 4.94 s vs 7.91 s, `fix_structured_64k` 145.9 ms vs 392.9 ms,
-`fix_dxt1_32k` 45.5 ms vs 173.8 ms; `gen_text_1m` unchanged ~2.4 s).
-Decode total 1.43 s vs 1.41 s (same order).  `--detect=off` streams still
-decode byte-exact with loly and were accepted by the original decoder 7/7 on
-the representative acceptance cases; the project still documents known
-original-decoder crashes on some other type-`0x3e` `-dt0` streams
-(`tests/README.md`), not triggered by this corpus.
+Encode total 36.48 s vs 41.88 s with detection (12.9% faster without
+detection; per case `gen_mixed_4m` 9.07 s vs 14.35 s, `fix_structured_64k`
+156.4 ms vs 396.8 ms, `fix_dxt1_32k` 66.8 ms vs 282.6 ms; `gen_text_1m`
+4.64 s vs 4.35 s).  Decode total 712.8 ms vs 691.7 ms.  All `dt0` streams
+were accepted by the original decoder 7/7 on representative cases; known
+original-decoder defects on some type-`0x3e` `-dt0` streams
+(`tests/README.md`) were not triggered by this corpus.
 
 ### Long-distance match finder (`--ldmf=off`, `ldmf0`)
 
-At L3, `--ldmf=off` gives 3,534,278 B vs 3,534,681 B = **-403 B (-0.011%)**.
-Streams >= 16 KiB are exactly 12 bytes larger with ldmf on (the header flag
-+ minimal no-match blob per stream; tiny/empty streams differ by 9-11 B),
-with no compensating long-distance matches: all inputs are <= 4 MiB and the
-effective dictionary is 16 MiB, so ldmf spans beyond the dictionary are never
-exercised.  Encode total 23.49 s vs 23.66 s (within run noise);
-decode total 1.32 s vs 1.41 s (smaller/faster without the blob).  Level 1
-and level 2 presets leave ldmf off; levels 3-5 enable it; `--lmode=1` forces
-it off (see below).  Evaluating ldmf's compression benefit needs inputs
-larger than the dictionary (e.g. the 21 MiB repeat documented in
-`src/c/README.md`: 1,063,884 B ldmf on vs 2,112,371 B ldmf off, oracle
-1,054,527 B).
+At L3, fresh `--ldmf=off` gives **3,533,876 B, identical to L3** (0 B delta;
+headers report `ldmf=0` for both because WP38 omits ldmf metadata when no
+long-distance pieces exist).  Historical v0.2.0 had ldmf on +403 B vs off.
+Encode total 41.67 s vs 41.88 s (within run noise); decode 695.6 ms vs
+691.7 ms.  Levels 3-5 enable ldmf internally and `--lmode=1` forces it off;
+evaluating ldmf's actual compression benefit still requires inputs larger
+than the dictionary (see `src/c/README.md`).
 
 ### Parser level (`L1` / `L3` / `L5`)
 
-Aggregate: 3,667,390 B (25.618%) / 3,534,681 B (24.691%) / 3,456,249 B
-(24.143%).  L3 saves 132,709 B (-3.62%) over L1; L5 saves 78,432 B (-2.22%)
-over L3 and 211,141 B (-5.76%) over L1.  Encode totals 3.20 s / 23.66 s /
-85.83 s (L3 is 7.4x L1, L5 is 3.6x L3 and 26.8x L1); decode totals 1.32 s /
-1.41 s / 1.42 s.  Gains are concentrated on text/mixed: `gen_text_4m`
-1,084,722 -> 968,567 -> 915,978 B, `gen_text_1m` 272,423 -> 244,677 ->
-231,825 B, `gen_mixed_1m` 232,076 -> 229,134 -> 227,093 B, `gen_mixed_4m`
-889,945 -> 905,624 -> 894,934 B, `fix_text_64k` 17,777 -> 16,567 -> 16,296 B.
-Incompressible, random, zero, repeat and special-model chunks are largely
-unchanged apart from parser/ldmf differences (`gen_random_1m` is 1,048,618 B
-at L3 vs 1,048,606 B with ldmf0; `fix_dds_dxt1_8320` is 964 B for both L1 and
-ldmf0; DXT/raw chunks use the guarded greedy path so L1 equals L3 with ldmf
-off).
+Aggregate: 3,667,390 B (25.618%) / 3,533,876 B (24.685%) / 3,455,543 B
+(24.138%).  L3 saves 133,514 B (-3.64%) over L1; L5 saves 78,333 B (-2.22%)
+over L3 and 211,847 B (-5.78%) over L1.  Encode totals 2.65 s / 41.88 s /
+125.01 s (L3 15.8x L1, L5 3.0x L3 and 47.2x L1 under this campaign's host
+conditions); decode totals 669.6 ms / 691.7 ms / 692.8 ms.  Gains are
+concentrated on text/mixed: `gen_text_4m` 1,084,722 -> 968,555 -> 915,966 B,
+`gen_text_1m` 272,423 -> 244,665 -> 231,813 B, `gen_mixed_1m`
+232,076 -> 229,122 -> 227,081 B, `gen_mixed_4m` 889,945 -> 905,612 ->
+894,922 B, `fix_text_64k` 17,777 -> 16,418 -> 16,246 B.  Random, zero,
+repeat, DXT/raw chunks are largely L1=L3 (guarded models) apart from ldmf
+metadata omission (`fix_dds_dxt1_8320` 964/955; `fix_onebyte_16k` 47 all).
 
 ### Multithreading and `lmode` (`--threads=4`, `mtt0`/`mtt1`)
 
-**`mtt0` (`loly_l3_t4`, `--level=3 --threads=4`, ldmf on):** 3,577,580 B vs
-3,534,681 B = **+42,899 B (+1.21%)**; encode total **8.05 s vs 23.66 s
-(2.94x faster)**; decode total **2.06 s vs 1.41 s (1.46x slower)**.  Explicit
-`--threads 4` splits even small inputs into up to four independent streams,
-resetting models/H/ldmf per stream, so small files pay a ratio penalty while
-1-4 MiB files gain speed with small ratio loss:
+**`mtt0` (`loly_l3_t4`, `--level=3 --threads=4`):** 3,575,233 B vs
+3,533,876 B = **+41,357 B (+1.17%)**; encode total **14.40 s vs 41.88 s
+(2.91x faster)**; decode total **1.29 s vs 691.7 ms (1.87x slower)**.
+Speed `L3 -> t4`: `gen_text_4m` 17.61 -> 5.08 s (3.47x), `gen_mixed_4m`
+14.35 -> 4.44 s (3.23x), `gen_text_1m` 4.35 -> 1.22 s (3.57x),
+`gen_mixed_1m` 2.15 -> 1.02 s (2.11x), `gen_random_1m` 307.1 -> 102.6 ms
+(2.99x).  Size: `gen_mixed_4m` +0.36%, `gen_text_4m` +0.97%,
+`gen_mixed_1m` +0.49%, `gen_text_1m` +2.46%, `gen_repeat_1m` 433 -> 843 B
+(+94.7%), `gen_zero_1m` 368 -> 581 B (+57.9%); small fixtures inflate
+(`fix_text_64k` +15.9%, `fix_structured_64k` 2,371 -> 5,627 B, 2.37x,
+`fix_raw8_32k` 5,207 -> 10,859 B, 2.08x).
 
-- Speed (`L3` -> `t4`): `gen_text_4m` 9.65 -> 2.65 s (3.64x), `gen_mixed_4m`
-  7.91 -> 2.42 s (3.27x), `gen_text_1m` 2.41 -> 0.67 s (3.59x),
-  `gen_mixed_1m` 1.13 -> 0.58 s (1.95x), `gen_random_1m` 383.9 -> 122.8 ms
-  (3.13x); small fixtures mostly 1.3-2.6x faster on compressible text/DXT/
-  structured, but `fix_onebyte_16k` 21.3 -> 34.1 ms and `fix_random_16k`
-  16.4 -> 26.6 ms are slower (thread setup overhead).
-- Size: larger 1-4 MiB cases are close (`gen_mixed_4m` +0.36%,
-  `gen_text_4m` +0.97%, `gen_mixed_1m` +0.61%, `gen_text_1m` +2.50%,
-  `gen_random_1m` +0.01%), while repetitive/zero data suffers most
-  (`gen_repeat_1m` 457 -> 909 B, +98.9%; `gen_zero_1m` 380 -> 629 B,
-  +65.5%) and small fixtures inflate (`fix_text_64k` +15.3%,
-  `fix_structured_64k` 2,405 -> 5,775 B, 2.4x; `fix_raw8_32k` 5,273 ->
-  10,969 B, 2.08x; tiny zero files +~80-150 B).  `fix_zero_0`/`zero_1`/`zero_2`
-  keep mt=1/1/2 and are mostly unchanged in size.
-- Decode is single-threaded and processes the extra stream headers/resets:
-  per-case decode roughly doubles on small files (e.g. 16 -> 35 ms) and grows
-  on 4 MiB (`gen_mixed_4m` 316 -> 339 ms, `gen_text_4m` 381 -> 405 ms).
+**`mtt1` (`loly_l3_mtt1_t4`, `--level=3 --lmode=1 --threads=4`):**
+3,533,868 B (24.685%), identical to L3/ldmf0 on all cases except empty
+`fix_zero_0` (15 B vs 23 B).  Header stores `threads=4`, `lmode=1`,
+`ldmf=0`; default block size resolves to 2 MiB (4 MiB on 4 MiB inputs), so
+every input is one block and one worker does work.  Encode total 41.85 s vs
+41.88 s L3; decode 691.3 ms vs 691.7 ms.  The WP31 supplemental
+`--block-size=2M` multiblock spot check was not re-run in this campaign;
+historical numbers/command remain in the v0.2.0 section below.
 
-**`mtt1` (`loly_l3_mtt1_t4`, `--level=3 --lmode=1 --threads=4`):** 3,534,270 B
-(24.688%), essentially identical to `loly_l3_ldmf0` (3,534,278 B; same bytes
-on all non-empty cases, `fix_zero_0` 15 B vs 23 B).  `mtt1` forces `ldmf=0`,
-and on this corpus the resolved block size is 2 MiB (4 MiB on the two 4 MiB
-inputs), so **every input is one block**: the header stores `threads=4`,
-`lmode=1`, `ldmf=0`, but only one worker does work.  Encode total 24.55 s vs
-23.66 s for L3 t1 (slightly slower, worker overhead/no multi-block); decode
-total 1.36 s vs 1.41 s.  Per-case sizes equal ldmf0 (e.g. `gen_text_4m`
-968,555 B vs L3 968,567 B with ldmf overhead).
+### Decode
 
-Supplemental spot check with `--block-size=2M --dict=16M` on the two 4 MiB
-inputs (`/mnt/IA_LAB/agentes/loly/work/wp31/supplement/supplement.json`), which
-yields two blocks:
+loly single-thread decode totals 669.6-712.8 ms over all 35 cases (mean
+19.1-20.4 ms; worst `gen_mixed_4m` 102.0 ms L3 / 134.5 ms t4,
+`gen_text_4m` 91.0 ms, `gen_text_1m` 31.5 ms; small fixtures ~9-37 ms).
+On the 13-case subset loly decodes loly streams in 275-310 ms and original
+streams in 257-287 ms total, while the original decoder under Wine takes
+42.9 s raw (~3.30 s mean, Wine baseline 2.48 s); loly has no Wine.
+`mtt0` t4 streams decode ~1.87x slower in aggregate due to per-stream state
+resets/headers; WP39 hot-path speedups account for the large reduction vs
+v0.2.0.
 
-| case | variant | stream B | enc | dec | loly round-trip | oracle unpack |
-|---|---|---:|---:|---:|---|---|
-| gen_mixed_4m | mtt1 t1, bs2M | 908,775 | 7.45 s | 297.7 ms | exact | - |
-| gen_mixed_4m | mtt1 t4, bs2M | 908,775 | 5.01 s | 281.0 ms | exact | exact (3.20 s) |
-| gen_mixed_4m | mtt0 t4, bs2M | 908,907 | 2.40 s | 307.0 ms | exact | - |
-| gen_text_4m | mtt1 t1, bs2M | 971,997 | 9.25 s | 390.5 ms | exact | - |
-| gen_text_4m | mtt1 t4, bs2M | 971,997 | 4.82 s | 358.0 ms | exact | exact (11.84 s) |
-| gen_text_4m | mtt0 t4, bs2M | 977,986 | 2.68 s | 369.4 ms | exact | - |
-
-`mtt1` t4 is 1.49-1.92x faster than t1 with byte-identical output (two
-blocks reset state vs the single-block default: 908,775 vs 905,612 B mixed,
-971,997 vs 968,555 B text, so block splitting costs ~0.35-0.36% on these
-cases), and the original decoder accepted both multi-block `mtt1` streams
-byte-exact.  `mtt0` t4 with two blocks remains fastest (2.40-2.68 s) at
-908,907/977,986 B with ldmf on.
-
-## Original-decoder acceptance of loly streams
+## Original-decoder acceptance of loly streams (fresh)
 
 Representative cases checked (7): `fix_text_64k`, `fix_mixed_64k`,
 `fix_raw32_64k`, `fix_dxt1_32k`, `gen_text_1m`, `gen_mixed_1m`,
@@ -503,134 +528,183 @@ decoded by `oracle.sh unpack` and compared byte-for-byte:
 All **32 original-packed streams** (26 default/ldmf0 + 6 special-variant
 streams) were also decoded byte-exact by both `build/loly x` and
 `oracle.sh unpack`, and all **245 loly streams** (35 cases x 7 variants)
-round-tripped byte-exact with `build/loly x`.  The `--detect=off` streams
-were accepted here; the project still documents known original-decoder
-defects on some type-`0x3e` `-dt0` streams (`tests/README.md`), not triggered
-by this corpus.
+round-tripped byte-exact with `build/loly x`.  No benchmark failure was
+recorded (report `failures: 0`).
 
-## Conclusions (grounded in the numbers above)
+## Filter benchmark (separate, OSREP/SREP)
 
-1. **Compression ratio is stable on the previous baseline.** Aggregate ratio
-   over all 35 cases: 25.62% (L1), 24.69% (L3), 24.14% (L5), 25.43% (L3
-   detect-off), 24.69% (L3 ldmf-off), 24.99% (L3 t4 mtt0), 24.69% (L3 mtt1).
-   L3 saves 3.62% stream bytes over L1; L5 saves 5.76% over L1 and 2.22% over
-   L3.  These L1/L3/L5/dt0 byte counts match the previous report exactly;
-   current main adds measured threading, lmode and ldmf ablations.
-2. **loly vs original packer.** On the 13 paired cases, loly is 2.69% larger
-   than the original at L5, 4.51% at L3, 5.68% at L1, 7.82% at L3 with
-   detection off; ldmf-off L3 and mtt1 t4 are 4.50% larger, and mtt0 t4 is
-   6.06% larger.  Per case, loly L3 is smaller or equal on 8/13 cases and
-   larger on 5/13 (ldmf-off L3: 8/0/5; L5: 7/1/5).  Clear loly wins:
-   `fix_structured_64k` (**-36.8%** vs orig), `fix_raw32_64k` (**-32.9%**),
-   `fix_dxt5_16k` (-4.3%), `gen_repeat_1m` (-3.6%), `gen_zero_1m` (-0.8%),
-   `fix_mixed_64k` (-0.3%), `fix_random_64k` (-0.01%), `fix_exe_16k` (tie).
-   Clear loly losses: `gen_text_1m` (+11.3% L3, +5.5% L5), `fix_dxt1_32k`
-   (+10.3% / +11.3%), `gen_mixed_1m` (+4.9% / +4.0%), `gen_mixed_4m`
-   (+3.4% / +2.2%), `fix_text_64k` (+3.1% / +1.4%).  The largest wins are
-   special-model raw/structured data; the largest gaps are long text and
-   smooth/mixed data.
+`tools/bench/bench_filters.py` and [FILTERS-BENCH.md](FILTERS-BENCH.md)
+measure `.llyc` filter containers against raw `.lly` streams on committed
+fixtures plus generated 2-48 MiB inputs (far/near repeats, text, DXT1-like,
+raw32-like, random), with embedded OSREP defaults/tuned params and external
+SREP `-m3`/`-m3 -l64`.  Summary: filters help highly repetitive/tiled data
+(near repeats 16 MiB, tiled raw32 8 MiB, far repeats 48 MiB) in size and/or
+encode time, though decode is much slower on large filtered entries; on all
+28 fixtures, DXT-like data, text and random data they add container/filter
+overhead (and decode cost).  See that document for measured numbers and
+caveats.
+
+## Conclusions (grounded in the fresh numbers above)
+
+1. **Compression ratio improved slightly over v0.2.0 (WP38).** Aggregate
+   ratio over all 35 cases: 25.62% (L1, unchanged), 24.69% (L3, -805 B),
+   24.14% (L5, -706 B), 25.42% (L3 detect-off, -1,224 B), 24.69% (L3
+   ldmf-off, now identical to L3), 24.97% (L3 t4, -2,347 B), 24.69% (L3
+   mtt1, -402 B).  L3 saves 3.64% stream bytes over L1; L5 saves 5.78% over
+   L1 and 2.22% over L3.  Unused ldmf metadata is now omitted on this
+   corpus.
+2. **loly vs original packer.** On the 13 paired cases, loly is 2.67% larger
+   than the original at L5, 4.48% at L3, 5.68% at L1, 7.78% at L3 detection
+   off, and 5.97% for mtt0 t4; ldmf-off L3 and mtt1 t4 are 4.48% larger.
+   Per case, loly L3 is smaller or equal on 8/13 cases and larger on 5/13
+   (L5 also 8/0/5; ldmf0 8/0/5; t4 0/0/13).  Clear loly wins:
+   `fix_structured_64k` (-37.7% vs orig), `fix_raw32_64k` (-34.1%),
+   `fix_dxt5_16k` (-7.0%), `gen_repeat_1m` (-8.6%), `gen_zero_1m` (-3.9%),
+   `fix_exe_16k` (-2.8%), `fix_mixed_64k` (-0.6%), `fix_random_64k`
+   (-0.03%).  Clear loly losses: `gen_text_1m` (+11.3% L3, +5.5% L5),
+   `fix_dxt1_32k` (+8.7% / +9.8%), `gen_mixed_1m` (+4.9% / +4.0%),
+   `gen_mixed_4m` (+3.4% / +2.2%), `fix_text_64k` (+2.2% / +1.1%).  The
+   largest wins are special-model raw/structured data; the largest gaps are
+   long text and smooth/mixed data.
 3. **Detection matters for special data only.** Disabling detection at L3
-   inflates DXT/raw/structured chunks dramatically (`fix_raw32_64k` 655 ->
-   40,328 B, 62x; `fix_raw16_32k` 447 -> 21,157 B, 47x; `fix_dxt1_32k`
-   1,470 -> 5,686 B, 3.9x; `fix_dxt5_16k` 1,127 -> 3,134 B, 2.8x) and
-   leaves the other 26 cases unchanged.  It also makes encoding 14% faster
-   overall (20.29 s vs 23.66 s) because candidate trials are skipped.
-4. **ldmf has no ratio benefit on <= 4 MiB inputs.** All inputs fit the
-   16 MiB effective dictionary, so ldmf on only adds its header + no-match
-   blob (~12 B per stream, 403 B total, +0.011%); `--ldmf=off` is slightly
-   smaller and slightly faster to encode/decode.  Levels 3-5 enable ldmf and
-   `mtt1` forces it off; ldmf is intended for long-distance redundancy on
-   inputs larger than the dictionary (validated separately in
-   `src/c/README.md`).
-5. **Encoder speed and threading tradeoff.** Single-thread encode totals:
-   3.20 s (L1), 23.66 s (L3), 85.83 s (L5), 20.29 s (dt0), 23.49 s (ldmf0).
-   `mtt0 --threads 4` cuts encode total to 8.05 s (2.94x faster) at +1.21%
-   stream bytes: on 4 MiB text/mixed it is ~3.3-3.6x faster with +0.4-1.0%
-   size, while small files lose up to 2.4x size due to per-stream model resets
-   and tiniest cases can encode slightly slower from thread setup.  Use
-   `--threads 1` for the deterministic ratio baseline; `auto` only splits
-   inputs >= 2 MiB.  `mtt1 --lmode=1 --threads 4` equals `--ldmf=off` on this
-   corpus because default block size yields one block; with `--block-size=2M`
-   it parallelizes blocks 1.5-1.9x on 4 MiB input with identical t1/t4 bytes.
-6. **Decode.** loly single-thread decode totals 1.32-2.06 s over all 35 cases
-   (mean 37.7-58.8 ms; worst `gen_text_4m` 0.35-0.42 s, `gen_mixed_4m`
-   0.28-0.34 s; small fixtures ~10-40 ms).  On the 13-case subset loly decodes
-   loly streams in 0.67-0.96 s and original streams in 0.57-0.64 s total
-   (~50 ms mean), while the original decoder under Wine takes 22.6-22.7 s raw
-   (~1.75 s mean, much of it Wine process startup; baseline 2.26 s); loly has
-   no Wine.  Decoding is single-threaded; mtt0 t4 streams decode 1.46x slower
-   in aggregate due to more per-stream state resets/headers.
-7. **Compatibility.** Every loly stream (245/245) round-trips byte-exact, all
-   32 original streams decode byte-exact with both decoders, and the original
-   decoder accepted 49/49 checked loly streams (including mtt0 t4 and mtt1 t4
-   on representative cases) plus the two supplemental multi-block mtt1
-   streams.
+   inflates DXT/raw/structured chunks (`fix_raw32_64k` 643 -> 40,316 B,
+   62.7x; `fix_raw16_32k` 435 -> 21,015 B, 48.3x; `fix_dxt1_32k`
+   1,449 -> 5,432 B, 3.75x; `fix_dxt5_16k` 1,096 -> 3,110 B, 2.84x) and
+   leaves the other 26 cases unchanged.  It also makes encoding 12.9%
+   faster overall (36.48 s vs 41.88 s).
+4. **ldmf has no ratio effect on <= 4 MiB inputs.** All inputs fit the
+   effective dictionary; WP38 omits the ldmf bit/blob when no
+   long-distance pieces exist, so L3 (ldmf on by preset) and `--ldmf=off`
+   produce identical streams (3,533,876 B) here and headers report
+   `ldmf=0`.  ldmf's compression benefit needs inputs larger than the
+   dictionary; validate separately with `src/c/README.md` case.
+5. **Encoder speed and threading tradeoff.** Single-thread encode totals
+   under this campaign's host: 2.65 s (L1), 41.88 s (L3), 125.01 s (L5),
+   36.48 s (dt0), 41.67 s (ldmf0); see cross-campaign caveat above.
+   `mtt0 --threads 4` cuts encode total to 14.40 s (2.91x faster) at
+   +1.17% stream bytes: on 4 MiB text/mixed ~3.2-3.5x faster with
+   +0.4-1.0% size, while small files lose up to 2.4x size due to per-stream
+   model resets.  `mtt1 --lmode=1 --threads 4` equals `--ldmf=off` on this
+   corpus because default block size yields one block.
+6. **Decode much faster (WP39).** loly single-thread decode total is
+   0.67-0.71 s over all 35 cases (L3 691.7 ms; mean 19.8 ms; worst
+   `gen_mixed_4m` 102 ms, `gen_text_4m` 91 ms), roughly 2x faster than the
+   historical 1.41 s.  On the 13-case subset loly decodes loly streams in
+   301 ms and original streams in 287 ms, vs 42.9 s for the original decoder
+   under Wine (baseline 2.48 s).  mtt0 t4 decode is 1.87x slower than L3
+   because of per-stream resets.
+7. **Compatibility unchanged.** 245/245 loly streams round-trip byte-exact,
+   32/32 original streams decode byte-exact with both decoders, and 49/49
+   original-decoder acceptance checks passed.
+
+## Historical v0.2.0 campaign (2026-12-21 13:08 UTC, WP31)
+
+Kept for comparison; all numbers in this section are historical.  Measured
+snapshot: `build/loly` sha256
+`97cea8f5b9f161dd7884c247fcf303c72991fba0ad516f79f39a07c15c7601de`,
+version `loly 0.1.0` (released as 0.2.0 with only version strings changed),
+git HEAD `d3d19d8565495da984268985e78993a3f433ba9d`.  Load 16.31-21.90 /
+17.90-19.75; Wine baseline 2259.1 ms.  Raw results:
+`/mnt/IA_LAB/agentes/loly/work/wp31/bench/bench_report.json`,
+`bench_report.md`, `streams/<case>/<variant>.lolz`, and
+`/mnt/IA_LAB/agentes/loly/work/wp31/supplement/supplement.json` (mtt1
+multi-block `--block-size=2M` spot check, 2 cases: `gen_mixed_4m` 908,775 B
+mtt1 t1/t4 vs 908,907 B mtt0 t4; `gen_text_4m` 971,997 B mtt1 t1/t4 vs
+977,986 B mtt0 t4; t4 1.49-1.92x faster than t1; oracle accepted both
+multi-block mtt1 streams).  The full old per-case tables and notes are in
+git history of this file before the WP42 refresh and in the WP31 raw report.
+
+Historical aggregate table (35 cases / 14,315,909 input bytes):
+
+| variant | cases | input B | stream B | ratio | encode total | encode mean | decode total | decode mean |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `loly_l1` (L1, t1) | 35 | 14,315,909 | 3,667,390 | 25.618% | 3.20 s | 91.4 ms | 1.32 s | 37.7 ms |
+| `loly_l3` (L3, t1) | 35 | 14,315,909 | 3,534,681 | 24.691% | 23.66 s | 675.9 ms | 1.41 s | 40.3 ms |
+| `loly_l5` (L5, t1) | 35 | 14,315,909 | 3,456,249 | 24.143% | 85.83 s | 2.45 s | 1.42 s | 40.7 ms |
+| `loly_l3_dt0` (L3 detect-off, t1) | 35 | 14,315,909 | 3,640,124 | 25.427% | 20.29 s | 579.7 ms | 1.43 s | 40.9 ms |
+| `loly_l3_ldmf0` (L3 ldmf-off, t1) | 35 | 14,315,909 | 3,534,278 | 24.688% | 23.49 s | 671.1 ms | 1.32 s | 37.7 ms |
+| `loly_l3_t4` (L3, mtt0, t4) | 35 | 14,315,909 | 3,577,580 | 24.990% | 8.05 s | 229.9 ms | 2.06 s | 58.8 ms |
+| `loly_l3_mtt1_t4` (L3, lmode=1, t4) | 35 | 14,315,909 | 3,534,270 | 24.688% | 24.55 s | 701.4 ms | 1.36 s | 38.8 ms |
+
+Historical original variants (13-case `orig_default` 1,421,142 B ratio
+16.183%, 41.14 s pack / 22.71 s unpack; `orig_ldmf0` 1,420,986 B, 39.43 s /
+22.64 s; `orig_ldmf1` 2 cases 234,256 B, 6.77 s / 3.96 s;
+`orig_mtt0_mt3_d64m` 238,522 B, 5.55 s / 3.96 s; `orig_mtt1` 31,903 B,
+2.14 s / 1.91 s).
+
+Historical paired comparison (`orig_default`; same 13 cases, 8,781,824 B):
+`loly_l1` 1,501,822 B (+5.68%, 5/0/8), `loly_l3` 1,485,258 B (+4.51%,
+7/1/5), `loly_l5` 1,459,418 B (+2.69%, 7/1/5), `loly_l3_dt0` 1,532,282 B
+(+7.82%, 5/1/7), `loly_l3_ldmf0` 1,485,102 B (+4.50%, 8/0/5), `loly_l3_t4`
+1,507,265 B (+6.06%, 0/0/13), `loly_l3_mtt1_t4` 1,485,102 B (+4.50%,
+8/0/5).  Historical ablations: detection-off +105,443 B (+2.98%) and 20.29 s
+vs 23.66 s encode; ldmf-off -403 B (-0.011%, 12 B header/blob per stream);
+L5 211,141 B smaller than L1; mtt0 t4 2.94x faster encode at +1.21% bytes;
+loly decode 1.32-2.06 s aggregate; original decoder 22.6-22.7 s over 13
+cases.  All historical verification counts (245 loly, 49/49 oracle
+acceptance, 32 original streams) also passed.
 
 ## Limitations / caveats
 
 - **Synthetic, small corpus:** 35 cases / 14.3 MB (28 fixtures <= 64 KiB
   plus 1 MiB and 4 MiB synthetic generated files).  Results are indicative
-  of these content types, not of real game assets or Enwik-scale data; ratio
-  rankings can change on realistic data.
-- **Shared machine load / comparability:** other agents were active (load
-  average ~16-22 on 64 logical CPUs, lower than the previous report's
-  ~39-42).  Absolute timings vary run-to-run; only best-of runs are reported
-  and ratio numbers are deterministic.  Single-run 4 MiB timings are
-  especially noisy, and timings should not be compared across campaigns
-  without matching load/Wine baseline.
+  of these content types, not real game assets or Enwik-scale data; ratio
+  rankings can change on realistic data.  Filters/ldmf long-range behavior
+  is not exercised on <= 4 MiB inputs.
+- **Shared machine load / comparability:** load rose from 3.4 to 7.3 in this
+  run (historical 16-22), yet Wine pack/unpack and loly L3/L5 encode were
+  slower than historical; absolute timings vary and should not be compared
+  across campaigns without a controlled host.  Ratio numbers are
+  deterministic.  Single-run 4 MiB timings are especially noisy.  The
+  container filter benchmark was run after this campaign under load
+  ~6-7 (see [FILTERS-BENCH.md](FILTERS-BENCH.md)).
 - **Wine overhead:** original pack/unpack timings include Wine 10 process
-  startup and Windows path conversion (`oracle.sh version` baseline
-  2259.1 ms; original pack mean 3.16 s, unpack mean 1.75 s).  Do not compare
-  them as pure CPU time; loly timings have no Wine.  Subtracting the baseline
-  from pack times is only a rough approximation (the baseline invokes the
-  packer banner path, not an empty pack/unpack).
-- **Timing boundaries:** loly encode timed with `--no-verify --no-sync`
-  (excludes round-trip verification and fsync), decode with `--no-sync`;
-  best of 3 runs for <= 2 MiB and best of 1 run for 4 MiB inputs; Python
-  reference decoder was not used for timing.  Actual `loly a` default wall
-  time is higher because the CLI verifies the encoded temp stream before
-  publishing.
-- **Feature coverage:** levels 1, 3, 5 plus detect-off/ldmf-off at level 3,
-  mtt0 `--threads 4` and mtt1 `--lmode=1 --threads 4` were benchmarked;
-  levels 2/4 and `--threads 0` (auto) were not measured directly in the main
-  campaign.  Dictionary/block presets > 16 MiB are clamped/indistinguishable
-  on <= 4 MiB inputs (headers show dict 16M).  `ldmf` was not stressed (all
-  inputs fit the dictionary).  `mtt0 --threads 4` explicitly splits even
-  small inputs (header threads clamped on tiny inputs); default auto behavior
-  is documented in `docs/CLI.md`/`src/c/README.md`.  `mtt1` default block
-  size gives one block on this corpus; multiblock `mtt1` was only
-  spot-checked on the two 4 MiB inputs with `--block-size=2M`.
-- **Original variants:** `-mtt0 -mt3 -d64m`, `-ldmf1` and `-mtt1` were only
-  tested on the two listed small cases each; `-ldmf1` was byte-identical to
-  default on those two cases.  Original `-mtt1` forces ldmf off and block
-  16 MiB on small inputs.  Original multithread timing under shared load is
-  noisy.
-- **Original decoder acceptance:** checked on 7 representative cases x 7 loly
-  variants = 49 streams, all accepted byte-exact, plus 2 supplemental
-  multi-block mtt1 streams.  Other inputs could still hit documented original
-  decoder defects (e.g. some `-dt0` type-`0x3e` streams).
-- **Build snapshot:** the measured binary was a copy of `build/loly`
-  (sha256 `97cea8f5...`, git HEAD `d3d19d85...`); the campaign did not rebuild
-  it.  Later commits/rebuilds should be re-benchmarked with the suite.
+  startup (baseline 2.48 s); do not compare them as pure CPU time.
+- **Timing boundaries:** loly encode timed with `--no-verify --no-sync`;
+  decode with `--no-sync`; best of 3 runs for <= 2 MiB and best of 1 run
+  for 4 MiB inputs.  Actual `loly a` wall time with default verify is
+  higher.  Python reference decoder was not used for timing.
+- **Feature coverage:** levels 1, 3, 5 plus detect-off, ldmf-off at level 3,
+  mtt0 `--threads 4` and mtt1 `--lmode=1 --threads 4` were measured;
+  levels 2/4 and `--threads 0` (auto) were not measured directly.
+  Dictionary/block presets > 16 MiB are clamped/indistinguishable on
+  <= 4 MiB inputs (headers show dict 16M).  ldmf is not stressed (all
+  inputs fit dictionary; WP38 omits metadata when unused).  Multiblock mtt1
+  was only spot-checked in the historical campaign (`--block-size=2M`).
+- **Original variants:** `-ldmf1`, `-mtt0 -mt3 -d64m` and `-mtt1` were
+  tested on two small cases each; `-ldmf1` was byte-identical to default on
+  those cases.
+- **Original decoder acceptance:** 49/49 checked streams accepted; other
+  inputs could still hit documented original decoder defects (e.g. some
+  `-dt0` type-`0x3e` streams).
+- **Build snapshot:** timed binary is `/tmp/loly-wp42-bench/loly-snapshot`
+  (sha256 `e250171a...`, git HEAD `9c3868e...`); the campaign did not
+  rebuild it.  Later commits/rebuilds should be re-benchmarked.
 
 ## Reproducing
 
 ```sh
 make                                            # build/loly
-tools/bench/compare_lolz.sh --quick             # quick 14-case subset + oracle
-tools/bench/compare_lolz.sh --quick --no-oracle # fast Wine-free subset
-tools/bench/compare_lolz.sh --corpus full --levels 1,3,5 --threads 1 \
+cp build/loly /tmp/loly-wp42-bench/loly-snapshot
+tools/bench/compare_lolz.sh \
+  --corpus full --levels 1,3,5 --threads 1 \
   --detect-off-level 3 --ldmf-off-level 3 --mt-level 3 --mt-threads 4 \
-  --work-dir /mnt/IA_LAB/agentes/loly/work/wp31/bench \
-  --json-out /mnt/IA_LAB/agentes/loly/work/wp31/bench/bench_report.json \
-  --md-out   /mnt/IA_LAB/agentes/loly/work/wp31/bench/bench_report.md
+  --loly /tmp/loly-wp42-bench/loly-snapshot \
+  --work-dir /tmp/loly-wp42-bench/bench \
+  --json-out /tmp/loly-wp42-bench/bench/bench_report.json \
+  --md-out   /tmp/loly-wp42-bench/bench/bench_report.md \
+  --timeout 600
+
+# fast Wine-free subset:
+tools/bench/compare_lolz.sh --quick --no-oracle
+# filter benchmark (see docs/FILTERS-BENCH.md):
+python3 -I tools/bench/bench_filters.py \
+  --srep-path /home/forum/git/ytool/srep64 \
+  --work-dir /tmp/loly-wp42-bench/filters
 ```
 
-To benchmark a specific built binary consistently while other builds run,
-copy it first and pass `--loly /path/to/snapshot/loly` as done for this
-campaign.  Oracle Wine work is the slow part (~64 original pack/decoder calls
-plus 49 acceptance checks); `--no-oracle` runs loly locally only.  Streams are
+Oracle Wine work is the slow part (~92 original pack/decoder/unpack calls
+plus 49 acceptance checks in the full run; ~15 min wall here).  Streams are
 saved under `<work-dir>/streams/<case>/<variant>.lolz`; transient decoded
-outputs and Wine temp dirs are removed per case (`--clean-streams` removes
-streams and generated inputs after reporting).  Reference binaries are never
-modified; repository fixture inputs are read-only.
+outputs and Wine temp dirs are removed per case.  Reference binaries are
+never modified; repository fixture inputs are read-only.
