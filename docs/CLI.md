@@ -1,0 +1,306 @@
+# The `loly` command line
+
+`loly` is a single multiplatform command for the **lolz v22c4b** raw stream
+format (see `docs/PROJECT.md`). The modern CLI is modeled on the
+pack-algorithm / c-ex family conventions (PJA/PZA's `doc/CLI.md` is the model):
+clean subcommands, readable switches with `=` or a separate value (never
+glued), strict validation, safe overwrite/atomic-write rules, JSON/stats, and
+family exit codes. The original `lolz_x64.exe` / `cls-lolz_x64.exe` command
+line is **not** reproduced here; a separate legacy compatibility layer is
+planned (§ Legacy compatibility).
+
+Status note: in the bootstrap tree the C codec core is a stub. `a`, `x`, `t`,
+`info`, `list` and `bench` parse and validate everything, open inputs and
+check output policy, then fail cleanly with an `ERROR:` line saying the codec
+is not implemented yet (exit 1); `selftest` checks the FreePascal safety
+layer and passes. Codec modules (`src/c/`, `src/c/README.md`) fill in the
+behavior without changing this CLI.
+
+## Build and run
+
+```sh
+make             # release build -> build/loly (fpc + gcc, no external libs)
+make debug       # debug build -> build/loly (range/overflow checks stay on)
+make check       # build and run tests/cli/cli_smoke.sh
+make clean       # remove build/ and stray compiler output
+```
+
+The FreePascal layer owns argument parsing, paths, bounds, atomic output and
+messages; C owns the codec hot paths behind the ABI in `src/c/loly_dec.h`.
+
+## Commands
+
+```
+loly a [options] FILE...       compress: FILE -> FILE.lolz
+loly x [options] FILE...       decompress: FILE.lolz -> FILE (else FILE.out)
+loly t [options] FILE...       test: decode and verify, write nothing
+loly info FILE...              inspect each stream header (human detail)
+loly list FILE...              one-line summary of each stream header
+loly bench [options] FILE...   time encode and decode N runs
+loly selftest                  internal checks of this build
+loly --version, -V             version, codec core and build details
+loly --help, -h                help text
+```
+
+- `info` and `list` are synonyms for the same inspection API (`loly_inspect`);
+  they differ only in human-readable formatting.
+- `selftest` takes no input files and no `--json`; it checks size parsing,
+  output naming, JSON escaping, temporary-name validation and atomic
+  create/commit/no-clobber/force/abort behavior in a private temp directory.
+  It also reports the linked codec core/capabilities and skips codec checks
+  when the stub is linked.
+- No arguments prints the help text to stdout and exits 2 (family usage
+  error). `--help`/`-h` and `--version`/`-V` exit 0.
+- Inputs must be existing regular files; directories and special files are
+  file errors (exit 1). There is no stdin/stdout mode.
+
+## Names and outputs
+
+- **Compress (`a`)**: `NAME` -> `NAME.lolz` in the input's directory (the
+  base name is kept and the directory comes from the input path unless
+  `-o`/`--output-dir` says otherwise).
+- **Decompress (`x`)**: `NAME.lolz` -> `NAME`; the `.lolz` suffix is stripped
+  case-insensitively (only when the base name is longer than `.lolz`). A name
+  that does not end in `.lolz` gets `.out` appended (`thing.bin` ->
+  `thing.bin.out`).
+- **`-o PATH` / `--output=PATH`**: with one input, `PATH` is the exact output
+  file unless it is an existing directory or ends in `/`, in which case the
+  default base name is placed inside it. With several inputs, `PATH` must name
+  a directory (existing or ending in `/`), otherwise it is a usage error (2).
+- **`--output-dir=DIR` / `--output-dir DIR`**: always a directory; default
+  base names are placed inside. `-o`/`--output` and `--output-dir` are
+  exclusive.
+- Never overwrite:
+  - Without `-f`/`--force`, an existing output is refused with a file error
+    before any codec work (`output already exists (use -f to replace)`).
+  - With `-f`, an existing regular file or symlink entry is replaced; an
+    existing directory or other special file is refused.
+  - An output that resolves to the same path or same file (device/inode) as
+    any input of this run is refused even with `-f`.
+  - Two inputs that would produce the same output in one run are refused for
+    the second input (file error naming it).
+- Multiple inputs are processed in argument order. `--` ends option parsing;
+  every later token is an input file (including names starting with `-`).
+
+## Switches
+
+All long value options accept both `--opt=VALUE` and `--opt VALUE`. Glued
+short spellings such as `-th4` or `-oFILE` are usage errors with a hint; old
+original spellings (`-d64m`, `-mtt0:...`, ...) are **not** accepted by the
+modern CLI (they belong to the legacy compatibility layer).
+
+| switch | commands | meaning |
+|---|---|---|
+| `-o PATH`, `--output=PATH` | a, x | output path (one input) or directory |
+| `--output-dir=DIR` | a, x | output directory |
+| `-f`, `--force` | a, x | replace an existing output (see rules above) |
+| `-th N`, `--threads=N` | a, x, t, bench | worker threads, 1..256 (default: auto, passed as 0 to the codec) |
+| `--max-output=SIZE` | x, t | cap decoded output; binary K/M/G suffix (`256M` default, `0` = no limit); checked by the decoder both against declared sizes and bytes emitted |
+| `--no-verify` | a | skip decoding the encoded temp stream and byte-comparing it with the input before publishing |
+| `--no-sync` | a, x | skip `fsync` of the temporary and the destination directory before/after publishing (faster, less durable) |
+| `--clean-temps` | a, x | before work, delete stale loly temporaries in directories this run writes to (see below) |
+| `-n`, `--dry-run` | a, x | run validation and the codec without creating a temp or publishing anything; for `a` the round-trip verification is also skipped because nothing is stored; for `x` the decoder runs in test-only mode (validates and obeys `--max-output`) |
+| `-q`, `--quiet` | all | suppress non-error human output (per-file lines, stats, summary, selftest notes); errors (`ERROR:` on stderr) are still printed; `--json` still emits JSON |
+| `--stats` | a, x, t | per-file timing line and `"stats"` object (see JSON) |
+| `--json` | a, x, t, info, list, bench | one JSON object per input file, then one summary object; errors still also go to stderr |
+| `-r N`, `--runs=N` | bench | measured runs per file, 1..1000 (default 3); the best encode and decode times are reported |
+| `--` | all | everything after it is an input file |
+
+Validation is strict: unknown commands/options, a value out of range, a
+missing value, an option used with the wrong command, or a malformed size is
+a usage error (exit 2), never silently ignored. Duplicate options use the
+last value, except `--fba` and `--fbb` which clear each other (legacy
+behavior; last one wins).
+
+### Decoder options (x, t)
+
+- `--max-output=SIZE`: sizes use strict decimal digits with optional binary
+  suffix `K`, `M` or `G` (case-insensitive; 1024-based), no signs, spaces,
+  fractions or extra suffixes; overflow is rejected. Default 256 MiB; 0 means
+  no limit. `x` and `t` apply it to the decoder; `x` never writes beyond the
+  cap.
+
+### Encoder options (a)
+
+Sizes are parsed as above. Ranges are validated by the CLI (exit 2) and
+again by the C codec core:
+
+| option | legacy lolz equivalent | range / values | preset default (level 3) |
+|---|---|---|---|
+| `--level=N` | (new preset concept) | 1..5; default 3 | 3 |
+| `--dict=SIZE` | `-d<MB>` | 16M..2032M | 64M |
+| `--block-size=SIZE` | `-mtb<MB>` | 2M..512M | 32M |
+| `--lmode=0\|1` | `-mtt<0/1>` | 0 = interleaved blocks, 1 = independent blocks | 0 |
+| `--parser-paths=N` | `-tt<N>` | 1..256 | 4 |
+| `--ldmf=on\|off` | `-ldmf<0/1>` | `on`/`off` (also `1`/`0`) | on |
+| `--ldmf-min-len=N` | `-ldl<N>` | 5..12 | 8 |
+| `--ldmf-memory=N` | `-ldc<N>` | 0..9 | 1 |
+| `--ldmf-parser=N` | `-lde<N>` | 0..2 | 0 |
+| `--detect=on\|off` | `-dt<0/1>` | `on`/`off` (also `1`/`0`) | on |
+| `--oh=N` | `-oh<N>` | 8..14 | 12 |
+| `--os=N` | `-os<N>` | 0..oh (effective oh; default 12), must not exceed `--oh` | 8 |
+| `--fba=N` | `-fba<N>` | 0..4096; clears `--fbb` | 256 |
+| `--fbb=N` | `-fbb<N>` | 0..4096; clears `--fba` | 0 |
+
+Preset levels (`--level=N`; encoder parameter fields left unset use the
+preset value, then explicit options override it):
+
+| level | dict | block-size | parser-paths | ldmf | ldmf-parser |
+|---:|---|---|---|---|---|
+| 1 | 16M | 16M | 1 | off | 0 |
+| 2 | 32M | 32M | 2 | off | 0 |
+| 3 (default) | 64M | 32M | 4 | on | 0 |
+| 4 | 256M | 64M | 8 | on | 1 |
+| 5 | 1024M | 128M | 16 | on | 2 |
+
+Other encoder parameters take the original defaults (lmode 0, ldmf-min-len
+8, ldmf-memory 1, detect on, oh 12, os 8, fba 256, fbb 0) unless given.
+`--threads` is the common switch; the CLI passes 0 (= auto) or 1..256 to the
+encoder. Encoder parameter options are only accepted for `a` (usage error 2
+on other commands).
+
+## Output safety and lifecycle
+
+- **Atomic writes (`a`, `x`)**: output is written to a fresh temporary in the
+  destination directory named `.loly-tmp-<pid>-<seq>` (created `O_EXCL`,
+  mode 0666 & umask). On success it is `fsync`ed (unless `--no-sync`),
+  closed, and published:
+  - without `-f`: `renameat2(RENAME_NOREPLACE)` where available, else
+    `link()` + `unlink()`, so an existing name is never clobbered and a race
+    still fails cleanly;
+  - with `-f`: atomic `rename()` over the existing regular file/symlink.
+  The destination directory is `fsync`ed after publishing (unless
+  `--no-sync`).
+- **Lifecycle**: on any failure, abort, or signal stop, the temporary is
+  closed and unlinked; nothing partial is ever left under the output name.
+  `SIGINT`, `SIGTERM` and `SIGHUP` set a stop flag (the C codec's progress
+  callback returns cancel and long loops check it); files in progress are
+  aborted, all registered temporaries removed, and the process exits
+  `128 + signal` (130, 143, 129). `SIGKILL` or a power cut can leave a stale
+  `.loly-tmp-<pid>-<seq>`, which is never published and can be removed with
+  `--clean-temps`.
+- **`--clean-temps`**: runs before processing for `a`/`x` (also with `-n`) in
+  the output directories this run would write to. It removes only regular
+  files (lstat, never symlinks/directories) named exactly
+  `.loly-tmp-<digits>-<digits>`, owned by the current effective uid, older
+  than one hour, and whose pid is no longer alive (`kill(pid, 0)` reports
+  `ESRCH`); it never removes a live pid's temporary or its own pid. Removed
+  count is reported unless quiet/JSON (`temps_removed` in JSON summary).
+- **Verification**:
+  - `a` (unless `--no-verify` or `--dry-run`): after encoding to the temp
+    file, the CLI decodes that temp file with `loly_decode` to a comparison
+    sink that streams the original input and rejects any byte or size
+    mismatch, and requires the codec-reported decoded size to match. Only
+    then is the temp published. If verification fails, the temp is deleted
+    and the input file is unchanged.
+  - `x`: the decoder validates stream structure/integrity and honors
+    `--max-output`; any error discards the temp before publishing. The CLI
+    does not re-encode on extraction.
+  - `t`: runs `loly_decode` in `LOLY_DEC_F_TEST_ONLY` mode (no sink,
+    fully validated, `--max-output` enforced), writing nothing.
+- **`--dry-run`**: does input/output naming and policy checks (including
+  existing-output refusal), opens/validates the input, and calls the codec
+  with a discarding sink (`a`) or test-only mode (`x`), without creating any
+  temporary or output. `a -n` does not run round-trip verification.
+
+## Output, errors, summary, JSON, stats
+
+- Errors: stderr, one line each, `ERROR: FILE: message` (or `ERROR: message`
+  for usage errors, plus `Try 'loly --help' for usage.`). Usage errors exit 2
+  immediately. Warnings use `WARNING: FILE: message` on stderr and increment
+  the warning counter.
+- Human success lines (unless `-q`): `FILE -> OUTPUT: OK` (plus ` (dry run)`
+  for `-n`), `FILE: OK  N B decoded` for `t`, formatted header fields for
+  `info`/`list`, and best times for `bench`.
+- **Summary line** (stdout, unless `-q` or `--json`), family format with two
+  spaces between groups:
+  `N file(s)  N ok  N error(s)  N warning(s)`
+  printed at the end of `a`, `x`, `t`, `info`, `list`, `bench`.
+- **`--stats`**: appends `  stats: codec X ms, verify Y ms, write Z ms;
+  total T ms` (three decimals) for successful `a`/`x`/`t` runs.
+- **`--json`**: stdout carries only JSON lines (errors also on stderr):
+  per file, in input order:
+  `{"file":...,"command":"a","ok":false,"output":"...","in_bytes":N,"out_bytes":N,"error":"...",...}`
+  - always: `file`, `command`, `ok`, `in_bytes`, `out_bytes`;
+  - `output` when one is applicable (`a`, `x`); `dry_run: true` when `-n`;
+  - `error` when `ok` is false; `internal_error: true` when a bug (exit 3)
+    occurred;
+  - on successful `info`/`list`: `format_version`, `original_size`,
+    `stored_bytes`, `block_size`, `dict_size`, `ldmf` (0/1/2 unknown),
+    `lmode` (0/1/2 unknown), `threads`, and `preview` when non-empty;
+  - on successful `bench`: `runs`, `best_encode_ms`, `best_decode_ms`;
+  - with `--stats` on `a`/`x`/`t`: `"stats":{"codec_ms":...,"verify_ms":...,
+    "write_ms":...,"total_ms":...}` (numeric, three decimals).
+  Final line:
+  `{"summary":{"command":"...","files":N,"ok":N,"errors":N,"warnings":N,"exit_code":N}}`
+  (plus `"temps_removed":N` when `--clean-temps` was used).
+
+## Exit codes
+
+| code | meaning |
+|---:|---|
+| 0 | every file succeeded (`t`: every stream verified; `selftest`: all checks passed) |
+| 1 | a file failed: missing/unreadable/non-regular input, existing output refusal, codec error/not implemented, verification failure, write/publish failure, `--max-output` exceeded |
+| 2 | usage error: unknown command/option, missing value, glued value, value out of range, option for another command, no input files, invalid output-dir combination |
+| 3 | internal bug: unexpected exception or a codec invariant failure (`ERROR: ... internal error ...`) |
+| 129, 130, 143 | stopped by SIGHUP, SIGINT, SIGTERM after cleaning temporaries (`128 + signal`) |
+
+The C ABI status codes map as: `LOLY_OK` 0, `LOLY_ERR_FILE` 1,
+`LOLY_ERR_USAGE` 2, `LOLY_ERR_INTERNAL` 3, `LOLY_ERR_NOT_IMPLEMENTED` 4 -> CLI
+exit 1 with the codec's message, `LOLY_ERR_CANCELLED` 5 -> CLI exit 1 (or
+signal exit when a signal set the stop flag).
+
+## Examples
+
+```sh
+loly a data.bin                    # data.bin -> data.bin.lolz
+loly a --level=4 data.bin          # preset 4, explicit options may override
+loly a --dict=64M --block-size=32M --ldmf=on --threads=4 data.bin
+loly x data.bin.lolz               # data.bin.lolz -> data.bin (no clobber)
+loly x -f --max-output=256M pack.lolz
+loly x --output-dir=out pack.lolz  # out/pack
+loly t *.lolz                      # verify all, write nothing
+loly info stream.lolz              # header/parameters
+loly list --json *.lolz
+loly a -n --stats --json in.bin    # dry run, structured result (codec stub
+                                   # currently reports not implemented)
+loly a --clean-temps -o out/ a.bin b.bin
+loly bench -r 5 data.bin
+loly selftest
+```
+
+## Legacy compatibility (plan; not implemented yet)
+
+`lolz_x64.exe` (packer) and `cls-lolz_x64.exe`/`cls-lolz_x86.exe` (CLS
+decoder) used positional arguments, glued FreeArc-style options
+(`lolz_x64.exe {options} in out`, e.g. `-mt1 -d16m` or `-mtt0:mt3:d64m`
+after FreeArc splits on `:`), a console settings dump, and `CLS.ini` /
+`arc.ini` configuration files. The modern CLI explicitly does **not**
+reproduce those quirks. Instead the project plan keeps a **separate compat
+layer** so FreeArc/unarc/Inno Setup scripts can drop in unchanged:
+
+- A dedicated compatibility entry point (separate binary, e.g.
+  `loly-compat`, and/or an `argv[0]` alias named `lolz_x64.exe` /
+  `cls-lolz_x64.exe`, plus a `loly compat` namespace if built single-binary)
+  that parses only the legacy positional/glued grammar and calls the same C
+  ABI and FreePascal atomic-I/O layer.
+- Translation table from legacy switches to modern codec options (`-d<N>`
+  MB -> `--dict` with the same clamping notes, `-mt` -> `--threads`, `-mtb`
+  -> `--block-size`, `-mtt` -> `--lmode`, `-tt`/`-oh`/`-os`/`-ldmf`/`-ldl`/
+  `-ldc`/`-lde`/`-dt`/`-fba`/`-fbb` etc. -> the matching modern fields);
+  validation and safety rules stay those of the modern layer (no crash-prone
+  original parsing, no overwrite without an explicit legacy overwrite path,
+  clean errors/exit codes).
+- Reading `CLS.ini` (`Bufsize`, `transfer_ReadBufSize`,
+  `transfer_WriteBufSize`, `MaxThreadsUsage`, `MaxMemoryUsage`,
+  `ldmfTempPath`, `ldmfMaxMemoryUsage`, `ldmfDeleteTmp`) and `arc.ini`
+  external-compressor entries for decode/pack defaults, mapped onto decoder
+  options (thread/memory hints, ldmf temp spill settings).
+- Window/console messages are intentionally not byte-identical to the
+  original; the compatibility promise is "existing invocations and
+  configs work", not "same banner/settings text". The original binaries are
+  used only as an oracle for format decoding/encoding tests.
+
+Until that layer lands, scripts wanting original syntax must call the
+original binaries or translate their invocations to the modern CLI shown
+above.

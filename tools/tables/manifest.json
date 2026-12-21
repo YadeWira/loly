@@ -1,0 +1,1529 @@
+{
+  "schema": "loly-tables-manifest/1",
+  "generated_by": "tools/tables/extract_tables.py",
+  "source_binary": {
+    "name": "cls-lolz_x64.exe",
+    "sha256": "d92f7c60256509f74e36d9b5aab041fe44999b1a3910d70aa83c9d01f062ea29",
+    "size_bytes": 343040,
+    "image_base": "0x140000000",
+    "pe_machine": "0x8664",
+    "sections": [
+      {
+        "name": ".text",
+        "rva": "0x1000",
+        "raw_ptr": "0x400",
+        "raw_size": "0x52a00",
+        "vsize": "0x54228"
+      },
+      {
+        "name": ".idata",
+        "rva": "0x56000",
+        "raw_ptr": "0x52e00",
+        "raw_size": "0xe00",
+        "vsize": "0xdcc"
+      }
+    ]
+  },
+  "notes": [
+    "All multi-byte values are little-endian interpretations of source bytes.",
+    "Target C symbols are declared in src/c/lolz_tables.h and defined in src/c/lolz_tables.c.",
+    "Encoder-only tables (lolz_x64.exe .rdata/.data, e.g. 0x14008e000 area) are out of scope for this decoder manifest."
+  ],
+  "table_count": 77,
+  "tables": [
+    {
+      "id": "lolz_rep_class_a690",
+      "c_symbol": "lolz_rep_class_a690",
+      "c_type": "const uint8_t[7]",
+      "kind": "context",
+      "source_va": "0x14000a690",
+      "length_bytes": 7,
+      "sha256": "dba1f513d6809f8d8b963c0190d65272e41c06af27cb6494880c6d8cd33bfa0b",
+      "shape": [
+        7
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes (one per match class k=4..10)",
+      "role": "Rep-class index table for match classes k=4..10 (a690[10]=0 override; see 0xa697 for classes 11..15).",
+      "doc_ref": "docs/re/lz-core.md §5.2, §6.1"
+    },
+    {
+      "id": "lolz_rep_select_a697",
+      "c_symbol": "lolz_rep_select_a697",
+      "c_type": "const uint8_t[16]",
+      "kind": "context",
+      "source_va": "0x14000a697",
+      "length_bytes": 16,
+      "sha256": "fe7f041111403da94d292eb2eff5260893e3da34b482321effa67b8d2670e172",
+      "shape": [
+        16
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes (0..15)",
+      "role": "Rep/symbol selector table for match class ids 0..15.",
+      "doc_ref": "docs/re/lz-core.md §5.2, §6.1"
+    },
+    {
+      "id": "lolz_type_map_low_a6a7",
+      "c_symbol": "lolz_type_map_low_a6a7",
+      "c_type": "const uint8_t[16]",
+      "kind": "header_map",
+      "source_va": "0x14000a6a7",
+      "length_bytes": 16,
+      "sha256": "447fa4093c3cd6840b3da6507b1a219eb861a0ed9e99a33071f1622e7fad1020",
+      "shape": [
+        16
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes (chunk type ids; 0x3e raw pseudo-type, 0x3f end/raw)",
+      "role": "Chunk-header primary alphabet symbol s1 (0..14) -> chunk type; index 15 is the escape marker (0x00) and selects the escape map.",
+      "doc_ref": "docs/re/lz-core.md §6.2; docs/re/detect-models.md §1.3"
+    },
+    {
+      "id": "lolz_type_map_esc_a6b7",
+      "c_symbol": "lolz_type_map_esc_a6b7",
+      "c_type": "const uint8_t[16]",
+      "kind": "header_map",
+      "source_va": "0x14000a6b7",
+      "length_bytes": 16,
+      "sha256": "6197cd8a81fcee72addd9171d4cc5ef330966f4f0d50392c47380ac20035130e",
+      "shape": [
+        16
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes (chunk type ids)",
+      "role": "Chunk-header escape alphabet symbol s2 (when s1==15) -> chunk type (0x10..0x13, 0x20..0x24).",
+      "doc_ref": "docs/re/lz-core.md §6.2; docs/re/detect-models.md §1.3"
+    },
+    {
+      "id": "lolz_type_has_c_a6c7",
+      "c_symbol": "lolz_type_has_c_a6c7",
+      "c_type": "const uint8_t[16]",
+      "kind": "header_map",
+      "source_va": "0x14000a6c7",
+      "length_bytes": 16,
+      "sha256": "07802fc5eef30e0a18ecba236b686c87e4a460d449b24de6d41365a719c1496c",
+      "shape": [
+        16
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bool bytes per chunk type 0..15",
+      "role": "Per-type flag (types 0..15): non-zero means the third header value C is present/decoded (types 1..11).",
+      "doc_ref": "docs/re/lz-core.md §6.2; docs/re/detect-models.md §1.3",
+      "notes": "The 64-byte sequence printed under 0xa6c7 in lz-core §6.2 concatenates this 16-byte table with the 0xa6d7/0xa6e7 bytes; the decoder indexes only 0..15 (type<0x10 guard)."
+    },
+    {
+      "id": "lolz_chunk_mult_a510",
+      "c_symbol": "lolz_chunk_mult_a510",
+      "c_type": "const uint32_t[4]",
+      "kind": "header_map",
+      "source_va": "0x14000a510",
+      "length_bytes": 16,
+      "sha256": "4e3823dbda74df3ce408f393926b0afdd99b137803dee6ca7bed39fccb51c59e",
+      "shape": [
+        4
+      ],
+      "element_type": "uint32_t",
+      "endianness": "little",
+      "unit": "uint32 little-endian multipliers",
+      "role": "Chunk size multipliers used with the width hint (state+0xc50) for chunk types 5..7: {2,4,4,4}.",
+      "doc_ref": "docs/re/lz-core.md §6.2; docs/re/detect-models.md §1.5"
+    },
+    {
+      "id": "lolz_chunk_mask_5a98",
+      "c_symbol": "lolz_chunk_mask_5a98",
+      "c_type": "const uint8_t[37]",
+      "kind": "context",
+      "source_va": "0x140005a98",
+      "length_bytes": 37,
+      "sha256": "b7527484e531a76df2ff126be056399181fa0344feeb6ab70b1ef9e589280b52",
+      "shape": [
+        37
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes (bit masks 0..15)",
+      "role": "Chunk type 0..0x24 -> position-context bit mask (state+0xc39); types >= 0x25 leave the previous mask unchanged.",
+      "doc_ref": "docs/re/detect-models.md §2.1; docs/re/lz-core.md §6.1"
+    },
+    {
+      "id": "lolz_ctx_state_5ac0",
+      "c_symbol": "lolz_ctx_state_5ac0",
+      "c_type": "const uint8_t[100]",
+      "kind": "context",
+      "source_va": "0x140005ac0",
+      "length_bytes": 100,
+      "sha256": "9ed564af8e2b51be5a4e06f17f59add22da067382bfa5408b4d28b661fc9685e",
+      "shape": [
+        100
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes (state id or 0x63 sentinel)",
+      "role": "Context class byte 0..99 -> special-model state 0..13; 0x63 (99) is the 'no special model' sentinel.",
+      "doc_ref": "docs/re/detect-models.md §2.2; docs/re/lz-core.md §6.1",
+      "notes": "Entries 0x49..0x63 are 0 in the raw dump; decoder rows only use 0..0x48."
+    },
+    {
+      "id": "lolz_ctx_rows_5b40",
+      "c_symbol": "lolz_ctx_rows_5b40",
+      "c_type": "const uint8_t[37][16]",
+      "kind": "context",
+      "source_va": "0x140005b40",
+      "length_bytes": 592,
+      "sha256": "f0fe8fb1dc13a7eab34f8b12ce43edd804850f139c127daa0a4e1ee1ccdfb300",
+      "shape": [
+        37,
+        16
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes [37 chunk types][16 phases] (context class ids)",
+      "role": "Chunk type (clamped to 0x24) -> 16-byte context-class row; indexed by output phase (pos-chunk_start)&mask.",
+      "doc_ref": "docs/re/detect-models.md §2.2; docs/re/lz-core.md §6.1"
+    },
+    {
+      "id": "lolz_state_literal_a260",
+      "c_symbol": "lolz_state_literal_a260",
+      "c_type": "const uint8_t[16]",
+      "kind": "state",
+      "source_va": "0x14000a260",
+      "length_bytes": 16,
+      "sha256": "1657d62ad3a0921fe7e4a28d11d4845946902299c6b37b997f41d65c1f46d4fc",
+      "shape": [
+        16
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes (next slot 0..15)",
+      "role": "Model-state transition after LITERAL token (state+0x60 slot update).",
+      "doc_ref": "docs/re/lz-core.md §4.6, §6.1; docs/re/detect-models.md §2.3",
+      "notes": "Table is 16 bytes, not 64: the 64-byte dump in some notes includes the following state tables."
+    },
+    {
+      "id": "lolz_state_match_123_11_a270",
+      "c_symbol": "lolz_state_match_123_11_a270",
+      "c_type": "const uint8_t[16]",
+      "kind": "state",
+      "source_va": "0x14000a270",
+      "length_bytes": 16,
+      "sha256": "8c46684b5ca18dc7a77f554b9a57b8c73475eb241cdd2663493e786eed5b4664",
+      "shape": [
+        16
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes (next slot 0..15)",
+      "role": "Model-state transition after match classes 1/2/3/11 (0x0a x10, 0x0d x5, 0x0a).",
+      "doc_ref": "docs/re/lz-core.md §4.6, §6.1"
+    },
+    {
+      "id": "lolz_state_match_other_a280",
+      "c_symbol": "lolz_state_match_other_a280",
+      "c_type": "const uint8_t[16]",
+      "kind": "state",
+      "source_va": "0x14000a280",
+      "length_bytes": 16,
+      "sha256": "807026d1bc2b6035134068b5a6628f7b544e3b481e4d296e01a4c3b30bbafae9",
+      "shape": [
+        16
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes (next slot 0..15)",
+      "role": "Model-state transition after match classes 4..10 and 12..15 (0x0b x10, 0x0e x5, 0x0b).",
+      "doc_ref": "docs/re/lz-core.md §4.6, §6.1"
+    },
+    {
+      "id": "lolz_state_rep0_a290",
+      "c_symbol": "lolz_state_rep0_a290",
+      "c_type": "const uint8_t[16]",
+      "kind": "state",
+      "source_va": "0x14000a290",
+      "length_bytes": 16,
+      "sha256": "030292bcaef00c51dc325114d912e6ba1ef329980bc47e0eb94cd18d48b6ac9c",
+      "shape": [
+        16
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes (next slot 0..15)",
+      "role": "Model-state transition after short rep0 (0x0c x10, 0x0e x5, 0x0c).",
+      "doc_ref": "docs/re/lz-core.md §4.6, §6.1"
+    },
+    {
+      "id": "lolz_state_data_a2a0",
+      "c_symbol": "lolz_state_data_a2a0",
+      "c_type": "const uint8_t[16]",
+      "kind": "state",
+      "source_va": "0x14000a2a0",
+      "length_bytes": 16,
+      "sha256": "f2313832568921041b9c7fc1983c5d89aa10246b67deb7784669452492bc14b4",
+      "shape": [
+        16
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes (next slot 0..15)",
+      "role": "Model-state transition after data-symbol token (all 0x0f).",
+      "doc_ref": "docs/re/lz-core.md §4.6, §6.1; docs/re/detect-models.md §2.3"
+    },
+    {
+      "id": "lolz_state_ldmf_a2b0",
+      "c_symbol": "lolz_state_ldmf_a2b0",
+      "c_type": "const uint8_t[16]",
+      "kind": "state",
+      "source_va": "0x14000a2b0",
+      "length_bytes": 16,
+      "sha256": "b2c1c297067c3b4f2cef083683cebbbc414516ed26d448e03bd56a619e129412",
+      "shape": [
+        16
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes (next slot 0..15)",
+      "role": "Model-state transition after match/LDMF branch (all 0x0d).",
+      "doc_ref": "docs/re/lz-core.md §4.6, §6.1"
+    },
+    {
+      "id": "lolz_code_len_a6d7",
+      "c_symbol": "lolz_code_len_a6d7",
+      "c_type": "const uint8_t[16]",
+      "kind": "code_table",
+      "source_va": "0x14000a6d7",
+      "length_bytes": 16,
+      "sha256": "df4daa523e9bcb1bff32f6ea41b07af55279125e9197303275d7c0a562911a20",
+      "shape": [
+        16
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes: bitlen per slot (2^bitlen = slot range); no terminator",
+      "role": "Bit lengths for the 16-slot chunk A/value length code table (state+0xbc0 builder); cumulative base sum 0x1058 (builder stops at >=0x1000).",
+      "doc_ref": "docs/re/lz-core.md §6.2; docs/re/entropy.md §2.2",
+      "notes": "Raw length is 16 bytes; 0xa6f7/0xa707/0xa717 listed as separate tables in WP5 are offsets inside the following tables."
+    },
+    {
+      "id": "lolz_code_dist_a6e7",
+      "c_symbol": "lolz_code_dist_a6e7",
+      "c_type": "const uint8_t[31]",
+      "kind": "code_table",
+      "source_va": "0x14000a6e7",
+      "length_bytes": 31,
+      "sha256": "c24bcdffea2ad4ce8f2da0afa4708408bbe0d050bf053db00dfb96d8dbf6d3d5",
+      "shape": [
+        31
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes: bitlen per slot; 31 slots, no terminator",
+      "role": "Bit lengths for the 31-slot distance code table (state+0xbe0 builder); cumulative base sum 0x80000100 (builder threshold 0x7fffffe0).",
+      "doc_ref": "docs/re/lz-core.md §6.2; docs/re/entropy.md §2.2"
+    },
+    {
+      "id": "lolz_code_residual_a706",
+      "c_symbol": "lolz_code_residual_a706",
+      "c_type": "const uint8_t[16]",
+      "kind": "code_table",
+      "source_va": "0x14000a706",
+      "length_bytes": 16,
+      "sha256": "65d124e0ec29d16cf883317c3a3f0b578f2d8f0a9ed955818609b9d1f4f5e0be",
+      "shape": [
+        16
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes: bitlen per slot; 16 slots, no terminator",
+      "role": "Bit lengths for the 16-slot residual value/bitlen code table (state+0xc00 builder); cumulative base sum 0x101 (threshold 0x100).",
+      "doc_ref": "docs/re/lz-core.md §6.2; docs/re/entropy.md §2.2; docs/re/detect-models.md §3.7"
+    },
+    {
+      "id": "lolz_ldmf_map_a_a716",
+      "c_symbol": "lolz_ldmf_map_a_a716",
+      "c_type": "const uint8_t[15]",
+      "kind": "ldmf",
+      "source_va": "0x14000a716",
+      "length_bytes": 15,
+      "sha256": "1569594b0eef70c04b543148363e95f0b4339d23e157b2d08921ee2d12a6038c",
+      "shape": [
+        15
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes: bitlen per slot (15 slots)",
+      "role": "LDMF MAP_A code table for FUN_14002eab0: bit length per slot, 15 slots, cumulative range 0x14c (builder limit 0x118).",
+      "doc_ref": "docs/re/ldmf-blocks.md §2.3, §2.7",
+      "notes": "Overlaps the first 7 bytes of lolz_ldmf_map_b_a71e (a71e = a716+8)."
+    },
+    {
+      "id": "lolz_ldmf_map_b_a71e",
+      "c_symbol": "lolz_ldmf_map_b_a71e",
+      "c_type": "const uint8_t[16]",
+      "kind": "ldmf",
+      "source_va": "0x14000a71e",
+      "length_bytes": 16,
+      "sha256": "00c1e40d1732c957c40d3d71e8fee5d3aa1710aaadddb4f28cc6fbd875d5be9d",
+      "shape": [
+        16
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes: bitlen per slot (16 slots)",
+      "role": "LDMF MAP_B code table for FUN_14002e630: bit length per slot, 16 slots, cumulative range 0x10040.",
+      "doc_ref": "docs/re/ldmf-blocks.md §2.3, §2.7",
+      "notes": "Overlaps the last 7 bytes of lolz_ldmf_map_a_a716."
+    },
+    {
+      "id": "lolz_ldmf_state_a72e",
+      "c_symbol": "lolz_ldmf_state_a72e",
+      "c_type": "const uint8_t[24]",
+      "kind": "ldmf",
+      "source_va": "0x14000a72e",
+      "length_bytes": 24,
+      "sha256": "3e52c2598d3db134beed38ab80da86b6578ef089c542b53f9709b94502a250ea",
+      "shape": [
+        24
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes (next state index 0..7 per 8-byte row)",
+      "role": "LDMF descriptor model-state transition table (3x8): offsets 0/8/16 for regular/run/copy-B entry kinds; stored at state+0x8f8.",
+      "doc_ref": "docs/re/ldmf-blocks.md §2.4"
+    },
+    {
+      "id": "lolz_price_table_5e60",
+      "c_symbol": "lolz_price_table_5e60",
+      "c_type": "const uint16_t[8192]",
+      "kind": "cost",
+      "source_va": "0x140005e60",
+      "length_bytes": 16384,
+      "sha256": "a5bc5fc2640438f4dcd63a386f72bbac7460838090ebfd7bbbfdb4f38e68f5eb",
+      "shape": [
+        8192
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian values; index 0..8191 (freq>>2)",
+      "role": "Price/cost lookup table indexed by (frequency delta >> 2) (u16 at 0x140005e60 + 2*index); used by DXT/raw predictor cost comparison routines.",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/detect-models.md §1.4"
+    },
+    {
+      "id": "lolz_jump_cm1_dispatch_a880",
+      "c_symbol": "lolz_jump_cm1_dispatch_a880",
+      "c_type": "const uint16_t[9]",
+      "kind": "jump_table",
+      "source_va": "0x14000a880",
+      "length_bytes": 18,
+      "sha256": "5249a4f69ac6aee11acc5cc175994a9b1a3dd264d9f3f31b61e0065e4837cdc8",
+      "shape": [
+        9
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian offsets relative to 0x14002a08a",
+      "role": "Switch jump table (9 u16 offsets) for special-model dispatch in the cm=1 main decoder 0x140029700 at 0x14002a077; target = 0x14002a08a + offset.",
+      "doc_ref": "docs/re/detect-models.md §2.3 (special-model switch)"
+    },
+    {
+      "id": "lolz_jump_cm1_match_a894",
+      "c_symbol": "lolz_jump_cm1_match_a894",
+      "c_type": "const uint16_t[12]",
+      "kind": "jump_table",
+      "source_va": "0x14000a894",
+      "length_bytes": 24,
+      "sha256": "8d261c9c74f99fbb79636df999c089ec24c852bbd657200357e535884e8da0de",
+      "shape": [
+        12
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian offsets relative to 0x140035aca",
+      "role": "Switch jump table (12 u16 offsets) for match-class dispatch in 0x140035820 at 0x140035ab7; target = 0x140035aca + offset.",
+      "doc_ref": "docs/re/lz-core.md §5.2 (match class table)"
+    },
+    {
+      "id": "lolz_jump_cm0_dispatch_a8ac",
+      "c_symbol": "lolz_jump_cm0_dispatch_a8ac",
+      "c_type": "const uint16_t[9]",
+      "kind": "jump_table",
+      "source_va": "0x14000a8ac",
+      "length_bytes": 18,
+      "sha256": "9137165bd0bba7e44803727ad51f757e571e7245c2acd22f251b0ae9f4460a39",
+      "shape": [
+        9
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian offsets relative to 0x1400380d1",
+      "role": "Switch jump table (9 u16 offsets) for special-model dispatch in the cm=0 main decoder 0x140037790 at 0x1400380be; target = 0x1400380d1 + offset.",
+      "doc_ref": "docs/re/detect-models.md §2.3 (special-model switch)"
+    },
+    {
+      "id": "lolz_jump_cm0_match_a8c0",
+      "c_symbol": "lolz_jump_cm0_match_a8c0",
+      "c_type": "const uint16_t[12]",
+      "kind": "jump_table",
+      "source_va": "0x14000a8c0",
+      "length_bytes": 24,
+      "sha256": "f434c602413468cadf2c69d9e78b30a2ee270efca56dbcf5678350c49bbaa67c",
+      "shape": [
+        12
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian offsets relative to 0x140039c1d",
+      "role": "Switch jump table (12 u16 offsets) for match-class dispatch in the cm=0 helper 0x140039ae0 at 0x140039c0a; target = 0x140039c1d + offset.",
+      "doc_ref": "docs/re/lz-core.md §5.2, §8 (cm=0 duplicate)"
+    },
+    {
+      "id": "lolz_tpl_uniform7_10a0",
+      "c_symbol": "lolz_tpl_uniform7_10a0",
+      "c_type": "const uint16_t[8]",
+      "kind": "template",
+      "source_va": "0x1400010a0",
+      "length_bytes": 16,
+      "sha256": "675886fbc094b2cdb9b285ea01c82d7ab5771050b423c39fdc786f091b326173",
+      "shape": [
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian thresholds (sum 0x8000 with sentinel)",
+      "role": "Uniform 7-symbol CDF thresholds 0..6 (floor(k*32768/7)) plus sentinel word7=0x8000; 7-symbol model init.",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/lz-core.md §6.3; docs/re/detect-models.md §3.1"
+    },
+    {
+      "id": "lolz_tpl_uniform8_1160",
+      "c_symbol": "lolz_tpl_uniform8_1160",
+      "c_type": "const uint16_t[8]",
+      "kind": "template",
+      "source_va": "0x140001160",
+      "length_bytes": 16,
+      "sha256": "067436bafb67573443706a095729cfe4b4d0427dd1c25d165777df8ff41780b9",
+      "shape": [
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian thresholds",
+      "role": "Uniform 8-symbol thresholds 0,0x1000..0x7000 (sentinel word8=0x8000 written separately by reset code).",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/lz-core.md §6.3"
+    },
+    {
+      "id": "lolz_tpl_uniform32_1220",
+      "c_symbol": "lolz_tpl_uniform32_1220",
+      "c_type": "const uint16_t[32]",
+      "kind": "template",
+      "source_va": "0x140001220",
+      "length_bytes": 64,
+      "sha256": "eba8e5b0117d6a25d342c6d0be95a8b2a0b6b6821a00280e9af62c8be2c4cc85",
+      "shape": [
+        32
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian thresholds",
+      "role": "Uniform 32-symbol thresholds 0,0x400..0x7c00 (sentinel word32=0x8000 separate).",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/lz-core.md §6.3"
+    },
+    {
+      "id": "lolz_tpl_uniform9_1a60",
+      "c_symbol": "lolz_tpl_uniform9_1a60",
+      "c_type": "const uint16_t[16]",
+      "kind": "template",
+      "source_va": "0x140001a60",
+      "length_bytes": 32,
+      "sha256": "1c6a0a83f269753508cc5827e504d156fc3eee329b047a6ff5ee547274a68ff9",
+      "shape": [
+        16
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian 16-word slot",
+      "role": "Uniform 9-symbol model slot: thresholds floor(k*32768/9) k=0..8, sentinel word9=0x8000, words10..15 zero padding.",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/detect-models.md §3.1",
+      "notes": "0x140001a68/1a70/1a78 are vector/half aliases of this slot."
+    },
+    {
+      "id": "lolz_tpl_uniform16_1bc0",
+      "c_symbol": "lolz_tpl_uniform16_1bc0",
+      "c_type": "const uint16_t[16]",
+      "kind": "template",
+      "source_va": "0x140001bc0",
+      "length_bytes": 32,
+      "sha256": "683ff7969e5f00a9f914ad737ec117bc0b46b82900a90fcf0fdc652d4f1962b5",
+      "shape": [
+        16
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian thresholds",
+      "role": "Uniform 16-symbol thresholds 0,0x800..0x7800 (sentinel word16=0x8000 separate); used by b78/b70 resets.",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/lz-core.md §6.3; docs/re/detect-models.md §3.1",
+      "aliases": [
+        {
+          "source_va": "0x140001bd0",
+          "length_bytes": 16,
+          "sha256": "3282806af9a5fdfcf1d9291f002e3fe184868aa8c1a90912f9d45185afe1164e",
+          "c_symbol": "lolz_tpl_uniform16_1bc0",
+          "c_type": "const uint16_t[16]",
+          "element_type": "uint16_t",
+          "element_offset": 8,
+          "doc_ref": "docs/re/entropy.md §3.5; docs/re/lz-core.md §6.3; docs/re/detect-models.md §3.1",
+          "note": "upper 8-word vector alias (0x140001bd0/1bd8)"
+        }
+      ]
+    },
+    {
+      "id": "lolz_tpl_uniform8_1e00",
+      "c_symbol": "lolz_tpl_uniform8_1e00",
+      "c_type": "const uint16_t[8]",
+      "kind": "template",
+      "source_va": "0x140001e00",
+      "length_bytes": 16,
+      "sha256": "067436bafb67573443706a095729cfe4b4d0427dd1c25d165777df8ff41780b9",
+      "shape": [
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian thresholds",
+      "role": "Uniform 8-symbol thresholds 0,0x1000..0x7000 (copy of 0x1160 values); b78 8-symbol sections.",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/detect-models.md §3.1"
+    },
+    {
+      "id": "lolz_tpl_uniform16_1ec0",
+      "c_symbol": "lolz_tpl_uniform16_1ec0",
+      "c_type": "const uint16_t[16]",
+      "kind": "template",
+      "source_va": "0x140001ec0",
+      "length_bytes": 32,
+      "sha256": "683ff7969e5f00a9f914ad737ec117bc0b46b82900a90fcf0fdc652d4f1962b5",
+      "shape": [
+        16
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian thresholds",
+      "role": "Uniform 16-symbol thresholds 0,0x800..0x7800; used by b70/b78/b68/b58/b60 init.",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/lz-core.md §6.3; docs/re/detect-models.md §3.1",
+      "aliases": [
+        {
+          "source_va": "0x140001ed0",
+          "length_bytes": 16,
+          "sha256": "3282806af9a5fdfcf1d9291f002e3fe184868aa8c1a90912f9d45185afe1164e",
+          "c_symbol": "lolz_tpl_uniform16_1ec0",
+          "c_type": "const uint16_t[16]",
+          "element_type": "uint16_t",
+          "element_offset": 8,
+          "doc_ref": "docs/re/entropy.md §3.5; docs/re/lz-core.md §6.3; docs/re/detect-models.md §3.1",
+          "note": "upper 8-word vector alias (0x140001ed0/1ed8)"
+        }
+      ]
+    },
+    {
+      "id": "lolz_tpl_uniform32_2100",
+      "c_symbol": "lolz_tpl_uniform32_2100",
+      "c_type": "const uint16_t[32]",
+      "kind": "template",
+      "source_va": "0x140002100",
+      "length_bytes": 64,
+      "sha256": "eba8e5b0117d6a25d342c6d0be95a8b2a0b6b6821a00280e9af62c8be2c4cc85",
+      "shape": [
+        32
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian thresholds",
+      "role": "Uniform 32-symbol thresholds 0,0x400..0x7c00; LDMF 32-symbol models.",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/ldmf-blocks.md §2.3",
+      "notes": "0x140002110/2120/2130 referenced as vector/half aliases."
+    },
+    {
+      "id": "lolz_tpl_uniform4_2d00",
+      "c_symbol": "lolz_tpl_uniform4_2d00",
+      "c_type": "const uint16_t[8]",
+      "kind": "template",
+      "source_va": "0x140002d00",
+      "length_bytes": 16,
+      "sha256": "88a513ac0dc0b2e3acb4c856a8cde0984c453131aa1908201c11090022ae97c0",
+      "shape": [
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian 8-word slot",
+      "role": "Uniform 4-symbol CDF template: thresholds 0,0x2000,0x4000,0x6000, sentinel 0x8000, then 3 zero words; copied by 0x14003db50 into DXT color-index selector models.",
+      "doc_ref": "docs/re/detect-models.md §3.5 (4-symbol selector 0x140033060)"
+    },
+    {
+      "id": "lolz_tpl_uniform16_2940",
+      "c_symbol": "lolz_tpl_uniform16_2940",
+      "c_type": "const uint16_t[16]",
+      "kind": "template",
+      "source_va": "0x140002940",
+      "length_bytes": 32,
+      "sha256": "683ff7969e5f00a9f914ad737ec117bc0b46b82900a90fcf0fdc652d4f1962b5",
+      "shape": [
+        16
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian thresholds",
+      "role": "Uniform 16-symbol CDF thresholds 0,0x800..0x7800 (sentinel 0x8000 written separately); chunk-header and value models.",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/lz-core.md §6.2/§6.3; docs/re/ldmf-blocks.md §2.3",
+      "aliases": [
+        {
+          "source_va": "0x140002950",
+          "length_bytes": 16,
+          "sha256": "3282806af9a5fdfcf1d9291f002e3fe184868aa8c1a90912f9d45185afe1164e",
+          "c_symbol": "lolz_tpl_uniform16_2940",
+          "c_type": "const uint16_t[16]",
+          "element_type": "uint16_t",
+          "element_offset": 8,
+          "doc_ref": "docs/re/entropy.md §3.5; docs/re/lz-core.md §6.2/§6.3; docs/re/ldmf-blocks.md §2.3",
+          "note": "upper 8-word vector alias (0x140002950/2950)"
+        }
+      ]
+    },
+    {
+      "id": "lolz_tpl_uniform8_2ee0",
+      "c_symbol": "lolz_tpl_uniform8_2ee0",
+      "c_type": "const uint16_t[8]",
+      "kind": "template",
+      "source_va": "0x140002ee0",
+      "length_bytes": 16,
+      "sha256": "067436bafb67573443706a095729cfe4b4d0427dd1c25d165777df8ff41780b9",
+      "shape": [
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian thresholds",
+      "role": "Uniform 8-symbol thresholds 0,0x1000..0x7000; b50 8-symbol regions.",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/lz-core.md §6.3"
+    },
+    {
+      "id": "lolz_tpl_bin14_2000_a4a0",
+      "c_symbol": "lolz_tpl_bin14_2000_a4a0",
+      "c_type": "const uint16_t[8]",
+      "kind": "template",
+      "source_va": "0x14000a4a0",
+      "length_bytes": 16,
+      "sha256": "a72146c2fdc8ad94166cd3ef039b0a753f73511a2b946dc80c8b3f804abf083c",
+      "shape": [
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian probabilities",
+      "role": "Eight u16 copies of 0x2000: initial probability template for 14-bit binary models (M=0x4000).",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/lz-core.md §6.3; docs/re/ldmf-blocks.md §2.3",
+      "aliases": [
+        {
+          "source_va": "0x14000a4a8",
+          "length_bytes": 8,
+          "sha256": "571c2442b51cf6dfbdbd9f1e6389ffa2806b72e1f5879483dd9ebb680037fe0e",
+          "c_symbol": "lolz_tpl_bin14_2000_a4a0",
+          "c_type": "const uint16_t[8]",
+          "element_type": "uint16_t",
+          "element_offset": 4,
+          "doc_ref": "docs/re/entropy.md §3.5; docs/re/lz-core.md §6.3; docs/re/ldmf-blocks.md §2.3",
+          "note": "u16[4] upper half alias used by resets"
+        }
+      ]
+    },
+    {
+      "id": "lolz_tpl_bin16_8000_a4b0",
+      "c_symbol": "lolz_tpl_bin16_8000_a4b0",
+      "c_type": "const uint16_t[8]",
+      "kind": "template",
+      "source_va": "0x14000a4b0",
+      "length_bytes": 16,
+      "sha256": "9892c8c74e19e104e54e779b953812e324102b2b4a41f631fddadab689a6747e",
+      "shape": [
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian probabilities",
+      "role": "Eight u16 copies of 0x8000: initial probability template for 16-bit binary models (M=0x10000).",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/lz-core.md §6.3; docs/re/ldmf-blocks.md §2.3",
+      "aliases": [
+        {
+          "source_va": "0x14000a4b8",
+          "length_bytes": 8,
+          "sha256": "ca48b1fec35bc33d07feab9c5763b21a856552fa51bbadfae3c41a4a599972b6",
+          "c_symbol": "lolz_tpl_bin16_8000_a4b0",
+          "c_type": "const uint16_t[8]",
+          "element_type": "uint16_t",
+          "element_offset": 4,
+          "doc_ref": "docs/re/entropy.md §3.5; docs/re/lz-core.md §6.3; docs/re/ldmf-blocks.md §2.3",
+          "note": "u16[4] upper half alias used by resets"
+        }
+      ]
+    },
+    {
+      "id": "lolz_tpl_bin15_4000_a4c0",
+      "c_symbol": "lolz_tpl_bin15_4000_a4c0",
+      "c_type": "const uint16_t[8]",
+      "kind": "template",
+      "source_va": "0x14000a4c0",
+      "length_bytes": 16,
+      "sha256": "f4cd0140aec09eb051287694ecb3dbfe23ed6dba5c4db93818156459a839823c",
+      "shape": [
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian probabilities",
+      "role": "Eight u16 copies of 0x4000: initial probability template for 15-bit binary models (M=0x8000).",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/lz-core.md §6.3; docs/re/ldmf-blocks.md §2.3",
+      "aliases": [
+        {
+          "source_va": "0x14000a4c8",
+          "length_bytes": 8,
+          "sha256": "5f334a616ea0a4a740f807cea30f2c5dd896d10444da331ccb3e75d33352790d",
+          "c_symbol": "lolz_tpl_bin15_4000_a4c0",
+          "c_type": "const uint16_t[8]",
+          "element_type": "uint16_t",
+          "element_offset": 4,
+          "doc_ref": "docs/re/entropy.md §3.5; docs/re/lz-core.md §6.3; docs/re/ldmf-blocks.md §2.3",
+          "note": "u16[4] upper half alias used by header/LDMF resets"
+        }
+      ]
+    },
+    {
+      "id": "lolz_target7_step9_10e0",
+      "c_symbol": "lolz_target7_step9_10e0",
+      "c_type": "const uint16_t[8][8]",
+      "kind": "target",
+      "source_va": "0x1400010e0",
+      "length_bytes": 128,
+      "sha256": "03a4f0d1affbd8937a580128ed522270d6de92a6537a5be192977e2aa85ce94b",
+      "shape": [
+        8,
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian targets, [8 rows][8 words]",
+      "role": "Target rows for 7-symbol 15-bit models (predictor table-A rec0): row r<7 has 9*k if k<=r else 0x8000+9*k-1; col7 preserves sentinel 0x8000; row7 zero filler.",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/detect-models.md §3.1"
+    },
+    {
+      "id": "lolz_target8_step8_11a0",
+      "c_symbol": "lolz_target8_step8_11a0",
+      "c_type": "const uint16_t[8][8]",
+      "kind": "target",
+      "source_va": "0x1400011a0",
+      "length_bytes": 128,
+      "sha256": "086d5ecf4e724b4f04999c9c962b53d84bbadd63152fb94f808d951b82643112",
+      "shape": [
+        8,
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian targets, [8 rows][8 words]",
+      "role": "Target rows for 8-symbol 15-bit models (DXT/Predictor table-A & DXT5 alpha indices): row r has 8*k if k<=r else 0x8000+8*k-1.",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/detect-models.md §3.1, §3.4"
+    },
+    {
+      "id": "lolz_target32_step4_1260",
+      "c_symbol": "lolz_target32_step4_1260",
+      "c_type": "const uint16_t[32][32]",
+      "kind": "target",
+      "source_va": "0x140001260",
+      "length_bytes": 2048,
+      "sha256": "ebf727b1a6932786be05929452a0a0be19c72e9ec528b42f494ef4d2010e4be2",
+      "shape": [
+        32,
+        32
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian targets, [32 rows][32 words]",
+      "role": "Target rows for 32-symbol 15-bit predictor models (table-A rec1/2): 4*k if k<=r else 0x8000+4*k-1; stride 0x40.",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/detect-models.md §3.1, §3.2"
+    },
+    {
+      "id": "lolz_target9_step7_1aa0",
+      "c_symbol": "lolz_target9_step7_1aa0",
+      "c_type": "const uint16_t[9][16]",
+      "kind": "target",
+      "source_va": "0x140001aa0",
+      "length_bytes": 288,
+      "sha256": "09a8b4539913b290231d479409189797db35486313757550b7616ae97e2f5793",
+      "shape": [
+        9,
+        16
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian targets, [9 rows][16-word slot]",
+      "role": "Target rows for 9-symbol 15-bit models (table-B rec0): cols0..8 are 7*k if k<=r else 0x8000+7*k-1; col9 sentinel 0x8000; cols10..15 zero; stride 0x20.",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/detect-models.md §3.1, §3.3"
+    },
+    {
+      "id": "lolz_target16_step8_1c00",
+      "c_symbol": "lolz_target16_step8_1c00",
+      "c_type": "const uint16_t[16][16]",
+      "kind": "target",
+      "source_va": "0x140001c00",
+      "length_bytes": 512,
+      "sha256": "eeafd2864c2e1211afa805f2658bd600d092d571ddb05fc4b17aaa979a1255d0",
+      "shape": [
+        16,
+        16
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian targets, [16 rows][16 words]",
+      "role": "Target rows for 16-symbol 15-bit models updated with shift 7 (raw-graphic models and table-B rec1..3): 8*k if k<=r else 0x8000+8*k-1.",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/detect-models.md §3.1, §3.7"
+    },
+    {
+      "id": "lolz_target8_step32_1e40",
+      "c_symbol": "lolz_target8_step32_1e40",
+      "c_type": "const uint16_t[8][8]",
+      "kind": "target",
+      "source_va": "0x140001e40",
+      "length_bytes": 128,
+      "sha256": "b46c022f0200c7631a9370d286d5364a6112545a49885ba87a6dd889dfec602e",
+      "shape": [
+        8,
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian targets, [8 rows][8 words]",
+      "role": "Target rows for 8-symbol 15-bit models with step 0x20: 0x20*k if k<=r else 0x8000+0x20*k-1; used by raw/DXT predictor routines.",
+      "doc_ref": "docs/re/detect-models.md §3.1 (target rows stride 0x10)",
+      "notes": "Table is referenced by raw decoder functions via a computed pointer; not listed as a separate symbol in early WP5/WP7 notes."
+    },
+    {
+      "id": "lolz_target16_step4_1f00",
+      "c_symbol": "lolz_target16_step4_1f00",
+      "c_type": "const uint16_t[16][16]",
+      "kind": "target",
+      "source_va": "0x140001f00",
+      "length_bytes": 512,
+      "sha256": "2b25a5cd8bf5f776364cd5d98455271ef8d2ede413c6b7e02fc82d329063e698",
+      "shape": [
+        16,
+        16
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian targets, [16 rows][16 words]",
+      "role": "Target rows for 16-symbol 15-bit models updated with shift 6 (DXT3 explicit alpha, value decoder 0x14002eab0/0x14002e630, match helpers): 4*k if k<=r else 0x8000+4*k-1.",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/detect-models.md §3.1, §3.6; docs/re/ldmf-blocks.md §2.3"
+    },
+    {
+      "id": "lolz_target32_step2_2140",
+      "c_symbol": "lolz_target32_step2_2140",
+      "c_type": "const uint16_t[32][32]",
+      "kind": "target",
+      "source_va": "0x140002140",
+      "length_bytes": 2048,
+      "sha256": "9aa03de42a5afd7a438f551243d309f16c8220d125f176519f800de7172f03a9",
+      "shape": [
+        32,
+        32
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian targets, [32 rows][32 words]",
+      "role": "Target rows for 32-symbol 15-bit LDMF models (0x14002dc90/0x14002e160), shift 6: 2*k if k<=r else 0x8000+2*k-1.",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/ldmf-blocks.md §2.3"
+    },
+    {
+      "id": "lolz_target16_step2_2980",
+      "c_symbol": "lolz_target16_step2_2980",
+      "c_type": "const uint16_t[16][16]",
+      "kind": "target",
+      "source_va": "0x140002980",
+      "length_bytes": 512,
+      "sha256": "7e15db3f60a25b253e31ea9653b819b2b0266c7a0807c86efdaa4354c7ad2353",
+      "shape": [
+        16,
+        16
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian targets, [16 rows][16 words]",
+      "role": "Shared target rows for 16-symbol 15-bit models (chunk header, value trees, LDMF first-level): 2*k if k<=r else 0x8000+2*k-1.",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/lz-core.md §6.2/§6.3; docs/re/ldmf-blocks.md §2.3"
+    },
+    {
+      "id": "lolz_target4_step32_2d40",
+      "c_symbol": "lolz_target4_step32_2d40",
+      "c_type": "const uint16_t[4][8]",
+      "kind": "target",
+      "source_va": "0x140002d40",
+      "length_bytes": 64,
+      "sha256": "838fb8e9bdf8b0aa30306054fb46905fcf697be84ca1f8c7a661b25b5775c045",
+      "shape": [
+        4,
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian 8-word row slots, [4 rows][8 words]",
+      "role": "Target rows for 4-symbol 15-bit DXT color-index selector (0x140033060/0x1400319f0), shift 7: cols0..3 are 0x20*k if k<=r else 0x8000+0x20*k-1; col4 sentinel 0x8000; rest zero; row stride 0x10.",
+      "doc_ref": "docs/re/detect-models.md §3.1, §3.5 (8-symbol selector update)",
+      "notes": "Docs describe the CDF as 8-short thresholds; only the first 4 target entries + sentinel are populated in these 4 rows."
+    },
+    {
+      "id": "lolz_target8_step16_2f20",
+      "c_symbol": "lolz_target8_step16_2f20",
+      "c_type": "const uint16_t[8][8]",
+      "kind": "target",
+      "source_va": "0x140002f20",
+      "length_bytes": 128,
+      "sha256": "e8d279b19d863d87ded1435b8f73cb7cf4a5b92145e1c240b2bbbbeb2441cd24",
+      "shape": [
+        8,
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian targets, [8 rows][8 words]",
+      "role": "Target rows for 8-symbol 15-bit match-class/rep models (0x140035820 and cm=0 0x140039ae0): 0x10*k if k<=r else 0x8000+0x10*k-1.",
+      "doc_ref": "docs/re/lz-core.md §5.2, §6.3"
+    },
+    {
+      "id": "lolz_ptr_raw_predictors_2b80",
+      "c_symbol": "lolz_ptr_raw_predictors_2b80",
+      "c_type": "const uint64_t[8][6]",
+      "kind": "pointer",
+      "source_va": "0x140002b80",
+      "length_bytes": 384,
+      "sha256": "bfb169b24bc87b37ca8e7af34a94b4cb0c45d7204fb48f1c53e571eb32cfbfa8",
+      "shape": [
+        8,
+        6
+      ],
+      "element_type": "uint64_t",
+      "endianness": "little",
+      "unit": "uint64 little-endian original-image function VAs (map to loly code)",
+      "role": "Raw-graphic predictor records (8 records x 0x30 bytes = 6 qwords): each record is {cost_va,0,0,0,decA_va,decB_va}; records 0..7 cover raw 8/16/24/32-bit model records 0/1.",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/detect-models.md §3.7; docs/re/lz-core.md §6.3"
+    },
+    {
+      "id": "lolz_ptr_dxt_color_2d80",
+      "c_symbol": "lolz_ptr_dxt_color_2d80",
+      "c_type": "const uint64_t[3][6]",
+      "kind": "pointer",
+      "source_va": "0x140002d80",
+      "length_bytes": 144,
+      "sha256": "1878f902003214da6c80e637184a25725ccecb1ba36fe147980cfccc794e64d2",
+      "shape": [
+        3,
+        6
+      ],
+      "element_type": "uint64_t",
+      "endianness": "little",
+      "unit": "uint64 little-endian original-image function VAs",
+      "role": "DXT color-endpoint predictor records (3 records x 0x30 bytes): {cost_va,0,0,0,decA_va,decB_va} for table A (dmX 0..2).",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/detect-models.md §3.2; docs/re/lz-core.md §6.3"
+    },
+    {
+      "id": "lolz_ptr_dxt_alpha_2e20",
+      "c_symbol": "lolz_ptr_dxt_alpha_2e20",
+      "c_type": "const uint64_t[4][6]",
+      "kind": "pointer",
+      "source_va": "0x140002e20",
+      "length_bytes": 192,
+      "sha256": "05b8fbd624df9ace1d8b7067e76600d9f900e79d8a9cda30c01f373bd218aa98",
+      "shape": [
+        4,
+        6
+      ],
+      "element_type": "uint64_t",
+      "endianness": "little",
+      "unit": "uint64 little-endian original-image function VAs",
+      "role": "DXT alpha-endpoint predictor records (4 records x 0x30 bytes): {cost_a_va,0,0,0,decA_va,decB_va} for table B (dmY 0..3).",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/detect-models.md §3.3; docs/re/lz-core.md §6.3"
+    },
+    {
+      "id": "lolz_bitpat_1f0b0_a060",
+      "c_symbol": "lolz_bitpat_1f0b0_a060",
+      "c_type": "const uint8_t[64]",
+      "kind": "predictor",
+      "source_va": "0x14000a060",
+      "length_bytes": 64,
+      "sha256": "6ff70393a3d9027b0d15b39f167c96ecf6c4414b8f4714f8baa9878acf58f87d",
+      "shape": [
+        64
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes (0/1 entries; 64-byte table)",
+      "role": "Predictor context bit-pattern table used by raw-model decA 0x14001f0b0.",
+      "doc_ref": "docs/re/detect-models.md §3.7 (raw model predictors)",
+      "notes": "Eight identical copies exist at 0xa060..0xa25f; this is copy 0."
+    },
+    {
+      "id": "lolz_bitpat_1f5a0_a0a0",
+      "c_symbol": "lolz_bitpat_1f5a0_a0a0",
+      "c_type": "const uint8_t[64]",
+      "kind": "predictor",
+      "source_va": "0x14000a0a0",
+      "length_bytes": 64,
+      "sha256": "6ff70393a3d9027b0d15b39f167c96ecf6c4414b8f4714f8baa9878acf58f87d",
+      "shape": [
+        64
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes (0/1 entries; 64-byte table)",
+      "role": "Predictor context bit-pattern table used by raw-model decB 0x14001f5a0.",
+      "doc_ref": "docs/re/detect-models.md §3.7 (raw model predictors)",
+      "notes": "copy 1"
+    },
+    {
+      "id": "lolz_bitpat_21b40_a0e0",
+      "c_symbol": "lolz_bitpat_21b40_a0e0",
+      "c_type": "const uint8_t[64]",
+      "kind": "predictor",
+      "source_va": "0x14000a0e0",
+      "length_bytes": 64,
+      "sha256": "6ff70393a3d9027b0d15b39f167c96ecf6c4414b8f4714f8baa9878acf58f87d",
+      "shape": [
+        64
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes (0/1 entries; 64-byte table)",
+      "role": "Predictor context bit-pattern table used by raw-model decA 0x140021b40.",
+      "doc_ref": "docs/re/detect-models.md §3.7 (raw model predictors)",
+      "notes": "copy 2"
+    },
+    {
+      "id": "lolz_bitpat_220b0_a120",
+      "c_symbol": "lolz_bitpat_220b0_a120",
+      "c_type": "const uint8_t[64]",
+      "kind": "predictor",
+      "source_va": "0x14000a120",
+      "length_bytes": 64,
+      "sha256": "6ff70393a3d9027b0d15b39f167c96ecf6c4414b8f4714f8baa9878acf58f87d",
+      "shape": [
+        64
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes (0/1 entries; 64-byte table)",
+      "role": "Predictor context bit-pattern table used by raw-model decB 0x1400220b0.",
+      "doc_ref": "docs/re/detect-models.md §3.7 (raw model predictors)",
+      "notes": "copy 3"
+    },
+    {
+      "id": "lolz_bitpat_24520_a160",
+      "c_symbol": "lolz_bitpat_24520_a160",
+      "c_type": "const uint8_t[64]",
+      "kind": "predictor",
+      "source_va": "0x14000a160",
+      "length_bytes": 64,
+      "sha256": "6ff70393a3d9027b0d15b39f167c96ecf6c4414b8f4714f8baa9878acf58f87d",
+      "shape": [
+        64
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes (0/1 entries; 64-byte table)",
+      "role": "Predictor context bit-pattern table used by raw-model decA 0x140024520.",
+      "doc_ref": "docs/re/detect-models.md §3.7 (raw model predictors)",
+      "notes": "copy 4"
+    },
+    {
+      "id": "lolz_bitpat_24a60_a1a0",
+      "c_symbol": "lolz_bitpat_24a60_a1a0",
+      "c_type": "const uint8_t[64]",
+      "kind": "predictor",
+      "source_va": "0x14000a1a0",
+      "length_bytes": 64,
+      "sha256": "6ff70393a3d9027b0d15b39f167c96ecf6c4414b8f4714f8baa9878acf58f87d",
+      "shape": [
+        64
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes (0/1 entries; 64-byte table)",
+      "role": "Predictor context bit-pattern table used by raw-model decB 0x140024a60.",
+      "doc_ref": "docs/re/detect-models.md §3.7 (raw model predictors)",
+      "notes": "copy 5"
+    },
+    {
+      "id": "lolz_bitpat_27870_a1e0",
+      "c_symbol": "lolz_bitpat_27870_a1e0",
+      "c_type": "const uint8_t[64]",
+      "kind": "predictor",
+      "source_va": "0x14000a1e0",
+      "length_bytes": 64,
+      "sha256": "6ff70393a3d9027b0d15b39f167c96ecf6c4414b8f4714f8baa9878acf58f87d",
+      "shape": [
+        64
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes (0/1 entries; 64-byte table)",
+      "role": "Predictor context bit-pattern table used by raw-model decA 0x140027870.",
+      "doc_ref": "docs/re/detect-models.md §3.7 (raw model predictors)",
+      "notes": "copy 6"
+    },
+    {
+      "id": "lolz_bitpat_27e60_a220",
+      "c_symbol": "lolz_bitpat_27e60_a220",
+      "c_type": "const uint8_t[64]",
+      "kind": "predictor",
+      "source_va": "0x14000a220",
+      "length_bytes": 64,
+      "sha256": "6ff70393a3d9027b0d15b39f167c96ecf6c4414b8f4714f8baa9878acf58f87d",
+      "shape": [
+        64
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes (0/1 entries; 64-byte table)",
+      "role": "Predictor context bit-pattern table used by raw-model decB 0x140027e60.",
+      "doc_ref": "docs/re/detect-models.md §3.7 (raw model predictors)",
+      "notes": "copy 7"
+    },
+    {
+      "id": "lolz_pred_mask_a3c0",
+      "c_symbol": "lolz_pred_mask_a3c0",
+      "c_type": "const uint8_t[16]",
+      "kind": "constant",
+      "source_va": "0x14000a3c0",
+      "length_bytes": 16,
+      "sha256": "cc8cd41cef907c4d216069122c4b89936211361f9050a717a1e37ad1862e952f",
+      "shape": [
+        16
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes (16-byte vector mask)",
+      "role": "SIMD byte mask (16 x 0x01) used by table-A cost/dec routines.",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/detect-models.md §3.2"
+    },
+    {
+      "id": "lolz_pred_mask_a3d0",
+      "c_symbol": "lolz_pred_mask_a3d0",
+      "c_type": "const uint32_t[4]",
+      "kind": "constant",
+      "source_va": "0x14000a3d0",
+      "length_bytes": 16,
+      "sha256": "e5f64cd1b2608283ee0e873bae5e5e99b3f38d4bb93d04035594007f5d669480",
+      "shape": [
+        4
+      ],
+      "element_type": "uint32_t",
+      "endianness": "little",
+      "unit": "uint32 little-endian lanes",
+      "role": "SIMD lane mask 0x001f3f1f repeated 4 times (used when packing predictor context bytes in table-A routines).",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/detect-models.md §3.2"
+    },
+    {
+      "id": "lolz_pred_ones_a3e0",
+      "c_symbol": "lolz_pred_ones_a3e0",
+      "c_type": "const uint32_t[4]",
+      "kind": "constant",
+      "source_va": "0x14000a3e0",
+      "length_bytes": 16,
+      "sha256": "1b897dddd4c151e2a2e6e3e91b7ea0f7fc4fd5ed00ef1c9669e8566393a02586",
+      "shape": [
+        4
+      ],
+      "element_type": "uint32_t",
+      "endianness": "little",
+      "unit": "uint32 little-endian lanes",
+      "role": "SIMD lanes all 1 (4 x uint32 1) used by table-B predictor routines.",
+      "doc_ref": "docs/re/entropy.md §3.5; docs/re/detect-models.md §3.3"
+    },
+    {
+      "id": "lolz_pred_mask_a3f0",
+      "c_symbol": "lolz_pred_mask_a3f0",
+      "c_type": "const uint16_t[8]",
+      "kind": "constant",
+      "source_va": "0x14000a3f0",
+      "length_bytes": 16,
+      "sha256": "ef6cd3b7897f9b7619d741339c75567bb698b56304a87d9e06b6f16f1ebe7c0e",
+      "shape": [
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian lanes",
+      "role": "SIMD mask for raw predictor updates: u16 lanes {0xffff x4, 0, 0xffff x3}.",
+      "doc_ref": "docs/re/detect-models.md §3.7; docs/re/lz-core.md §7"
+    },
+    {
+      "id": "lolz_pred_mask_a400",
+      "c_symbol": "lolz_pred_mask_a400",
+      "c_type": "const uint16_t[8]",
+      "kind": "constant",
+      "source_va": "0x14000a400",
+      "length_bytes": 16,
+      "sha256": "278abfb53cf32e306305c34f6ad5469b82453fa58f29fd339bf1615e7ffb4331",
+      "shape": [
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian lanes",
+      "role": "SIMD mask of u16 lanes all 1 used by raw predictor weight updates.",
+      "doc_ref": "docs/re/detect-models.md §3.1, §3.7"
+    },
+    {
+      "id": "lolz_pred_mask_a410",
+      "c_symbol": "lolz_pred_mask_a410",
+      "c_type": "const uint16_t[8]",
+      "kind": "constant",
+      "source_va": "0x14000a410",
+      "length_bytes": 16,
+      "sha256": "0b0261922360928edbfbba07c1c5548aa2e71214f193d5c88bd8c840f4ddad3e",
+      "shape": [
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian lanes",
+      "role": "SIMD mask of u16 lanes all 0x00ff (low-byte mask) for predictor delta clipping.",
+      "doc_ref": "docs/re/detect-models.md §3.1, §3.7"
+    },
+    {
+      "id": "lolz_pred_mask_a420",
+      "c_symbol": "lolz_pred_mask_a420",
+      "c_type": "const uint16_t[8]",
+      "kind": "constant",
+      "source_va": "0x14000a420",
+      "length_bytes": 16,
+      "sha256": "d0737abfd3abdacfeb15d559e28c2f0b3662a7aa03ac5b7a58afc422110db75a",
+      "shape": [
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian lanes",
+      "role": "SIMD mask: 6 u16 lanes 0xffff then 2 zero lanes, used by raw 24-bit predictors.",
+      "doc_ref": "docs/re/detect-models.md §3.1, §3.7"
+    },
+    {
+      "id": "lolz_color_mul_a430",
+      "c_symbol": "lolz_color_mul_a430",
+      "c_type": "const uint16_t[8]",
+      "kind": "constant",
+      "source_va": "0x14000a430",
+      "length_bytes": 16,
+      "sha256": "d3978cf1fc3453d8ffcf12a18ce07733b4008d8a412a88a6bdf3847242399f16",
+      "shape": [
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian lanes",
+      "role": "DXT color interpolation multiplier: 8 u16 lanes of 0x56 (86/256).",
+      "doc_ref": "docs/re/detect-models.md §3.2; docs/re/detect-models.md §3.1"
+    },
+    {
+      "id": "lolz_alpha_coeff_a440",
+      "c_symbol": "lolz_alpha_coeff_a440",
+      "c_type": "const uint16_t[8]",
+      "kind": "constant",
+      "source_va": "0x14000a440",
+      "length_bytes": 16,
+      "sha256": "ba1070bee1024edefbc6b43beb20209849fab835a1ce487dc4c8f717d29a8a76",
+      "shape": [
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian coefficients",
+      "role": "DXT5 alpha endpoint blend coefficients A (branch c0<c1): {7,0,6,5,4,3,2,1}.",
+      "doc_ref": "docs/re/detect-models.md §3.3, §3.4"
+    },
+    {
+      "id": "lolz_alpha_coeff_a450",
+      "c_symbol": "lolz_alpha_coeff_a450",
+      "c_type": "const uint16_t[8]",
+      "kind": "constant",
+      "source_va": "0x14000a450",
+      "length_bytes": 16,
+      "sha256": "2c32b228db14afc7f4aaad906cbf7348422a5630ac0da9cbb437b6051978a45c",
+      "shape": [
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian coefficients",
+      "role": "DXT5 alpha endpoint blend coefficients B: {0,7,1,2,3,4,5,6}.",
+      "doc_ref": "docs/re/detect-models.md §3.3, §3.4"
+    },
+    {
+      "id": "lolz_alpha_coeff_a460",
+      "c_symbol": "lolz_alpha_coeff_a460",
+      "c_type": "const uint16_t[8]",
+      "kind": "constant",
+      "source_va": "0x14000a460",
+      "length_bytes": 16,
+      "sha256": "de88fe680d5e1b67d0cb276e2e878fdd7db1bef65c6ace16f8974f5b72a361d3",
+      "shape": [
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian lanes",
+      "role": "DXT5 alpha endpoint blend multiplier: 8 u16 lanes of 0x24 (36/256).",
+      "doc_ref": "docs/re/detect-models.md §3.3, §3.4"
+    },
+    {
+      "id": "lolz_alpha_coeff_a470",
+      "c_symbol": "lolz_alpha_coeff_a470",
+      "c_type": "const uint16_t[8]",
+      "kind": "constant",
+      "source_va": "0x14000a470",
+      "length_bytes": 16,
+      "sha256": "e8d36963417e6e383d4291d6b89fa635d329c78f0c1fd9cb8b69edfd5d9ab960",
+      "shape": [
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian coefficients",
+      "role": "DXT5 alpha endpoint blend coefficients C (other branch): {5,0,4,3,2,1,0,0}.",
+      "doc_ref": "docs/re/detect-models.md §3.3, §3.4"
+    },
+    {
+      "id": "lolz_alpha_coeff_a480",
+      "c_symbol": "lolz_alpha_coeff_a480",
+      "c_type": "const uint16_t[8]",
+      "kind": "constant",
+      "source_va": "0x14000a480",
+      "length_bytes": 16,
+      "sha256": "987f2a4c02a11fe58b48478e1a5ed2cd1308ce43ea0c192912e6bbc556458f70",
+      "shape": [
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian coefficients",
+      "role": "DXT5 alpha endpoint blend coefficients D: {0,5,1,2,3,4,0,0}.",
+      "doc_ref": "docs/re/detect-models.md §3.3, §3.4"
+    },
+    {
+      "id": "lolz_alpha_coeff_a490",
+      "c_symbol": "lolz_alpha_coeff_a490",
+      "c_type": "const uint16_t[8]",
+      "kind": "constant",
+      "source_va": "0x14000a490",
+      "length_bytes": 16,
+      "sha256": "9e0eeefbc365e5270eabf320dc2bbb845605d0b6a56929373561c9fa89992e7a",
+      "shape": [
+        8
+      ],
+      "element_type": "uint16_t",
+      "endianness": "little",
+      "unit": "uint16 little-endian lanes",
+      "role": "DXT5 alpha endpoint blend multiplier: 8 u16 lanes of 0x33 (51/256).",
+      "doc_ref": "docs/re/detect-models.md §3.3, §3.4"
+    },
+    {
+      "id": "lolz_pred_pack_a4d0",
+      "c_symbol": "lolz_pred_pack_a4d0",
+      "c_type": "const uint32_t[16]",
+      "kind": "constant",
+      "source_va": "0x14000a4d0",
+      "length_bytes": 64,
+      "sha256": "941b6d3f1b2f746d9bc305a02a869a6cfb9f10d8828711dfa55afa853e11859e",
+      "shape": [
+        16
+      ],
+      "element_type": "uint32_t",
+      "endianness": "little",
+      "unit": "uint32 little-endian values (8-entry pattern repeated twice)",
+      "role": "Two copies of the 8-entry predictor context packing table used by DXT table-A routines (index*4 read as int).",
+      "doc_ref": "docs/re/detect-models.md §3.2; docs/re/lz-core.md §7",
+      "aliases": [
+        {
+          "source_va": "0x14000a4f0",
+          "length_bytes": 32,
+          "sha256": "31f61cab5513b8340dd3b23db0df698d51fa097f32b482a258b7ed6b9083736e",
+          "c_symbol": "lolz_pred_pack_a4d0",
+          "c_type": "const uint32_t[16]",
+          "element_type": "uint32_t",
+          "element_offset": 8,
+          "doc_ref": "docs/re/detect-models.md §3.2; docs/re/lz-core.md §7",
+          "note": "0x14000a4f0 window = second copy (8 u32) used by 0x1400179b0"
+        }
+      ]
+    }
+  ],
+  "cross_checks": {
+    "wp5_tables": {
+      "path": "/mnt/IA_LAB/agentes/loly/work/wp5/tables/",
+      "status": "checked",
+      "matches": [
+        "raw_targets_all_10e0.bin (2048 B @0x1400010e0)",
+        "raw_templates_10a0.bin (256 B @0x1400010a0)",
+        "raw_freq_price_5e60.bin (16384 B @0x140005e60)",
+        "raw_ctx_class_5b40.bin (592 B @0x140005b40)",
+        "raw_header_tables_a690.bin (512 B @0x14000a690)"
+      ],
+      "mismatches_flagged": [
+        "wp5 extract_tables.py maps every VA with the .text formula (VA-0x140000c00); this is valid for cls-lolz_x64.exe because .rdata is merged into the single .text section (VA 0x140001000, raw 0x400, rsize 0x52a00).",
+        "tables.json TREE_LEN_A6D7 (16 bytes) is exact in length, but the description calls it 'first 16 bytes' as if truncated; TREE_LEN_A6E7 stores 16 bytes while the actual 0xa6e7 distance table is 31 bytes.",
+        "tables.json TREE_LEN_A6F7/TREE_LEN_A707/TREE_LEN_A717 are spurious 16-byte slices that fall inside the 0xa6e7/A706/A716/A71E tables; they are not separate decoder tables.",
+        "tables.json CHUNK_C_FLAG_A6C7 is correctly 16 bytes; the 64-byte array printed in lz-core §6.2 is a concatenation across a6c7/a6d7/a6e7.",
+        "tables.json PRED_CONSTS_A3C0 length 0xd0 stops at 0x14000a48f, omitting the final 16-byte 0xa490 coefficient row; it also does not split the SIMD constants into typed arrays."
+      ]
+    },
+    "wp6_tables": {
+      "path": "/mnt/IA_LAB/agentes/loly/work/wp6/",
+      "status": "checked",
+      "matches": [
+        "codetables_human.txt slots (a6d7 16, a6e7 31, a706 16, a716 15, a71e 16) agree with the extraction.",
+        "tables_full.txt values for transitions, 1f00/1c00/11a0/2f20/2980 and templates agree with the extraction."
+      ],
+      "mismatches_flagged": [
+        "extract_all.py dumps fixed 48/64-byte windows for a6d7/a6e7/a706/a716/a71e, over-reading adjacent tables; only the slot counts derived by codetables.py are authoritative."
+      ]
+    },
+    "wp7_tables": {
+      "path": "/mnt/IA_LAB/agentes/loly/work/wp7/tables/",
+      "status": "checked",
+      "matches": [
+        "dec_price_5e60.bin (16384 B @0x140005e60)",
+        "dec_chunk_targets_2980.bin (512 B @0x140002980)",
+        "dec_ctxrows_5b40.bin / dec_modelstate_5ac0.bin / dec_mask_5a98.bin exact prefixes",
+        "dec_target_1f00.bin / 1c00.bin / 1260.bin / 2140.bin exact",
+        "dec_ptr_2b80.bin (384 B @0x140002b80) and dec_ptr_2d80.bin (144 B @0x140002d80) exact",
+        "dec_bin4000_a4c0.bin (16 B @0x14000a4c0) exact"
+      ],
+      "mismatches_flagged": [
+        "manifest.json entry 0x14000a200 ('float constants 0.5,1.0,1.03?') is wrong: 0x14000a200 lies inside the 8th copy (0xa1e0..0xa21f) of the 64-byte raw bit-pattern table; the 0xa200..a25f region is 0/1 pattern data, not floats.",
+        "dec_floatconst_a200.bin (128 B @0x14000a200) is the same misidentification and spans the end of the bit-pattern table plus the state transition tables at 0xa260.",
+        "dec_target_1aa0.bin is 512 B (actual 9x16 u16 table is 288 B @0x140001aa0; the tail over-reads the 0x1bc0 template).",
+        "dec_target_10e0.bin/t_10e0.bin (1024 B @0x1400010e0) is a composite dump (target7 128 B, template 16 B, target8 128 B, template 64 B, start of target32 688 B), not one table.",
+        "dec_chunk_tables_a6a7.bin (128 B) covers a6a7..a727 and overlaps the a6c7/a6d7/a6e7/a706/a716 tables.",
+        "dec_chunk_header_tables_a260_anext.bin (1376 B @0x14000a260) does not match a single contiguous binary range (DIFF in cross-check); it is a hand-assembled/annotated file.",
+        "dec_ptr_2e10.bin starts at 0x140002e10 (16 bytes of zero pad before the real table at 0x140002e20); the table is 4x0x30 B = 192 B at 0x140002e20.",
+        "dec_ctx_a270.bin (64 B @0x14000a270) spans three 16-byte transition tables (a270/a280/a290), not only a270.",
+        "dec_simdconst_a3c0.bin (352 B @0x14000a3c0) extends to 0xa51f (past chunk multiplier 0xa510 into a string); the constant region is 0xa3c0..0xa50f plus a510 separately.",
+        "missing separate dumps: 0x140001e40 (target8 step32), 0x140002d00 (4-symbol template), 0x140002d40 (target4), 0x140002f20 (target8 step16), 0x14000a880..0xa8d7 (4 switch jump tables), and the 0x14000a060..0xa25f bit-pattern copies."
+      ]
+    }
+  },
+  "unresolved": [
+    "0x14000a2c0..0x14000a3bf (256 bytes): 0x40..0xb0 value data embedded between the state transitions and SIMD constants; no reference from any decompiled decoder function or objdump RIP-relative operand was found. Not extracted as a decoder table (likely unused/encoder-side or dead data).",
+    "0x140005a80..0x140005a97 (24 zero bytes): compiler-generated zero-store constant used by 0x140028a40 to clear the tail of the ldmf history ring; not a data table.",
+    "0x140001000..0x14000109f (CRT _initterm pointer lists), 0x140002fa0..0x140005a97 CRT/runtime strings and pointers, and 0x14000a8e0.. CPUID feature-name data are not codec tables.",
+    "Encoder-side tables in lolz_x64.exe (.rdata around 0x14008e000 and .data around 0x1400a2000) are out of scope for this decoder manifest."
+  ]
+}

@@ -1,0 +1,5043 @@
+{
+  "fixtures": [
+    {
+      "expect": "exact",
+      "expected_sha256": "1003b1b5dc078189799a1216ce0f9fbcebb94e8b6b83c58c4b03345f07f94ced",
+      "expected_size": 16777217,
+      "features": [
+        "content:zeros",
+        "size:16777217",
+        "options:-mt1 -d16m",
+        "size:>16MiB",
+        "multi-block",
+        "block-code-3"
+      ],
+      "id": "big_16m1_zeros_default",
+      "input": "big_16m1_zeros",
+      "input_sha256": "1003b1b5dc078189799a1216ce0f9fbcebb94e8b6b83c58c4b03345f07f94ced",
+      "input_size": 16777217,
+      "kind": "valid",
+      "notes": "16 MiB + 1 byte; default -d16m splits 8+8+1 MiB blocks",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/big_16m1_zeros_default.lolz",
+      "packed_root": "large",
+      "packed_sha256": "49ec231d7bbb4965eb16ac3ff88bf055a413f06fcfd5e78e0efd9011681d4b2a",
+      "packed_size": 4265,
+      "quick": false,
+      "source": "oracle",
+      "tier": "large"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "1003b1b5dc078189799a1216ce0f9fbcebb94e8b6b83c58c4b03345f07f94ced",
+      "expected_size": 16777217,
+      "features": [
+        "content:zeros",
+        "size:16777217",
+        "options:-mt2 -d16m",
+        "size:>16MiB",
+        "multi-stream",
+        "multi-block"
+      ],
+      "id": "big_16m1_zeros_mt2",
+      "input": "big_16m1_zeros",
+      "input_sha256": "1003b1b5dc078189799a1216ce0f9fbcebb94e8b6b83c58c4b03345f07f94ced",
+      "input_size": 16777217,
+      "kind": "valid",
+      "notes": "2 streams, balanced chunks, 8 MiB block class",
+      "options": [
+        "-mt2",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/big_16m1_zeros_mt2.lolz",
+      "packed_root": "large",
+      "packed_sha256": "807b9dcbae71d5f3e87e5597dfe4624aac4d44a28db10233608b668154f21648",
+      "packed_size": 4373,
+      "quick": false,
+      "source": "oracle",
+      "tier": "large"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "1003b1b5dc078189799a1216ce0f9fbcebb94e8b6b83c58c4b03345f07f94ced",
+      "expected_size": 16777217,
+      "features": [
+        "content:zeros",
+        "size:16777217",
+        "options:-mt1 -d16m -mtt1",
+        "size:>16MiB",
+        "option:-mtt1",
+        "framing:mtt1",
+        "multi-block-inline"
+      ],
+      "id": "big_16m1_zeros_mtt1",
+      "input": "big_16m1_zeros",
+      "input_sha256": "1003b1b5dc078189799a1216ce0f9fbcebb94e8b6b83c58c4b03345f07f94ced",
+      "input_size": 16777217,
+      "kind": "valid",
+      "notes": "mtt1 mode: independent blocks 16 MiB + 1 MiB, inline V/H/L per block",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-mtt1"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/big_16m1_zeros_mtt1.lolz",
+      "packed_root": "large",
+      "packed_sha256": "dd7ad6c8f98ddbea88ab53d4389786057d5a6be3eb5fb4351547402fdb484bde",
+      "packed_size": 4257,
+      "quick": false,
+      "source": "oracle",
+      "tier": "large"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "e9a099c75ef837c28bc91683bee127e463fa0ee10c11fd816f8d2d428c0d610e",
+      "expected_size": 2097153,
+      "features": [
+        "content:zeros",
+        "size:2097153",
+        "options:-mt1 -d16m",
+        "size:>2MiB",
+        "size-2MiB+1",
+        "block-code-1",
+        "ldmf1"
+      ],
+      "id": "big_2m1_zeros_default",
+      "input": "big_2m1_zeros",
+      "input_sha256": "e9a099c75ef837c28bc91683bee127e463fa0ee10c11fd816f8d2d428c0d610e",
+      "input_size": 2097153,
+      "kind": "valid",
+      "notes": "just over 2 MiB; block-size code becomes 1",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/big_2m1_zeros_default.lolz",
+      "packed_root": "large",
+      "packed_sha256": "ab647eedc9af19921e306d9966f175f8d42f7700d4ece10f663cec0a9f9f7381",
+      "packed_size": 645,
+      "quick": false,
+      "source": "oracle",
+      "tier": "large"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "e9a099c75ef837c28bc91683bee127e463fa0ee10c11fd816f8d2d428c0d610e",
+      "expected_size": 2097153,
+      "features": [
+        "content:zeros",
+        "size:2097153",
+        "options:-mt2 -mtt0 -mtb2m -d16m",
+        "size:>2MiB",
+        "multi-stream",
+        "chunk-rounding",
+        "option:-mtb2m"
+      ],
+      "id": "big_2m1_zeros_mt2_mtb2m",
+      "input": "big_2m1_zeros",
+      "input_sha256": "e9a099c75ef837c28bc91683bee127e463fa0ee10c11fd816f8d2d428c0d610e",
+      "input_size": 2097153,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt2",
+        "-mtt0",
+        "-mtb2m",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/big_2m1_zeros_mt2_mtb2m.lolz",
+      "packed_root": "large",
+      "packed_sha256": "e78e1c5b196ad4a3cfa5652e938ca5b0ba89ed8bc3fe94d507fcceb3727ec122",
+      "packed_size": 755,
+      "quick": false,
+      "source": "oracle",
+      "tier": "large"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "f6f48b070f3c05d3cfd6a7484bf5c3db2865c4436260ee42fb234d1c8da2812c",
+      "expected_size": 6291456,
+      "features": [
+        "content:mixed",
+        "size:6291456",
+        "options:-mt1 -d16m",
+        "size:6MiB",
+        "multi-chunk",
+        "ldmf1"
+      ],
+      "id": "big_6m_mixed_default",
+      "input": "big_6m_mixed",
+      "input_sha256": "f6f48b070f3c05d3cfd6a7484bf5c3db2865c4436260ee42fb234d1c8da2812c",
+      "input_size": 6291456,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/big_6m_mixed_default.lolz",
+      "packed_root": "large",
+      "packed_sha256": "b8ac6da0a13cddc2acfd1077dc4ca72e39bc3c6417d6fff5d1ff60e7112933c0",
+      "packed_size": 1295033,
+      "quick": false,
+      "source": "oracle",
+      "tier": "large"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "f6f48b070f3c05d3cfd6a7484bf5c3db2865c4436260ee42fb234d1c8da2812c",
+      "expected_size": 6291456,
+      "features": [
+        "content:mixed",
+        "size:6291456",
+        "options:-mt1 -d16m -mtb2m",
+        "size:6MiB",
+        "multi-block",
+        "option:-mtb2m"
+      ],
+      "id": "big_6m_mixed_mt1_mtb2m",
+      "input": "big_6m_mixed",
+      "input_sha256": "f6f48b070f3c05d3cfd6a7484bf5c3db2865c4436260ee42fb234d1c8da2812c",
+      "input_size": 6291456,
+      "kind": "valid",
+      "notes": "3 blocks of 2 MiB in one stream",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-mtb2m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/big_6m_mixed_mt1_mtb2m.lolz",
+      "packed_root": "large",
+      "packed_sha256": "94e8f54ce1c1f97c8bcb370b5c5b3479de9bc93de2b90d0ce0b01fcecb7272ea",
+      "packed_size": 1294486,
+      "quick": false,
+      "source": "oracle",
+      "tier": "large"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "f6f48b070f3c05d3cfd6a7484bf5c3db2865c4436260ee42fb234d1c8da2812c",
+      "expected_size": 6291456,
+      "features": [
+        "content:mixed",
+        "size:6291456",
+        "options:-mt2 -mtt0 -mtb2m -d16m",
+        "size:6MiB",
+        "multi-stream",
+        "multi-block",
+        "round-robin-records"
+      ],
+      "id": "big_6m_mixed_mt2_mtb2m",
+      "input": "big_6m_mixed",
+      "input_sha256": "f6f48b070f3c05d3cfd6a7484bf5c3db2865c4436260ee42fb234d1c8da2812c",
+      "input_size": 6291456,
+      "kind": "valid",
+      "notes": "2 streams with 3 MiB chunks, each split into 2 MiB + 1 MiB blocks",
+      "options": [
+        "-mt2",
+        "-mtt0",
+        "-mtb2m",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/big_6m_mixed_mt2_mtb2m.lolz",
+      "packed_root": "large",
+      "packed_sha256": "f08b28b2c9a690bbe2025ed1a20068c616e4b126b7b9ef238e466a7e1e87e5e2",
+      "packed_size": 1302081,
+      "quick": false,
+      "source": "oracle",
+      "tier": "large"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "6c9e9f9e8fad6c63f7bba3aaadb8b4f8406617fa3e9cf93d5764cbd43ab5a201",
+      "expected_size": 22020096,
+      "features": [
+        "content:ldmf_long",
+        "size:22020096",
+        "options:-mt1 -d16m",
+        "size:21MiB",
+        "ldmf1",
+        "ldmf-active",
+        "long-distance-repeat",
+        "A=0x11"
+      ],
+      "id": "big_ldmf_long_default",
+      "input": "big_ldmf_long",
+      "input_sha256": "6c9e9f9e8fad6c63f7bba3aaadb8b4f8406617fa3e9cf93d5764cbd43ab5a201",
+      "input_size": 22020096,
+      "kind": "valid",
+      "notes": "1 MiB random + 19 MiB zeros + same 1 MiB at 20 MiB; ldmf match blob active",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/big_ldmf_long_default.lolz",
+      "packed_root": "large",
+      "packed_sha256": "fb9704c3d6d01867104448401b7048a4cdc0e7e0e7d4dd3da9a426335a39718c",
+      "packed_size": 1054505,
+      "quick": false,
+      "source": "oracle",
+      "tier": "large"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "6c9e9f9e8fad6c63f7bba3aaadb8b4f8406617fa3e9cf93d5764cbd43ab5a201",
+      "expected_size": 22020096,
+      "features": [
+        "content:ldmf_long",
+        "size:22020096",
+        "options:-mt1 -d16m -ldc9",
+        "size:21MiB",
+        "ldmf1",
+        "option:-ldc",
+        "ldmf-active"
+      ],
+      "id": "big_ldmf_long_ldc9",
+      "input": "big_ldmf_long",
+      "input_sha256": "6c9e9f9e8fad6c63f7bba3aaadb8b4f8406617fa3e9cf93d5764cbd43ab5a201",
+      "input_size": 22020096,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-ldc9"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/big_ldmf_long_ldc9.lolz",
+      "packed_root": "large",
+      "packed_sha256": "7e9b9f251c0259d74b20083f8219de521cdf5aa19bb25046077ba21ac3cac356",
+      "packed_size": 1056034,
+      "quick": false,
+      "source": "oracle",
+      "tier": "large"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "6c9e9f9e8fad6c63f7bba3aaadb8b4f8406617fa3e9cf93d5764cbd43ab5a201",
+      "expected_size": 22020096,
+      "features": [
+        "content:ldmf_long",
+        "size:22020096",
+        "options:-mt1 -d16m -lde2",
+        "size:21MiB",
+        "ldmf1",
+        "option:-lde",
+        "ldmf-active"
+      ],
+      "id": "big_ldmf_long_lde2",
+      "input": "big_ldmf_long",
+      "input_sha256": "6c9e9f9e8fad6c63f7bba3aaadb8b4f8406617fa3e9cf93d5764cbd43ab5a201",
+      "input_size": 22020096,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-lde2"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/big_ldmf_long_lde2.lolz",
+      "packed_root": "large",
+      "packed_sha256": "bd4d980087eda1bdc9a624e47bce061fd3379d3e1bc7970376858866a90affa7",
+      "packed_size": 1054506,
+      "quick": false,
+      "source": "oracle",
+      "tier": "large"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "6c9e9f9e8fad6c63f7bba3aaadb8b4f8406617fa3e9cf93d5764cbd43ab5a201",
+      "expected_size": 22020096,
+      "features": [
+        "content:ldmf_long",
+        "size:22020096",
+        "options:-mt1 -d16m -ldl12",
+        "size:21MiB",
+        "ldmf1",
+        "option:-ldl",
+        "ldmf-active"
+      ],
+      "id": "big_ldmf_long_ldl12",
+      "input": "big_ldmf_long",
+      "input_sha256": "6c9e9f9e8fad6c63f7bba3aaadb8b4f8406617fa3e9cf93d5764cbd43ab5a201",
+      "input_size": 22020096,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-ldl12"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/big_ldmf_long_ldl12.lolz",
+      "packed_root": "large",
+      "packed_sha256": "e611f64ea2fa818d62fdee15be018de16d60a46e518bf32a9b9e777b208b41f8",
+      "packed_size": 1056033,
+      "quick": false,
+      "source": "oracle",
+      "tier": "large"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "6c9e9f9e8fad6c63f7bba3aaadb8b4f8406617fa3e9cf93d5764cbd43ab5a201",
+      "expected_size": 22020096,
+      "features": [
+        "content:ldmf_long",
+        "size:22020096",
+        "options:-mt1 -d16m -ldmf0",
+        "size:21MiB",
+        "option:-ldmf0",
+        "no-ldmf-blob",
+        "long-distance-repeat"
+      ],
+      "id": "big_ldmf_long_ldmf0",
+      "input": "big_ldmf_long",
+      "input_sha256": "6c9e9f9e8fad6c63f7bba3aaadb8b4f8406617fa3e9cf93d5764cbd43ab5a201",
+      "input_size": 22020096,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-ldmf0"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/big_ldmf_long_ldmf0.lolz",
+      "packed_root": "large",
+      "packed_sha256": "96f4e84729dcd0ecf3a64fdbd1c4640571b4bcc8cea69c0d0b9be0246e6bef65",
+      "packed_size": 2102315,
+      "quick": false,
+      "source": "oracle",
+      "tier": "large"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "6c9e9f9e8fad6c63f7bba3aaadb8b4f8406617fa3e9cf93d5764cbd43ab5a201",
+      "expected_size": 22020096,
+      "features": [
+        "content:ldmf_long",
+        "size:22020096",
+        "options:-mt2 -mtt0 -d16m",
+        "size:21MiB",
+        "multi-stream",
+        "ldmf1",
+        "per-stream-blobs"
+      ],
+      "id": "big_ldmf_long_mt2",
+      "input": "big_ldmf_long",
+      "input_sha256": "6c9e9f9e8fad6c63f7bba3aaadb8b4f8406617fa3e9cf93d5764cbd43ab5a201",
+      "input_size": 22020096,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt2",
+        "-mtt0",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/big_ldmf_long_mt2.lolz",
+      "packed_root": "large",
+      "packed_sha256": "6c3ad5a6211f0154ed1f7d8210ba04833e6da0d43e8311bf08f3f35794db66f5",
+      "packed_size": 2102474,
+      "quick": false,
+      "source": "oracle",
+      "tier": "large"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "af367ccba8ea1e62f5db2028b1863ee90abc67c6299eda6689e27403be25b8c8",
+      "expected_size": 8320,
+      "features": [
+        "content:dds_dxt1",
+        "size:8320",
+        "options:-mt1 -d16m",
+        "content:dds-dxt1",
+        "detection:type5-dxt1",
+        "ldmf1"
+      ],
+      "id": "core_content_dds_dxt1_8320",
+      "input": "dds_dxt1_8320",
+      "input_sha256": "af367ccba8ea1e62f5db2028b1863ee90abc67c6299eda6689e27403be25b8c8",
+      "input_size": 8320,
+      "kind": "valid",
+      "notes": "128-byte DDS-like header + 128x128 DXT1 body; chunk type 5 includes header",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_content_dds_dxt1_8320.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "309fc98cf05259d82aef38f90aece087e0a824abb8278db84b087513703f6083",
+      "packed_size": 910,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "a6e9425e99c584263f34faaca9ce949cf31f599a85c87d6444cadc37793334a3",
+      "expected_size": 32768,
+      "features": [
+        "content:dxt1",
+        "size:32768",
+        "options:-mt1 -d16m",
+        "detection:type5-dxt1",
+        "ldmf1"
+      ],
+      "id": "core_content_dxt1_32k",
+      "input": "dxt1_32k",
+      "input_sha256": "a6e9425e99c584263f34faaca9ce949cf31f599a85c87d6444cadc37793334a3",
+      "input_size": 32768,
+      "kind": "valid",
+      "notes": "synthetic 256x256 DXT1 blocks encoded from smooth image; expected chunk type 5",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_content_dxt1_32k.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "2e279e042e381c6db1fafa08a6fcb73914f4b72f529f98996a2a96971cc036f8",
+      "packed_size": 1333,
+      "quick": true,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "b44e109feeed05de5e930c7ed94cea90c8ce07cd60d3a90ee223db82cecfd3aa",
+      "expected_size": 16384,
+      "features": [
+        "content:dxt5",
+        "size:16384",
+        "options:-mt1 -d16m",
+        "detection:type7-dxt5",
+        "aux-width-hint",
+        "ldmf1"
+      ],
+      "id": "core_content_dxt5_16k",
+      "input": "dxt5_16k",
+      "input_sha256": "b44e109feeed05de5e930c7ed94cea90c8ce07cd60d3a90ee223db82cecfd3aa",
+      "input_size": 16384,
+      "kind": "valid",
+      "notes": "synthetic 128x128 DXT5 blocks; expected chunk type 7 with width hint",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_content_dxt5_16k.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "17bb9095e54ee4d9e6e3913fba95617b5e80b6f6461de5ebf4f766b4ad9a931f",
+      "packed_size": 1178,
+      "quick": true,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "d986ae98880e9565e957d0f657729856405fc12c2134943a2bfe010d9eea27f2",
+      "expected_size": 16384,
+      "features": [
+        "content:elf",
+        "size:16384",
+        "options:-mt1 -d16m",
+        "content:elf-like",
+        "ldmf1"
+      ],
+      "id": "core_content_elf_16k",
+      "input": "elf_16k",
+      "input_sha256": "d986ae98880e9565e957d0f657729856405fc12c2134943a2bfe010d9eea27f2",
+      "input_size": 16384,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_content_elf_16k.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "0db403d04d28e6acac6c41b21a4b5cd5c750009c79dd3455fca99637074ef353",
+      "packed_size": 1384,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "0024f52dca0dde6f2fa3779d5ecf070421428b7cb98ed78b4fba007dfa6c565c",
+      "expected_size": 16384,
+      "features": [
+        "content:exe",
+        "size:16384",
+        "options:-mt1 -d16m",
+        "content:exe-like",
+        "ldmf1"
+      ],
+      "id": "core_content_exe_16k",
+      "input": "exe_16k",
+      "input_sha256": "0024f52dca0dde6f2fa3779d5ecf070421428b7cb98ed78b4fba007dfa6c565c",
+      "input_size": 16384,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_content_exe_16k.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "88fa1f4f5e8d9b5b37aa1961f3ca2ab0a06f1d261d57666d6dd99719557c469d",
+      "packed_size": 1369,
+      "quick": true,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "options:-mt1 -d16m",
+        "multi-chunk",
+        "ldmf1"
+      ],
+      "id": "core_content_mixed_64k",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "zeros/text/structured/random/onebyte/exe sections; multi-chunk detection",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_content_mixed_64k.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "1532acc9876944035c3249b5f0455d57b4879944b084dbc2b25dcc5bdd2e7794",
+      "packed_size": 15856,
+      "quick": true,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "add4fa3e6dbfb8723b21cfe7debadbed5d5f2ca1ab88c666470daed16afbe21a",
+      "expected_size": 16384,
+      "features": [
+        "content:onebyte",
+        "size:16384",
+        "options:-mt1 -d16m",
+        "ldmf1"
+      ],
+      "id": "core_content_onebyte_16k",
+      "input": "onebyte_16k",
+      "input_sha256": "add4fa3e6dbfb8723b21cfe7debadbed5d5f2ca1ab88c666470daed16afbe21a",
+      "input_size": 16384,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_content_onebyte_16k.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "50e6a5ec97311b69aecd74cf21db10de73ac8a9d23ff7498d5633ec9c85845cf",
+      "packed_size": 59,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "e755d5bba5c55ee05f7ff737f785600b5ba1808017c1290d0b8b0b9e2e861d99",
+      "expected_size": 16384,
+      "features": [
+        "content:random",
+        "size:16384",
+        "options:-mt1 -d16m",
+        "raw-stored-path",
+        "ldmf1"
+      ],
+      "id": "core_content_random_16k",
+      "input": "random_16k",
+      "input_sha256": "e755d5bba5c55ee05f7ff737f785600b5ba1808017c1290d0b8b0b9e2e861d99",
+      "input_size": 16384,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_content_random_16k.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "46bd665f6d67eaf98cbf7242e660579179a5afaab48136e9ed4872a2c96cfd8f",
+      "packed_size": 16427,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "dae7445c0edbb790a92d1e72c9cd49b5bfd44ac5bad45111f5cb2456b73ba45a",
+      "expected_size": 65536,
+      "features": [
+        "content:random",
+        "size:65536",
+        "options:-mt1 -d16m",
+        "raw-stored-path",
+        "ldmf1"
+      ],
+      "id": "core_content_random_64k",
+      "input": "random_64k",
+      "input_sha256": "dae7445c0edbb790a92d1e72c9cd49b5bfd44ac5bad45111f5cb2456b73ba45a",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_content_random_64k.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "09940641b0984c607b6b6e786592bb7c9e6f92d58df0af3f79a4c1f7b095ffa2",
+      "packed_size": 65584,
+      "quick": true,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "8a81ae35161282cd7871ec12c537936042f06dbfa7256de4d1c328d206948d96",
+      "expected_size": 32768,
+      "features": [
+        "content:raw16",
+        "size:32768",
+        "options:-mt1 -d16m",
+        "detection:type2-raw16",
+        "ldmf1"
+      ],
+      "id": "core_content_raw16_32k",
+      "input": "raw16_32k",
+      "input_sha256": "8a81ae35161282cd7871ec12c537936042f06dbfa7256de4d1c328d206948d96",
+      "input_size": 32768,
+      "kind": "valid",
+      "notes": "expected chunk type 2 (raw 16-bit)",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_content_raw16_32k.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "4313bafd8e17d5d587ee6496b53e6dbecfa4a4afc9c238caf34331f72d89bdd8",
+      "packed_size": 1458,
+      "quick": true,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "7b51e727dfcbdbea7de12112915a5bcf294ecfbaa96f26045fd3f3febdf87349",
+      "expected_size": 49152,
+      "features": [
+        "content:raw24",
+        "size:49152",
+        "options:-mt1 -d16m",
+        "detection:type3-raw24",
+        "ldmf1"
+      ],
+      "id": "core_content_raw24_48k",
+      "input": "raw24_48k",
+      "input_sha256": "7b51e727dfcbdbea7de12112915a5bcf294ecfbaa96f26045fd3f3febdf87349",
+      "input_size": 49152,
+      "kind": "valid",
+      "notes": "expected chunk type 3 (raw 24-bit)",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_content_raw24_48k.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "3c6c963f9b69ba2e906a0fe37049a05261a8634466aa8f85f3c2406da32c0f78",
+      "packed_size": 1276,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "0220cb187730d02e3bab209c610e47ff243a03dcbaeb1d14c320be45748fddaa",
+      "expected_size": 65536,
+      "features": [
+        "content:raw32",
+        "size:65536",
+        "options:-mt1 -d16m",
+        "detection:type4-raw32",
+        "ldmf1"
+      ],
+      "id": "core_content_raw32_64k",
+      "input": "raw32_64k",
+      "input_sha256": "0220cb187730d02e3bab209c610e47ff243a03dcbaeb1d14c320be45748fddaa",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "expected chunk type 4 (raw 32-bit)",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_content_raw32_64k.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "dd90f2b24e759767490c7d219f1f8af62a303570321cf7363f30c492bbed35ab",
+      "packed_size": 976,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "f420254ac2501849ba08cf19b2210b49097ae3824f928a88db197a3c709ad382",
+      "expected_size": 32768,
+      "features": [
+        "content:raw8",
+        "size:32768",
+        "options:-mt1 -d16m",
+        "detection:type1-raw8",
+        "ldmf1"
+      ],
+      "id": "core_content_raw8_32k",
+      "input": "raw8_32k",
+      "input_sha256": "f420254ac2501849ba08cf19b2210b49097ae3824f928a88db197a3c709ad382",
+      "input_size": 32768,
+      "kind": "valid",
+      "notes": "expected chunks type 1 (raw 8-bit) with width hint segments",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_content_raw8_32k.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "9e84ba97b2ed4f66b558a163440ff3b8e0e092acf83afd38aba67b4164ef4392",
+      "packed_size": 6154,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "4e82fa5d8247620c1982cee9e2f9e7c2136e5e33f45bc86b7580c8e9b3fa9472",
+      "expected_size": 16384,
+      "features": [
+        "content:structured",
+        "size:16384",
+        "options:-mt1 -d16m",
+        "ldmf1"
+      ],
+      "id": "core_content_structured_16k",
+      "input": "structured_16k",
+      "input_sha256": "4e82fa5d8247620c1982cee9e2f9e7c2136e5e33f45bc86b7580c8e9b3fa9472",
+      "input_size": 16384,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_content_structured_16k.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "85a52073788fa2466146617ca204e763ddfaa579cae3b33eb18b827ba8cb54de",
+      "packed_size": 1701,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "eadc8b8b994d107494d7d20c559774aa30e997f1fe29a004ccaeaa8a0a8ccb52",
+      "expected_size": 65536,
+      "features": [
+        "content:structured",
+        "size:65536",
+        "options:-mt1 -d16m",
+        "ldmf1"
+      ],
+      "id": "core_content_structured_64k",
+      "input": "structured_64k",
+      "input_sha256": "eadc8b8b994d107494d7d20c559774aa30e997f1fe29a004ccaeaa8a0a8ccb52",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_content_structured_64k.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "68abce2e88d40657b45dcbd16bc19231df854448043f1dfd6b933a47c5dfa4c5",
+      "packed_size": 3804,
+      "quick": true,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "8ffb9a83985aa50ce6a03d61d5a688389002bb47114445cdffc4bbb6775e7a84",
+      "expected_size": 16384,
+      "features": [
+        "content:text",
+        "size:16384",
+        "options:-mt1 -d16m",
+        "ldmf1"
+      ],
+      "id": "core_content_text_16k",
+      "input": "text_16k",
+      "input_sha256": "8ffb9a83985aa50ce6a03d61d5a688389002bb47114445cdffc4bbb6775e7a84",
+      "input_size": 16384,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_content_text_16k.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "0409ee9bc33981db96e664c26b27f811e70adf78790dd1180f038889c66410c7",
+      "packed_size": 4756,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "b183e5c497bc6fe7075811d6221217bbaee19593c2e7483ff1f43d0fda6de372",
+      "expected_size": 65536,
+      "features": [
+        "content:text",
+        "size:65536",
+        "options:-mt1 -d16m",
+        "ldmf1"
+      ],
+      "id": "core_content_text_64k",
+      "input": "text_64k",
+      "input_sha256": "b183e5c497bc6fe7075811d6221217bbaee19593c2e7483ff1f43d0fda6de372",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_content_text_64k.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "e8f51956453ce13d622b7f2730808ef40e233a850e027afdf4b883ef74c95f7d",
+      "packed_size": 16071,
+      "quick": true,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expected_size": 0,
+      "features": [
+        "content:zeros",
+        "size:0",
+        "options:-mt1 -d16m -ldmf0",
+        "empty-input",
+        "option:-ldmf0",
+        "no-ldmf-blob"
+      ],
+      "id": "core_sz_0_zero_ldmf0",
+      "input": "zero_0",
+      "input_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "input_size": 0,
+      "kind": "valid",
+      "notes": "0-byte input with -ldmf0 packs to 23 bytes; oracle decodes to 0-byte output; default ldmf1 (-mt1 -d16m) crashes the packer",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-ldmf0"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_sz_0_zero_ldmf0.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "38c14ea788d7c920d4946182251a5f9cacb1c4b19d9a0d5bfa896f0c48326ad6",
+      "packed_size": 23,
+      "quick": true,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expected_size": 0,
+      "features": [
+        "content:zeros",
+        "size:0",
+        "options:-mt2 -d16m -ldmf0",
+        "empty-input",
+        "option:-ldmf0",
+        "multi-stream"
+      ],
+      "id": "core_sz_0_zero_mt2_ldmf0",
+      "input": "zero_0",
+      "input_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "input_size": 0,
+      "kind": "valid",
+      "notes": "0-byte input, 2 streams, -ldmf0: 33-byte stream with two stream headers; oracle decodes to 0-byte output",
+      "options": [
+        "-mt2",
+        "-d16m",
+        "-ldmf0"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_sz_0_zero_mt2_ldmf0.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "13a093d6ec692e29ae6decf941c4ba335dc185f03cc96f7bb209a765a5b3f3f7",
+      "packed_size": 33,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "expected_size": 0,
+      "features": [
+        "content:zeros",
+        "size:0",
+        "options:-mt1 -d16m -mtt1",
+        "empty-input",
+        "option:-mtt1",
+        "framing:mtt1",
+        "no-ldmf-blob"
+      ],
+      "id": "core_sz_0_zero_mtt1",
+      "input": "zero_0",
+      "input_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "input_size": 0,
+      "kind": "valid",
+      "notes": "0-byte input with -mtt1 (ldmf forced off) packs to 15 bytes; oracle decodes to 0-byte output",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-mtt1"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_sz_0_zero_mtt1.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "a5757232eba68c974a033c6fe2eca90bb3c7fcc7e31d85dc1028994da41066d2",
+      "packed_size": 15,
+      "quick": true,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "cd00e292c5970d3c5e2f0ffa5171e555bc46bfc4faddfb4a418b6840b86e79a3",
+      "expected_size": 100,
+      "features": [
+        "content:zeros",
+        "size:100",
+        "options:-mt1 -d16m",
+        "size-sweep",
+        "ldmf1"
+      ],
+      "id": "core_sz_100_zero",
+      "input": "zero_100",
+      "input_sha256": "cd00e292c5970d3c5e2f0ffa5171e555bc46bfc4faddfb4a418b6840b86e79a3",
+      "input_size": 100,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_sz_100_zero.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "8c7eece737955627b35a0406fca17daf55dc2c1965a4373c5a5a39a71e98aab3",
+      "packed_size": 47,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "5322fecfc92a5e3248a297a3df3eddfb9bd9049504272e4f572b87fa36d4b3bd",
+      "expected_size": 15,
+      "features": [
+        "content:zeros",
+        "size:15",
+        "options:-mt1 -d16m",
+        "size-sweep",
+        "ldmf1"
+      ],
+      "id": "core_sz_15_zero",
+      "input": "zero_15",
+      "input_sha256": "5322fecfc92a5e3248a297a3df3eddfb9bd9049504272e4f572b87fa36d4b3bd",
+      "input_size": 15,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_sz_15_zero.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "8cafc627e59c1b0cd0aad71a9c49c7bdd04d24459c85de716ac55e422bd6b7f7",
+      "packed_size": 45,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "374708fff7719dd5979ec875d56cd2286f6d3cf7ec317a3b25632aab28ec37bb",
+      "expected_size": 16,
+      "features": [
+        "content:zeros",
+        "size:16",
+        "options:-mt1 -d16m",
+        "size-sweep",
+        "ldmf1"
+      ],
+      "id": "core_sz_16_zero",
+      "input": "zero_16",
+      "input_sha256": "374708fff7719dd5979ec875d56cd2286f6d3cf7ec317a3b25632aab28ec37bb",
+      "input_size": 16,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_sz_16_zero.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "720225a1c64662f987551a81814faec73d3343f514fac79ef1dab7045e5b4496",
+      "packed_size": 45,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "4fe7b59af6de3b665b67788cc2f99892ab827efae3a467342b3bb4e3bc8e5bfe",
+      "expected_size": 16384,
+      "features": [
+        "content:zeros",
+        "size:16384",
+        "options:-mt1 -d16m",
+        "size-sweep",
+        "ldmf1"
+      ],
+      "id": "core_sz_16k_zero",
+      "input": "zero_16k",
+      "input_sha256": "4fe7b59af6de3b665b67788cc2f99892ab827efae3a467342b3bb4e3bc8e5bfe",
+      "input_size": 16384,
+      "kind": "valid",
+      "notes": "size class >=16384 boundary",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_sz_16k_zero.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "101e31ce0721c870c8fe42c4e3a062a82a7a3161e648b3dbbd4a62bcb39e87f4",
+      "packed_size": 58,
+      "quick": true,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+      "expected_size": 1,
+      "features": [
+        "content:zeros",
+        "size:1",
+        "options:-mt1 -d16m",
+        "size-sweep",
+        "ldmf1"
+      ],
+      "id": "core_sz_1_zero",
+      "input": "zero_1",
+      "input_sha256": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+      "input_size": 1,
+      "kind": "valid",
+      "notes": "smallest non-empty input; header size class n<=63",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_sz_1_zero.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "29eb20749e8f2c678368c4333343db02c671909a296fae15601400dff5f0ca3b",
+      "packed_size": 39,
+      "quick": true,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7",
+      "expected_size": 2,
+      "features": [
+        "content:zeros",
+        "size:2",
+        "options:-mt1 -d16m",
+        "size-sweep",
+        "ldmf1"
+      ],
+      "id": "core_sz_2_zero",
+      "input": "zero_2",
+      "input_sha256": "96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7",
+      "input_size": 2,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_sz_2_zero.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "bc2da34ddc6de8def22db868a4d364809d5ecae4fd3ff84d99a1cca1db144d14",
+      "packed_size": 40,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7",
+      "expected_size": 4096,
+      "features": [
+        "content:zeros",
+        "size:4096",
+        "options:-mt1 -d16m",
+        "size-sweep",
+        "ldmf1"
+      ],
+      "id": "core_sz_4k_zero",
+      "input": "zero_4k",
+      "input_sha256": "ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7",
+      "input_size": 4096,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_sz_4k_zero.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "7f89601c2b0061151241ddcad07ba4d5a196b100f027f83e290918a01d8bbea8",
+      "packed_size": 49,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "c7723fa1e0127975e49e62e753db53924c1bd84b8ac1ac08df78d09270f3d971",
+      "expected_size": 63,
+      "features": [
+        "content:zeros",
+        "size:63",
+        "options:-mt1 -d16m",
+        "size-sweep",
+        "ldmf1"
+      ],
+      "id": "core_sz_63_zero",
+      "input": "zero_63",
+      "input_sha256": "c7723fa1e0127975e49e62e753db53924c1bd84b8ac1ac08df78d09270f3d971",
+      "input_size": 63,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_sz_63_zero.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "a5978eec2c1cf06ac5c8e14ed08068ed3f6f9ba428905e265b1bc014837b1f68",
+      "packed_size": 46,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "options:-mt1 -d16m",
+        "size-sweep",
+        "ldmf1"
+      ],
+      "id": "core_sz_64_zero",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "valid",
+      "notes": "size class 64..16383 boundary; matches WP3 z64_default sample",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_sz_64_zero.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "fde56f19aa0b8d86465e9f3e61ad847ccf67fac2331efeeb6903a51228de3a24",
+      "packed_size": 47,
+      "quick": true,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "de2f256064a0af797747c2b97505dc0b9f3df0de4f489eac731c23ae9ca9cc31",
+      "expected_size": 65536,
+      "features": [
+        "content:zeros",
+        "size:65536",
+        "options:-mt1 -d16m",
+        "size-sweep",
+        "ldmf1"
+      ],
+      "id": "core_sz_64k_zero",
+      "input": "zero_64k",
+      "input_sha256": "de2f256064a0af797747c2b97505dc0b9f3df0de4f489eac731c23ae9ca9cc31",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/core_sz_64k_zero.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "335d879661888ca2334e180235221bdbbd67b7c82169858ea24c31904b4403ea",
+      "packed_size": 87,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "exact",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "trailing-bytes",
+        "tolerated-by-original",
+        "base:core_sz_64_zero"
+      ],
+      "id": "edge_z64_append_1_zero",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "edge",
+      "mutation": [
+        {
+          "hex": "00",
+          "op": "append"
+        }
+      ],
+      "mutation_description": "append(1 bytes)",
+      "notes": "WP3: append 1 zero byte after terminator; decoder ignores it",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/edge_z64_append_1_zero.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "06ea50a519c2b69363beb23f7189d3b204cc3287170304f6c25f7e6b2cc09c9e",
+      "packed_size": 48,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "exact",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "trailing-bytes",
+        "tolerated-by-original",
+        "base:core_sz_64_zero"
+      ],
+      "id": "edge_z64_append_4_abcd",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "edge",
+      "mutation": [
+        {
+          "hex": "41424344",
+          "op": "append"
+        }
+      ],
+      "mutation_description": "append(4 bytes)",
+      "notes": "WP3: append 'ABCD' after terminator; output identical",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/edge_z64_append_4_abcd.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "b89f1f3fd04a19f323006583c958ec80e81c31e9579436935d45690743a82660",
+      "packed_size": 51,
+      "quick": true,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "exact",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "trailing-bytes",
+        "tolerated-by-original",
+        "base:core_sz_64_zero"
+      ],
+      "id": "edge_z64_append_ff",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "edge",
+      "mutation": [
+        {
+          "hex": "ff",
+          "op": "append"
+        }
+      ],
+      "mutation_description": "append(1 bytes)",
+      "notes": "WP3: append 0xff after terminator; output identical",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/edge_z64_append_ff.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "a3187547b8bf0753dfc8d68bdc3b689e42cb4f9a1004ef2ae517f0bbeecf623d",
+      "packed_size": 48,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "exact",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "missing-terminator-bytes",
+        "tolerated-by-original",
+        "base:core_sz_64_zero"
+      ],
+      "id": "edge_z64_term_missing1",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "edge",
+      "mutation": [
+        {
+          "n": 1,
+          "op": "remove_tail"
+        }
+      ],
+      "mutation_description": "remove_tail(1)",
+      "notes": "WP3: remove 1 of 4 terminator zero bytes; decoder still succeeds",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/edge_z64_term_missing1.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "3b15031f4759e66413c378846001322d5dfcebe85449509260d2675174f72cb9",
+      "packed_size": 46,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "exact",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "missing-terminator-bytes",
+        "tolerated-by-original",
+        "base:core_sz_64_zero"
+      ],
+      "id": "edge_z64_term_missing2",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "edge",
+      "mutation": [
+        {
+          "n": 2,
+          "op": "remove_tail"
+        }
+      ],
+      "mutation_description": "remove_tail(2)",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/edge_z64_term_missing2.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "ce3fa9d62ed41913cbe99a8e86b17b2dd042d2c2108acd5709b294370dc908aa",
+      "packed_size": 45,
+      "quick": true,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "exact",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "missing-terminator-bytes",
+        "tolerated-by-original",
+        "base:core_sz_64_zero"
+      ],
+      "id": "edge_z64_term_missing3",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "edge",
+      "mutation": [
+        {
+          "n": 3,
+          "op": "remove_tail"
+        }
+      ],
+      "mutation_description": "remove_tail(3)",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/edge_z64_term_missing3.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "1925f1635bd3df5d1f2c2ea4f1bb6996f22244f08422c2006bf23741684e4ac3",
+      "packed_size": 44,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "big_16m1_zeros_mtt1",
+      "base_options": [
+        "-mt1",
+        "-d16m",
+        "-mtt1"
+      ],
+      "expect": "fail",
+      "expected_sha256": "1003b1b5dc078189799a1216ce0f9fbcebb94e8b6b83c58c4b03345f07f94ced",
+      "expected_size": 16777217,
+      "features": [
+        "content:zeros",
+        "size:16777217",
+        "field-corruption",
+        "framing:mtt1",
+        "malformed",
+        "base:big_16m1_zeros_mtt1"
+      ],
+      "id": "mal_big_16m1_mtt1_flagoff",
+      "input": "big_16m1_zeros",
+      "input_sha256": "1003b1b5dc078189799a1216ce0f9fbcebb94e8b6b83c58c4b03345f07f94ced",
+      "input_size": 16777217,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "settings",
+          "mask": 128,
+          "offset": 3,
+          "op": "xor_u8"
+        }
+      ],
+      "mutation_description": "xor_u8(settings+3,0x80)",
+      "notes": "clear mtt1 bit31 on mtt1 stream; WP3 original writes first block then times out",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-mtt1"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_big_16m1_mtt1_flagoff.lolz",
+      "packed_root": "large",
+      "packed_sha256": "c8e3d09dd271bc775a39419e92f6e2948c17a2bf9be5061a1909a399dd44ed22",
+      "packed_size": 4257,
+      "quick": false,
+      "source": "mutation",
+      "tier": "large"
+    },
+    {
+      "base": "big_6m_mixed_mt1_mtb2m",
+      "base_options": [
+        "-mt1",
+        "-d16m",
+        "-mtb2m"
+      ],
+      "expect": "safe",
+      "expected_sha256": "f6f48b070f3c05d3cfd6a7484bf5c3db2865c4436260ee42fb234d1c8da2812c",
+      "expected_size": 6291456,
+      "features": [
+        "content:mixed",
+        "size:6291456",
+        "field-corruption",
+        "block-size-code",
+        "malformed",
+        "base:big_6m_mixed_mt1_mtb2m"
+      ],
+      "id": "mal_big_6m_blockcode7",
+      "input": "big_6m_mixed",
+      "input_sha256": "f6f48b070f3c05d3cfd6a7484bf5c3db2865c4436260ee42fb234d1c8da2812c",
+      "input_size": 6291456,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "settings",
+          "offset": 7,
+          "op": "set_u8",
+          "value": 7
+        }
+      ],
+      "mutation_description": "set_u8(settings+7=7)",
+      "notes": "block-size code 0 -> 7 (16 MiB block) on 6 MiB 3-block stream; WP3 original crashes",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-mtb2m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_big_6m_blockcode7.lolz",
+      "packed_root": "large",
+      "packed_sha256": "c7d5e055affe6c5e423639523bdf04c37d5f322047c69fc40af8c15e0368d21c",
+      "packed_size": 1294486,
+      "quick": false,
+      "source": "mutation",
+      "tier": "large"
+    },
+    {
+      "base": "big_ldmf_long_default",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "6c9e9f9e8fad6c63f7bba3aaadb8b4f8406617fa3e9cf93d5764cbd43ab5a201",
+      "expected_size": 22020096,
+      "features": [
+        "content:ldmf_long",
+        "size:22020096",
+        "ldmf-blob-corruption",
+        "malformed",
+        "ldmf-active",
+        "base:big_ldmf_long_default"
+      ],
+      "id": "mal_big_ldmf_blobxor",
+      "input": "big_ldmf_long",
+      "input_sha256": "6c9e9f9e8fad6c63f7bba3aaadb8b4f8406617fa3e9cf93d5764cbd43ab5a201",
+      "input_size": 22020096,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "blob_start",
+          "mask": 255,
+          "offset": 1,
+          "op": "xor_u8"
+        }
+      ],
+      "mutation_description": "xor_u8(blob_start+1,0xff)",
+      "notes": "flip bits in ldmf-active blob byte 1; WP3 original returns exit 255 with 0-byte output",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_big_ldmf_blobxor.lolz",
+      "packed_root": "large",
+      "packed_sha256": "e00aca9c8a57387bbed5ef201aa924a6823c11aa077c9b29d198ec7d7e54442f",
+      "packed_size": 1054505,
+      "quick": false,
+      "source": "mutation",
+      "tier": "large"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "garbage-input",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_garbage_16",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "file_start",
+          "offset": 0,
+          "op": "truncate_at"
+        },
+        {
+          "hex": "be9edbc859bd937cd820adeb5d27ffe7",
+          "op": "append"
+        }
+      ],
+      "mutation_description": "truncate_at(file_start+0), append(16 bytes)",
+      "notes": "16 bytes of deterministic garbage; original exits 0 with 0-byte output; candidate must error cleanly",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_garbage_16.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "c21971eddea9df1d488a0c039b4f6406fc60e404aad77e779c11239fe11d6ca4",
+      "packed_size": 16,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "garbage-input",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_garbage_64",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "file_start",
+          "offset": 0,
+          "op": "truncate_at"
+        },
+        {
+          "hex": "fe22de51913743af1a253624a41228bbea8fd406dff5ef5f4f21460588ae3037ea5beb37bb05e60d2e81b715aea0ca46bab1c3cfefe9bb4d18d9f8523ce38adc",
+          "op": "append"
+        }
+      ],
+      "mutation_description": "truncate_at(file_start+0), append(64 bytes)",
+      "notes": "64 bytes of deterministic garbage; candidate must error cleanly",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_garbage_64.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "d2e60792cf2951323b5f9765c0f7d73ced384cda312e429b357db28666bd08a2",
+      "packed_size": 64,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_content_mixed_64k",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "safe",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "bitstream-corruption",
+        "malformed",
+        "base:core_content_mixed_64k"
+      ],
+      "id": "mal_mixed_Hfirst_xor",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "H_start",
+          "mask": 1,
+          "offset": 0,
+          "op": "xor_u8"
+        }
+      ],
+      "mutation_description": "xor_u8(H_start+0,0x01)",
+      "notes": "H first byte xor 1 on complex stream; candidate must not crash/hang",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_mixed_Hfirst_xor.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "83e94ea09cacf3e4f53a871e3b49e283536e816c70f539a8fc9351a1a1606eaa",
+      "packed_size": 15856,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_content_mixed_64k",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "field-corruption",
+        "record-length",
+        "malformed",
+        "base:core_content_mixed_64k"
+      ],
+      "id": "mal_mixed_Lhuge",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "L0",
+          "offset": 0,
+          "op": "set_u32le",
+          "value": 4294967295
+        }
+      ],
+      "mutation_description": "set_u32le(L0+0=4294967295)",
+      "notes": "record length L -> 0xffffffff; candidate must reject safely",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_mixed_Lhuge.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "8c673dcedfa1bbe23077ccc9ad1841d14d785c8da0c2d2d02c6bf4e478fc18b1",
+      "packed_size": 15856,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_content_mixed_64k",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "safe",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "field-corruption",
+        "ldmf-blob-length",
+        "malformed",
+        "base:core_content_mixed_64k"
+      ],
+      "id": "mal_mixed_N0",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "file_start",
+          "offset": 9,
+          "op": "set_u32le",
+          "value": 0
+        }
+      ],
+      "mutation_description": "set_u32le(file_start+9=0)",
+      "notes": "ldmf blob length N -> 0 on mixed stream; original crashes; candidate no-crash/hang, error or exact",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_mixed_N0.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "6208df66bbaf4a12ad674fff4a026638bf573ee7b849f3b0fd402cee0b1c74c2",
+      "packed_size": 15856,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_content_mixed_64k",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "field-corruption",
+        "H-length",
+        "malformed",
+        "base:core_content_mixed_64k"
+      ],
+      "id": "mal_mixed_V0",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "V",
+          "offset": 0,
+          "op": "set_u32le",
+          "value": 0
+        }
+      ],
+      "mutation_description": "set_u32le(V+0=0)",
+      "notes": "H length V -> 0 on complex stream; candidate must error",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_mixed_V0.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "87f1c77a88080b8743df2428ac5e160176f98864868937ab6d6d485590719faf",
+      "packed_size": 15856,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_content_mixed_64k",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "safe",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "ldmf-blob-corruption",
+        "malformed",
+        "base:core_content_mixed_64k"
+      ],
+      "id": "mal_mixed_blobflip",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "blob_start",
+          "mask": 255,
+          "offset": 0,
+          "op": "xor_u8"
+        }
+      ],
+      "mutation_description": "xor_u8(blob_start+0,0xff)",
+      "notes": "flip all bits of first ldmf blob byte; WP3 original page-faults on mixed",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_mixed_blobflip.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "100f303d99677ac75a80f2125d6170f121fa23e8d961f1083666d129fbb2271f",
+      "packed_size": 15856,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_content_mixed_64k",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "safe",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "field-corruption",
+        "window-class",
+        "malformed",
+        "base:core_content_mixed_64k"
+      ],
+      "id": "mal_mixed_dcode0",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "settings",
+          "offset": 5,
+          "op": "set_u8",
+          "value": 0
+        }
+      ],
+      "mutation_description": "set_u8(settings+5=0)",
+      "notes": "settings byte5 0x20 -> 0 (dcode 1 -> 0); WP3 original page-faults",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_mixed_dcode0.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "d4f1ea05267bafcc70513c69f141cca647e5e980731ed06b0d58abb20d4bf304",
+      "packed_size": 15856,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_content_mixed_64k",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "safe",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "field-corruption",
+        "raw-graphic-model",
+        "malformed",
+        "base:core_content_mixed_64k"
+      ],
+      "id": "mal_mixed_gmflip",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "settings",
+          "offset": 8,
+          "op": "set_u8",
+          "value": 9
+        }
+      ],
+      "mutation_description": "set_u8(settings+8=9)",
+      "notes": "byte8 0x01 -> 0x09 (gm 0 -> 4) on payload encoded for gm=0; WP3 original crashes",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_mixed_gmflip.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "7505c5bf8c4854cbe2f2a89090b4370fb2a8989d811469edd1eeccc2ffe760ee",
+      "packed_size": 15856,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_content_mixed_64k",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "field-corruption",
+        "thread-count",
+        "malformed",
+        "base:core_content_mixed_64k"
+      ],
+      "id": "mal_mixed_mt2",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "settings",
+          "offset": 6,
+          "op": "set_u8",
+          "value": 16
+        }
+      ],
+      "mutation_description": "set_u8(settings+6=16)",
+      "notes": "mt-1 nibble 0 -> 1 on 1-stream complex stream; WP3 original crashes",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_mixed_mt2.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "ee84a8602f4a58436c6735a22a415389e91649767397341e97aec017ac048e03",
+      "packed_size": 15856,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_content_mixed_64k",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "footer",
+        "malformed",
+        "base:core_content_mixed_64k"
+      ],
+      "id": "mal_mixed_term1",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "terminator",
+          "offset": 0,
+          "op": "set_u32le",
+          "value": 1
+        }
+      ],
+      "mutation_description": "set_u32le(terminator+0=1)",
+      "notes": "terminator u32 0 -> 1; candidate must error cleanly",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_mixed_term1.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "58d262e0592f76d3be8b20ae653a187e0694ba84a9217e7fa8ab17c5d8e17787",
+      "packed_size": 15856,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_content_mixed_64k",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "truncation",
+        "malformed",
+        "base:core_content_mixed_64k"
+      ],
+      "id": "mal_mixed_trunc_H",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "H_start",
+          "offset": 2,
+          "op": "truncate_at"
+        }
+      ],
+      "mutation_description": "truncate_at(H_start+2)",
+      "notes": "truncate inside H substream (2 bytes kept); candidate must error cleanly",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_mixed_trunc_H.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "1198a3f341abf3e3ae762a5e51e1d51c24574a0bb1976736b0452fca50ef087f",
+      "packed_size": 29,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_content_mixed_64k",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "truncation",
+        "malformed",
+        "base:core_content_mixed_64k"
+      ],
+      "id": "mal_mixed_trunc_data",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "n": 5,
+          "op": "remove_tail"
+        }
+      ],
+      "mutation_description": "remove_tail(5)",
+      "notes": "remove last 5 bytes (partial data + missing terminator); WP3 WP3 hang class; candidate must error",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_mixed_trunc_data.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "90b5ed192b41efc2595026ee2720d9e14742ec3259f8323860035d098246bd16",
+      "packed_size": 15851,
+      "quick": true,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_content_mixed_64k",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "safe",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "field-corruption",
+        "models",
+        "malformed",
+        "base:core_content_mixed_64k"
+      ],
+      "id": "mal_mixed_zero_b0",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "settings",
+          "offset": 0,
+          "op": "set_u8",
+          "value": 0
+        }
+      ],
+      "mutation_description": "set_u8(settings+0=0)",
+      "notes": "settings byte0 -> 0 (model fields bm/bc); WP3 original page-faults; candidate must no-crash/hang and error or exact",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_mixed_zero_b0.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "9e4b1dcbd9277e5fe50c7ff0259036a139377f1eb45da75d612f292056c91885",
+      "packed_size": 15856,
+      "quick": true,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_content_mixed_64k",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "safe",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "field-corruption",
+        "models",
+        "malformed",
+        "base:core_content_mixed_64k"
+      ],
+      "id": "mal_mixed_zero_b1",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "settings",
+          "offset": 1,
+          "op": "set_u8",
+          "value": 0
+        }
+      ],
+      "mutation_description": "set_u8(settings+1=0)",
+      "notes": "settings byte1 -> 0 (bll/blr); WP3 original page-faults",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_mixed_zero_b1.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "fd73a9779e73d68c6d371d3c2c0ad1ea385d11d35c33caec3f4938ddb726e421",
+      "packed_size": 15856,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_content_mixed_64k",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "safe",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "field-corruption",
+        "models",
+        "malformed",
+        "base:core_content_mixed_64k"
+      ],
+      "id": "mal_mixed_zero_b2",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "settings",
+          "offset": 2,
+          "op": "set_u8",
+          "value": 0
+        }
+      ],
+      "mutation_description": "set_u8(settings+2=0)",
+      "notes": "settings byte2 -> 0 (blo/pc/dmY); WP3 original page-faults",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_mixed_zero_b2.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "e9a8eba6dfed24f28461320a2484866fd56772fa32895039b73bd677f30bc086",
+      "packed_size": 15856,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_content_mixed_64k",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "safe",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "field-corruption",
+        "models",
+        "malformed",
+        "base:core_content_mixed_64k"
+      ],
+      "id": "mal_mixed_zero_b3",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "settings",
+          "offset": 3,
+          "op": "set_u8",
+          "value": 0
+        }
+      ],
+      "mutation_description": "set_u8(settings+3=0)",
+      "notes": "settings byte3 -> 0 (dmX/reserved/cm/mtt); WP3 original page-faults",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_mixed_zero_b3.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "e169d561fd874572365bf8176a20f1bd1fc97a704b7b52177319fbf169db5d54",
+      "packed_size": 15856,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "field-corruption",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_A0",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "A",
+          "offset": 0,
+          "op": "set_u8",
+          "value": 0
+        }
+      ],
+      "mutation_description": "set_u8(A+0=0)",
+      "notes": "common header A (u16) low byte -> 0; WP3 original page-faults",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_A0.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "b106fdd99680e64cdbd8b81558e49e2e287a1a8e90e287a76b9cee350d690420",
+      "packed_size": 47,
+      "quick": true,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "safe",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "bitstream-corruption",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_Hfirst_xor",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "H_start",
+          "mask": 1,
+          "offset": 0,
+          "op": "xor_u8"
+        }
+      ],
+      "mutation_description": "xor_u8(H_start+0,0x01)",
+      "notes": "H first byte (rANS state) xor 1; WP3 original crashes; candidate must not crash/hang and must error or decode exactly",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_Hfirst_xor.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "b42c70309a74fb029cf37bb51aa46483f514faf79a6baf47a305d1c8a7a1a4fa",
+      "packed_size": 47,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "field-corruption",
+        "record-length",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_L100",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "L0",
+          "offset": 0,
+          "op": "set_u32le",
+          "value": 100
+        }
+      ],
+      "mutation_description": "set_u32le(L0+0=100)",
+      "notes": "first data record length L -> 100 (past EOF); WP3 original times out; candidate must error",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_L100.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "5cf6c5c969f5789b47b84f080fedefa133f903261c11a429e7a9c79ab4e1e292",
+      "packed_size": 47,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "field-corruption",
+        "record-length",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_Lhuge",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "L0",
+          "offset": 0,
+          "op": "set_u32le",
+          "value": 4294967295
+        }
+      ],
+      "mutation_description": "set_u32le(L0+0=4294967295)",
+      "notes": "record length L -> 0xffffffff; candidate must reject safely",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_Lhuge.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "6ba56dab78d748e2b9a2b53acc53f13c83b2af6fbc7ace4000c0b92730773476",
+      "packed_size": 47,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "field-corruption",
+        "ldmf-blob-length",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_N0",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "file_start",
+          "offset": 9,
+          "op": "set_u32le",
+          "value": 0
+        }
+      ],
+      "mutation_description": "set_u32le(file_start+9=0)",
+      "notes": "ldmf blob length N 7 -> 0; header shifts into blob bytes; candidate must error",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_N0.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "fed60e53cd030c8201f284b751193ed5f411511c8660bc9a9e2129181132fc9e",
+      "packed_size": 47,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "field-corruption",
+        "ldmf-blob-length",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_N100",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "file_start",
+          "offset": 9,
+          "op": "set_u32le",
+          "value": 100
+        }
+      ],
+      "mutation_description": "set_u32le(file_start+9=100)",
+      "notes": "ldmf blob length N 7 -> 100 (past EOF); candidate must error",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_N100.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "4efe879532858c7ce2e88b341e3cffe15f6074aa7b6e64f71d33f0b858656a33",
+      "packed_size": 47,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "field-corruption",
+        "H-length",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_V0",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "V",
+          "offset": 0,
+          "op": "set_u32le",
+          "value": 0
+        }
+      ],
+      "mutation_description": "set_u32le(V+0=0)",
+      "notes": "H length V -> 0; H stream empty/missing rANS state; original crashes",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_V0.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "b8adeb2aae71f16cc153abce0cc9fb7919f6dd00a21ac43dbdd6dde7fe820afa",
+      "packed_size": 47,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "field-corruption",
+        "H-length",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_V1",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "V",
+          "offset": 0,
+          "op": "set_u32le",
+          "value": 1
+        }
+      ],
+      "mutation_description": "set_u32le(V+0=1)",
+      "notes": "H length V -> 1 (< 4-byte initial rANS state); candidate must error",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_V1.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "ff1e84cff5ba25feb08ef84ffc65136c2d809f9fd73e9512ecfd9d6087ac2334",
+      "packed_size": 47,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "field-corruption",
+        "H-length",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_V100",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "V",
+          "offset": 0,
+          "op": "set_u32le",
+          "value": 100
+        }
+      ],
+      "mutation_description": "set_u32le(V+0=100)",
+      "notes": "H length V -> 100 (extends past end of stream); candidate must error",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_V100.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "d388cb34e1ede44c6f666c6bd0aa28e51cda10dacdb4616baa9a70d66d6efad2",
+      "packed_size": 47,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "field-corruption",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_dcode0",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "settings",
+          "offset": 5,
+          "op": "set_u8",
+          "value": 0
+        }
+      ],
+      "mutation_description": "set_u8(settings+5=0)",
+      "notes": "settings byte5 0x20 -> 0 (dcode field 1 -> 0); WP3 original crashes",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_dcode0.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "1a0894a61a829be70e822fb6c076ea4e1c37e81550b94d1dd24683c1bb142f9a",
+      "packed_size": 47,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "field-corruption",
+        "ldmf-flag",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_ldmf_off",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "settings",
+          "offset": 8,
+          "op": "set_u8",
+          "value": 0
+        }
+      ],
+      "mutation_description": "set_u8(settings+8=0)",
+      "notes": "byte8 bit0 1 -> 0 while ldmf blob bytes remain; WP3 original times out",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_ldmf_off.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "2fa5136f91520c80dd8ee9db7ca383efe0be55609533a6ab7ccff6953dbb8efd",
+      "packed_size": 47,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "field-corruption",
+        "thread-count",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_mt2",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "settings",
+          "offset": 6,
+          "op": "set_u8",
+          "value": 16
+        }
+      ],
+      "mutation_description": "set_u8(settings+6=16)",
+      "notes": "settings byte6 mt-1 nibble 0 -> 1 (declares 2 streams on 1-stream payload); WP3 crash",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_mt2.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "a5c04fe92e9e1dc3b87011178614aff2974a207182a0afc46c8905bf4d1a557e",
+      "packed_size": 47,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "footer",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_term1",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "terminator",
+          "offset": 0,
+          "op": "set_u32le",
+          "value": 1
+        }
+      ],
+      "mutation_description": "set_u32le(terminator+0=1)",
+      "notes": "terminator u32 changed 0 -> 1 (original hangs looking for another record); candidate must error",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_term1.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "796e6ec95ff905ba11b2b3a462f4462597fbc14fec9cf7a0514064a0d019012c",
+      "packed_size": 47,
+      "quick": true,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "footer",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_termff",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "terminator",
+          "offset": 0,
+          "op": "set_u32le",
+          "value": 4294967295
+        }
+      ],
+      "mutation_description": "set_u32le(terminator+0=4294967295)",
+      "notes": "terminator u32 changed to 0xffffffff; candidate must error cleanly",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_termff.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "7779a01ca4e37f8af96b141d78bfd1e7495aed8b61c4d2675a74671c65b8592e",
+      "packed_size": 47,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "truncation",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_trunc0",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "file_start",
+          "offset": 0,
+          "op": "truncate_at"
+        }
+      ],
+      "mutation_description": "truncate_at(file_start+0)",
+      "notes": "truncated zero64 stream at 0 bytes; candidate must error cleanly",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_trunc0.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "packed_size": 0,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "truncation",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_trunc1",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "file_start",
+          "offset": 1,
+          "op": "truncate_at"
+        }
+      ],
+      "mutation_description": "truncate_at(file_start+1)",
+      "notes": "truncated zero64 stream at 1 bytes; candidate must error cleanly",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_trunc1.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "3f39d5c348e5b79d06e842c114e6cc571583bbf44e4b0ebfda1a01ec05745d43",
+      "packed_size": 1,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "truncation",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_trunc12",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "file_start",
+          "offset": 12,
+          "op": "truncate_at"
+        }
+      ],
+      "mutation_description": "truncate_at(file_start+12)",
+      "notes": "truncated zero64 stream at 12 bytes; candidate must error cleanly",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_trunc12.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "a254d75147956d28b987a6e4a67246738afaa6d9c6f01eaca5704031d67a29bb",
+      "packed_size": 12,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "truncation",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_trunc20",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "file_start",
+          "offset": 20,
+          "op": "truncate_at"
+        }
+      ],
+      "mutation_description": "truncate_at(file_start+20)",
+      "notes": "truncated zero64 stream at 20 bytes; candidate must error cleanly",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_trunc20.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "f7955a95043871237244ef37ed01f67fccea0c65994b0d614519e856c3ca00a4",
+      "packed_size": 20,
+      "quick": true,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "truncation",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_trunc26",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "file_start",
+          "offset": 26,
+          "op": "truncate_at"
+        }
+      ],
+      "mutation_description": "truncate_at(file_start+26)",
+      "notes": "truncated zero64 stream at 26 bytes; candidate must error cleanly",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_trunc26.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "c88d6c86c921edf76ea4b2f17cb693449cebe107dcef8e06074b77c4b4d36d1b",
+      "packed_size": 26,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "truncation",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_trunc33",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "file_start",
+          "offset": 33,
+          "op": "truncate_at"
+        }
+      ],
+      "mutation_description": "truncate_at(file_start+33)",
+      "notes": "truncated zero64 stream at 33 bytes; candidate must error cleanly",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_trunc33.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "4cbbc3d9a27f92ad96d2c94336ca7f4b8f819054f004c02d0343fdd20bfd9b7c",
+      "packed_size": 33,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "truncation",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_trunc36",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "file_start",
+          "offset": 36,
+          "op": "truncate_at"
+        }
+      ],
+      "mutation_description": "truncate_at(file_start+36)",
+      "notes": "truncated zero64 stream at 36 bytes; candidate must error cleanly",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_trunc36.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "30b58a21b00a7675915fe03b8eb3d353e8b2f3eabf52929a9d79b273ef3f04af",
+      "packed_size": 36,
+      "quick": true,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "truncation",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_trunc4",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "file_start",
+          "offset": 4,
+          "op": "truncate_at"
+        }
+      ],
+      "mutation_description": "truncate_at(file_start+4)",
+      "notes": "truncated zero64 stream at 4 bytes; candidate must error cleanly",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_trunc4.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "8a35ee2b86a90775281fce0acfd6a153548aaa5097e2ac5b299552d76f44f68f",
+      "packed_size": 4,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "truncation",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_trunc40",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "file_start",
+          "offset": 40,
+          "op": "truncate_at"
+        }
+      ],
+      "mutation_description": "truncate_at(file_start+40)",
+      "notes": "truncated zero64 stream at 40 bytes; candidate must error cleanly",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_trunc40.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "2c7034a5d672eb570a3399f243723eb434f1bbbbe8787c319b6cb81c72382669",
+      "packed_size": 40,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "truncation",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_trunc42",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "file_start",
+          "offset": 42,
+          "op": "truncate_at"
+        }
+      ],
+      "mutation_description": "truncate_at(file_start+42)",
+      "notes": "truncated zero64 stream at 42 bytes; candidate must error cleanly",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_trunc42.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "150b6d50ea5a8a8bfb85493da7a8d9a4b98c15cdc064b0581dcaedacaacb263b",
+      "packed_size": 42,
+      "quick": true,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "base": "core_sz_64_zero",
+      "base_options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "expect": "fail",
+      "expected_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "expected_size": 64,
+      "features": [
+        "content:zeros",
+        "size:64",
+        "truncation",
+        "malformed",
+        "base:core_sz_64_zero"
+      ],
+      "id": "mal_z64_trunc9",
+      "input": "zero_64",
+      "input_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "input_size": 64,
+      "kind": "malformed",
+      "mutation": [
+        {
+          "anchor": "file_start",
+          "offset": 9,
+          "op": "truncate_at"
+        }
+      ],
+      "mutation_description": "truncate_at(file_start+9)",
+      "notes": "truncated zero64 stream at 9 bytes; candidate must error cleanly",
+      "options": [
+        "-mt1",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/mal_z64_trunc9.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "2992ee16c60372e8009221d149bb8a38a69dd46e43e5728d7058e4c9cdb7328c",
+      "packed_size": 9,
+      "quick": false,
+      "source": "mutation",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "a6e9425e99c584263f34faaca9ce949cf31f599a85c87d6444cadc37793334a3",
+      "expected_size": 32768,
+      "features": [
+        "content:dxt1",
+        "size:32768",
+        "options:-mt1 -d16m -dm04",
+        "option:-dmXY",
+        "header:dmX=0,dmY=4",
+        "detection:type5-dxt1"
+      ],
+      "id": "opt_dxt1_32k_dm04",
+      "input": "dxt1_32k",
+      "input_sha256": "a6e9425e99c584263f34faaca9ce949cf31f599a85c87d6444cadc37793334a3",
+      "input_size": 32768,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-dm04"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_dxt1_32k_dm04.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "0fda8efee9e7a7bffa62a84e2ccb8cfc79921ca1001b60f60b97c57d1c5c6c99",
+      "packed_size": 1330,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "a6e9425e99c584263f34faaca9ce949cf31f599a85c87d6444cadc37793334a3",
+      "expected_size": 32768,
+      "features": [
+        "content:dxt1",
+        "size:32768",
+        "options:-mt1 -d16m -dm23",
+        "option:-dmXY",
+        "header:dmX=2,dmY=3",
+        "detection:type5-dxt1"
+      ],
+      "id": "opt_dxt1_32k_dm23",
+      "input": "dxt1_32k",
+      "input_sha256": "a6e9425e99c584263f34faaca9ce949cf31f599a85c87d6444cadc37793334a3",
+      "input_size": 32768,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-dm23"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_dxt1_32k_dm23.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "b6b10847830dc4c2b430ac67b1cadc871a97703eb16ec3a444a3c8ca00beabde",
+      "packed_size": 7302,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "a6e9425e99c584263f34faaca9ce949cf31f599a85c87d6444cadc37793334a3",
+      "expected_size": 32768,
+      "features": [
+        "content:dxt1",
+        "size:32768",
+        "options:-mt1 -d16m -dt0",
+        "option:-dt0",
+        "detection-off",
+        "dxt-data-without-detect"
+      ],
+      "id": "opt_dxt1_32k_dt0",
+      "input": "dxt1_32k",
+      "input_sha256": "a6e9425e99c584263f34faaca9ce949cf31f599a85c87d6444cadc37793334a3",
+      "input_size": 32768,
+      "kind": "valid",
+      "notes": "original decoder page-faults (Wine rc=5) on -dt0 stream; expected decoding is the input",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-dt0"
+      ],
+      "oracle_unpack": "crash",
+      "packed_path": "packed/opt_dxt1_32k_dt0.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "82154c225a91d4eac7c4579fd1e9c385a7631331db2996aae4e8eba8c01cd2fc",
+      "packed_size": 5553,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "a6e9425e99c584263f34faaca9ce949cf31f599a85c87d6444cadc37793334a3",
+      "expected_size": 32768,
+      "features": [
+        "content:dxt1",
+        "size:32768",
+        "options:-mt1 -d16m -dt1",
+        "option:-dt1",
+        "detection-on",
+        "detection:type5-dxt1"
+      ],
+      "id": "opt_dxt1_32k_dt1",
+      "input": "dxt1_32k",
+      "input_sha256": "a6e9425e99c584263f34faaca9ce949cf31f599a85c87d6444cadc37793334a3",
+      "input_size": 32768,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-dt1"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_dxt1_32k_dt1.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "2e279e042e381c6db1fafa08a6fcb73914f4b72f529f98996a2a96971cc036f8",
+      "packed_size": 1333,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "b44e109feeed05de5e930c7ed94cea90c8ce07cd60d3a90ee223db82cecfd3aa",
+      "expected_size": 16384,
+      "features": [
+        "content:dxt5",
+        "size:16384",
+        "options:-mt1 -d16m -dm32",
+        "option:-dmXY",
+        "header:dmX=3,dmY=2",
+        "detection:type7-dxt5"
+      ],
+      "id": "opt_dxt5_16k_dm32",
+      "input": "dxt5_16k",
+      "input_sha256": "b44e109feeed05de5e930c7ed94cea90c8ce07cd60d3a90ee223db82cecfd3aa",
+      "input_size": 16384,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-dm32"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_dxt5_16k_dm32.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "90adf7730d5c473cdb95034e5b4b1775c8d4352db54fd1b6fe821cccedab2238",
+      "packed_size": 1159,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "options:-mt1 -d16m -bc0 -bm1 -blo2 -bll3 -blr1",
+        "option:-bc",
+        "option:-bm",
+        "option:-blo",
+        "option:-bll",
+        "option:-blr",
+        "model-context-shifts"
+      ],
+      "id": "opt_mixed64k_bmodels",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-bc0",
+        "-bm1",
+        "-blo2",
+        "-bll3",
+        "-blr1"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_mixed64k_bmodels.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "4acdc7636ac9625c89a4dee5155cf440f24d38638cdfa9ec2b89da1572a8fb1d",
+      "packed_size": 15942,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "options:-mt1 -d16m -cm0",
+        "option:-cm0",
+        "model-variant:cm0"
+      ],
+      "id": "opt_mixed64k_cm0",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-cm0"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_mixed64k_cm0.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "3fec8f035ebff3176b61749c42ecfa3a391860ce6a62a1d83fd0627e7ecb6939",
+      "packed_size": 16130,
+      "quick": true,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "options:-mt1 -d16m -cm1",
+        "option:-cm1",
+        "model-variant:cm1"
+      ],
+      "id": "opt_mixed64k_cm1",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-cm1"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_mixed64k_cm1.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "1532acc9876944035c3249b5f0455d57b4879944b084dbc2b25dcc5bdd2e7794",
+      "packed_size": 15856,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "options:-mt1 -d16m -dt0",
+        "option:-dt0",
+        "detection-off",
+        "chunk-type:0x3e"
+      ],
+      "id": "opt_mixed64k_dt0",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "original decoder page-faults (Wine rc=5) on -dt0 stream; expected decoding is the input",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-dt0"
+      ],
+      "oracle_unpack": "crash",
+      "packed_path": "packed/opt_mixed64k_dt0.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "c30dfe667ba02e5fd3954f66319b75b0deec7a9ffd5d2a016826b3184fd09dc1",
+      "packed_size": 16095,
+      "quick": true,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "options:-mt1 -d16m -dt0 -pc0",
+        "option:-dt0",
+        "option:-pc0",
+        "detection-off",
+        "model-variant:pc0"
+      ],
+      "id": "opt_mixed64k_dt0_pc0",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "original decoder page-faults (Wine rc=5) on -dt0 stream; expected decoding is the input",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-dt0",
+        "-pc0"
+      ],
+      "oracle_unpack": "crash",
+      "packed_path": "packed/opt_mixed64k_dt0_pc0.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "e34789a6e648270c8e3f4fe281bab8369963a09d18d73bd58f66d1a6e6264a32",
+      "packed_size": 15828,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "options:-mt1 -d16m -ldc9",
+        "option:-ldc",
+        "ldmf-blob"
+      ],
+      "id": "opt_mixed64k_ldc9",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-ldc9"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_mixed64k_ldc9.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "1532acc9876944035c3249b5f0455d57b4879944b084dbc2b25dcc5bdd2e7794",
+      "packed_size": 15856,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "options:-mt1 -d16m -lde2",
+        "option:-lde",
+        "ldmf-blob"
+      ],
+      "id": "opt_mixed64k_lde2",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-lde2"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_mixed64k_lde2.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "1532acc9876944035c3249b5f0455d57b4879944b084dbc2b25dcc5bdd2e7794",
+      "packed_size": 15856,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "options:-mt1 -d16m -ldl5",
+        "option:-ldl",
+        "ldmf-blob"
+      ],
+      "id": "opt_mixed64k_ldl5",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-ldl5"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_mixed64k_ldl5.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "1532acc9876944035c3249b5f0455d57b4879944b084dbc2b25dcc5bdd2e7794",
+      "packed_size": 15856,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "options:-mt1 -d16m -ldmf0",
+        "option:-ldmf0",
+        "no-ldmf-blob",
+        "multi-chunk"
+      ],
+      "id": "opt_mixed64k_ldmf0",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-ldmf0"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_mixed64k_ldmf0.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "edb17d9655d04fb3149ba5e97626c1260f9fcad52f14dc43323ad1e4519b3a4b",
+      "packed_size": 15844,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "options:-mt1 -d16m -ldmf1",
+        "option:-ldmf1",
+        "ldmf-blob",
+        "multi-chunk"
+      ],
+      "id": "opt_mixed64k_ldmf1",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-ldmf1"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_mixed64k_ldmf1.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "1532acc9876944035c3249b5f0455d57b4879944b084dbc2b25dcc5bdd2e7794",
+      "packed_size": 15856,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "safe",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "options:-mt1 -d16m -lm1",
+        "option:-lm",
+        "model-variant:lm1"
+      ],
+      "id": "opt_mixed64k_lm1",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "literal model lm=1; original decoder page-faults (Wine rc=5); safe accepts clean rejection or exact decode",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-lm1"
+      ],
+      "oracle_unpack": "crash",
+      "packed_path": "packed/opt_mixed64k_lm1.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "331d0881414dddff5bc02a96666b33f06321c82c06f8fa7c5c4ca788af54854e",
+      "packed_size": 15984,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "safe",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "options:-mt1 -d16m -lm4",
+        "option:-lm",
+        "model-variant:lm4"
+      ],
+      "id": "opt_mixed64k_lm4",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "literal model lm=4; original decoder page-faults (Wine rc=5); safe accepts clean rejection or exact decode",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-lm4"
+      ],
+      "oracle_unpack": "crash",
+      "packed_path": "packed/opt_mixed64k_lm4.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "cae9ac0c207ade8ed2abc351348f788e3f37a8e063b9bd3a965da465933bfaea",
+      "packed_size": 16145,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "options:-mt2 -mtt0 -mtb2m -d16m",
+        "option:-mt2",
+        "option:-mtt0",
+        "option:-mtb2m",
+        "multi-stream",
+        "round-robin-records"
+      ],
+      "id": "opt_mixed64k_mt2_mtt0_mtb2m",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt2",
+        "-mtt0",
+        "-mtb2m",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_mixed64k_mt2_mtt0_mtb2m.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "7d4b55c6cb6f619f9734b2b5fab2e300166692c0345100d53d2e0b6a65c2a1a0",
+      "packed_size": 16222,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "options:-mt4 -d16m",
+        "option:-mt4",
+        "multi-stream",
+        "thread-count-encoding"
+      ],
+      "id": "opt_mixed64k_mt4",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt4",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_mixed64k_mt4.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "b6364d6ad2ec047f113b2197564bba73b1bab1a044758067a9f6d17e151ea6cc",
+      "packed_size": 16290,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "options:-mt8 -d16m",
+        "option:-mt8",
+        "multi-stream",
+        "thread-count-encoding"
+      ],
+      "id": "opt_mixed64k_mt8",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt8",
+        "-d16m"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_mixed64k_mt8.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "4867587a504a906f77c104d1ac3413fd55de65e694c84bf808b6c65acb39c0a9",
+      "packed_size": 17068,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "options:-mt1 -d16m -mtt1",
+        "option:-mtt1",
+        "framing:mtt1",
+        "no-ldmf-blob"
+      ],
+      "id": "opt_mixed64k_mtt1",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "independent-block mode1 framing; ldmf forced off",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-mtt1"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_mixed64k_mtt1.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "f38d663e97087c1a4b27ce542d14f6d96328a17a1b40024738ec7dadb2e7350e",
+      "packed_size": 15844,
+      "quick": true,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "expected_size": 65536,
+      "features": [
+        "content:mixed",
+        "size:65536",
+        "options:-mt1 -d16m -pc4",
+        "option:-pc",
+        "header:pc"
+      ],
+      "id": "opt_mixed64k_pc4",
+      "input": "mixed_64k",
+      "input_sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-pc4"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_mixed64k_pc4.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "5fe4572bea83fa1549eb5259091dc4e3fce25dc56df8c70cbcd97749d82cae35",
+      "packed_size": 15856,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "dae7445c0edbb790a92d1e72c9cd49b5bfd44ac5bad45111f5cb2456b73ba45a",
+      "expected_size": 65536,
+      "features": [
+        "content:random",
+        "size:65536",
+        "options:-mt1 -d16m -mtt1",
+        "option:-mtt1",
+        "framing:mtt1",
+        "raw-stored-path"
+      ],
+      "id": "opt_random64k_mtt1",
+      "input": "random_64k",
+      "input_sha256": "dae7445c0edbb790a92d1e72c9cd49b5bfd44ac5bad45111f5cb2456b73ba45a",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-mtt1"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_random64k_mtt1.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "17eea082e8e34acec10193cbb72f7ce5ac715ed851153e293823ff195aec5ccb",
+      "packed_size": 65572,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "8a81ae35161282cd7871ec12c537936042f06dbfa7256de4d1c328d206948d96",
+      "expected_size": 32768,
+      "features": [
+        "content:raw16",
+        "size:32768",
+        "options:-mt1 -d16m -dt0",
+        "option:-dt0",
+        "detection-off",
+        "chunk-type:0x3e"
+      ],
+      "id": "opt_raw16_32k_dt0",
+      "input": "raw16_32k",
+      "input_sha256": "8a81ae35161282cd7871ec12c537936042f06dbfa7256de4d1c328d206948d96",
+      "input_size": 32768,
+      "kind": "valid",
+      "notes": "original decoder page-faults (Wine rc=5) on -dt0 stream; expected decoding is the input",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-dt0"
+      ],
+      "oracle_unpack": "crash",
+      "packed_path": "packed/opt_raw16_32k_dt0.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "6c31cdd9b0d09870e4188cdfb7e048cce487446f9323ee2da866cd2661646a22",
+      "packed_size": 20588,
+      "quick": true,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "8a81ae35161282cd7871ec12c537936042f06dbfa7256de4d1c328d206948d96",
+      "expected_size": 32768,
+      "features": [
+        "content:raw16",
+        "size:32768",
+        "options:-mt1 -d16m -dt1",
+        "option:-dt1",
+        "detection-on",
+        "detection:type2-raw16"
+      ],
+      "id": "opt_raw16_32k_dt1",
+      "input": "raw16_32k",
+      "input_sha256": "8a81ae35161282cd7871ec12c537936042f06dbfa7256de4d1c328d206948d96",
+      "input_size": 32768,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-dt1"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_raw16_32k_dt1.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "4313bafd8e17d5d587ee6496b53e6dbecfa4a4afc9c238caf34331f72d89bdd8",
+      "packed_size": 1458,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "8a81ae35161282cd7871ec12c537936042f06dbfa7256de4d1c328d206948d96",
+      "expected_size": 32768,
+      "features": [
+        "content:raw16",
+        "size:32768",
+        "options:-mt1 -d16m -gm01",
+        "option:-gmXY",
+        "header:gm=01",
+        "detection:type2-raw16"
+      ],
+      "id": "opt_raw16_32k_gm01",
+      "input": "raw16_32k",
+      "input_sha256": "8a81ae35161282cd7871ec12c537936042f06dbfa7256de4d1c328d206948d96",
+      "input_size": 32768,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-gm01"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_raw16_32k_gm01.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "310e6d80804f8ded4a4a4d93103a78185f61b3079e2b24f9b14993b6445996d3",
+      "packed_size": 1487,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "8a81ae35161282cd7871ec12c537936042f06dbfa7256de4d1c328d206948d96",
+      "expected_size": 32768,
+      "features": [
+        "content:raw16",
+        "size:32768",
+        "options:-mt1 -d16m -gm21",
+        "option:-gmXY",
+        "header:gm=21",
+        "detection:type2-raw16"
+      ],
+      "id": "opt_raw16_32k_gm21",
+      "input": "raw16_32k",
+      "input_sha256": "8a81ae35161282cd7871ec12c537936042f06dbfa7256de4d1c328d206948d96",
+      "input_size": 32768,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-gm21"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_raw16_32k_gm21.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "aee7c1c1a34a372aea54c11ed46f8c172b79a53acac1baee667067a305e29c30",
+      "packed_size": 1082,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "7b51e727dfcbdbea7de12112915a5bcf294ecfbaa96f26045fd3f3febdf87349",
+      "expected_size": 49152,
+      "features": [
+        "content:raw24",
+        "size:49152",
+        "options:-mt1 -d16m -gm11",
+        "option:-gmXY",
+        "header:gm=11",
+        "detection:type3-raw24"
+      ],
+      "id": "opt_raw24_48k_gm11",
+      "input": "raw24_48k",
+      "input_sha256": "7b51e727dfcbdbea7de12112915a5bcf294ecfbaa96f26045fd3f3febdf87349",
+      "input_size": 49152,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-gm11"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_raw24_48k_gm11.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "734cef07b60d6264ab42902ccaba157219f2ea71a2579ab1b1299ef998a612a1",
+      "packed_size": 1087,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "0220cb187730d02e3bab209c610e47ff243a03dcbaeb1d14c320be45748fddaa",
+      "expected_size": 65536,
+      "features": [
+        "content:raw32",
+        "size:65536",
+        "options:-mt1 -d16m -gm20",
+        "option:-gmXY",
+        "header:gm=20",
+        "detection:type4-raw32"
+      ],
+      "id": "opt_raw32_64k_gm20",
+      "input": "raw32_64k",
+      "input_sha256": "0220cb187730d02e3bab209c610e47ff243a03dcbaeb1d14c320be45748fddaa",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-gm20"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_raw32_64k_gm20.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "b77c2d1e27e0116a5c30ffa7777a25a7e53b5dc79deeb3eeb81ced7f5c5b53a8",
+      "packed_size": 841,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "f420254ac2501849ba08cf19b2210b49097ae3824f928a88db197a3c709ad382",
+      "expected_size": 32768,
+      "features": [
+        "content:raw8",
+        "size:32768",
+        "options:-mt1 -d16m -gm10",
+        "option:-gmXY",
+        "header:gm=10",
+        "detection:type1-raw8"
+      ],
+      "id": "opt_raw8_32k_gm10",
+      "input": "raw8_32k",
+      "input_sha256": "f420254ac2501849ba08cf19b2210b49097ae3824f928a88db197a3c709ad382",
+      "input_size": 32768,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-gm10"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_raw8_32k_gm10.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "3932376c64048aac22d0922aac9f606958f63089aa49b4623f8bdd0e5ad240a0",
+      "packed_size": 5955,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "eadc8b8b994d107494d7d20c559774aa30e997f1fe29a004ccaeaa8a0a8ccb52",
+      "expected_size": 65536,
+      "features": [
+        "content:structured",
+        "size:65536",
+        "options:-mt1 -d16m -ac1 -x2 -fbb256",
+        "option:-ac",
+        "option:-x",
+        "option:-fbb",
+        "encoder-only-params"
+      ],
+      "id": "opt_structured64k_ac1_x2_fbb",
+      "input": "structured_64k",
+      "input_sha256": "eadc8b8b994d107494d7d20c559774aa30e997f1fe29a004ccaeaa8a0a8ccb52",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-ac1",
+        "-x2",
+        "-fbb256"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_structured64k_ac1_x2_fbb.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "09646a7abfe79cafe698a4f0cd7ac850130975e9e547a85c864e470852d0c867",
+      "packed_size": 2994,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "b183e5c497bc6fe7075811d6221217bbaee19593c2e7483ff1f43d0fda6de372",
+      "expected_size": 65536,
+      "features": [
+        "content:text",
+        "size:65536",
+        "options:-mt1 -d16m -tt2 -mc32 -oh10 -os8",
+        "option:-tt",
+        "option:-mc",
+        "option:-oh",
+        "option:-os",
+        "parser-params"
+      ],
+      "id": "opt_text64k_parser",
+      "input": "text_64k",
+      "input_sha256": "b183e5c497bc6fe7075811d6221217bbaee19593c2e7483ff1f43d0fda6de372",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-tt2",
+        "-mc32",
+        "-oh10",
+        "-os8"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_text64k_parser.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "f3b828e379049cba1ecf7119d5f245214034defd4960f0fa24c2abde6eb8ac14",
+      "packed_size": 16248,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "safe",
+      "expected_sha256": "b183e5c497bc6fe7075811d6221217bbaee19593c2e7483ff1f43d0fda6de372",
+      "expected_size": 65536,
+      "features": [
+        "content:text",
+        "size:65536",
+        "options:-mt1 -d16m -rt1",
+        "option:-rt1",
+        "header:rt"
+      ],
+      "id": "opt_text64k_rt1",
+      "input": "text_64k",
+      "input_sha256": "b183e5c497bc6fe7075811d6221217bbaee19593c2e7483ff1f43d0fda6de372",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "rolz mode rt=1; original decoder page-faults on text_64k (a mixed_64k probe hung); safe accepts clean rejection or exact decode",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-rt1"
+      ],
+      "oracle_unpack": "crash",
+      "packed_path": "packed/opt_text64k_rt1.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "22beef830eba99cdad77bbf99834cc2a8bef885bf8c97d439ccbe97bbaa6f768",
+      "packed_size": 16074,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    },
+    {
+      "expect": "exact",
+      "expected_sha256": "de2f256064a0af797747c2b97505dc0b9f3df0de4f489eac731c23ae9ca9cc31",
+      "expected_size": 65536,
+      "features": [
+        "content:zeros",
+        "size:65536",
+        "options:-mt1 -d16m -cm0",
+        "option:-cm0",
+        "model-variant:cm0",
+        "zeros"
+      ],
+      "id": "opt_zero64k_cm0",
+      "input": "zero_64k",
+      "input_sha256": "de2f256064a0af797747c2b97505dc0b9f3df0de4f489eac731c23ae9ca9cc31",
+      "input_size": 65536,
+      "kind": "valid",
+      "notes": "",
+      "options": [
+        "-mt1",
+        "-d16m",
+        "-cm0"
+      ],
+      "oracle_unpack": "",
+      "packed_path": "packed/opt_zero64k_cm0.lolz",
+      "packed_root": "fixtures",
+      "packed_sha256": "928b49561f91fb3f9872351af3b1f3b53d4b5cb287aa27b2648e1489aa41132c",
+      "packed_size": 88,
+      "quick": false,
+      "source": "oracle",
+      "tier": "core"
+    }
+  ],
+  "generator": "tests/gen_corpus.py",
+  "inputs": {
+    "big_16m1_zeros": {
+      "content": "zeros",
+      "notes": "",
+      "params": {},
+      "path": null,
+      "sha256": "1003b1b5dc078189799a1216ce0f9fbcebb94e8b6b83c58c4b03345f07f94ced",
+      "size": 16777217,
+      "tier": "large"
+    },
+    "big_2m1_zeros": {
+      "content": "zeros",
+      "notes": "",
+      "params": {},
+      "path": null,
+      "sha256": "e9a099c75ef837c28bc91683bee127e463fa0ee10c11fd816f8d2d428c0d610e",
+      "size": 2097153,
+      "tier": "large"
+    },
+    "big_6m_mixed": {
+      "content": "mixed",
+      "notes": "",
+      "params": {},
+      "path": null,
+      "sha256": "f6f48b070f3c05d3cfd6a7484bf5c3db2865c4436260ee42fb234d1c8da2812c",
+      "size": 6291456,
+      "tier": "large"
+    },
+    "big_ldmf_long": {
+      "content": "ldmf_long",
+      "notes": "1 MiB random + 19 MiB zeros + same 1 MiB random at 20 MiB distance; ldmf active with -d16m",
+      "params": {
+        "prefix_size": 1048576,
+        "zeros_size": 19922944
+      },
+      "path": null,
+      "sha256": "6c9e9f9e8fad6c63f7bba3aaadb8b4f8406617fa3e9cf93d5764cbd43ab5a201",
+      "size": 22020096,
+      "tier": "large"
+    },
+    "dds_dxt1_8320": {
+      "content": "dds_dxt1",
+      "notes": "",
+      "params": {
+        "height": 128,
+        "width": 128
+      },
+      "path": "inputs/dds_dxt1_8320.bin",
+      "sha256": "af367ccba8ea1e62f5db2028b1863ee90abc67c6299eda6689e27403be25b8c8",
+      "size": 8320,
+      "tier": "core"
+    },
+    "dxt1_32k": {
+      "content": "dxt1",
+      "notes": "",
+      "params": {
+        "height": 256,
+        "width": 256
+      },
+      "path": "inputs/dxt1_32k.bin",
+      "sha256": "a6e9425e99c584263f34faaca9ce949cf31f599a85c87d6444cadc37793334a3",
+      "size": 32768,
+      "tier": "core"
+    },
+    "dxt5_16k": {
+      "content": "dxt5",
+      "notes": "",
+      "params": {
+        "height": 128,
+        "width": 128
+      },
+      "path": "inputs/dxt5_16k.bin",
+      "sha256": "b44e109feeed05de5e930c7ed94cea90c8ce07cd60d3a90ee223db82cecfd3aa",
+      "size": 16384,
+      "tier": "core"
+    },
+    "elf_16k": {
+      "content": "elf",
+      "notes": "",
+      "params": {},
+      "path": "inputs/elf_16k.bin",
+      "sha256": "d986ae98880e9565e957d0f657729856405fc12c2134943a2bfe010d9eea27f2",
+      "size": 16384,
+      "tier": "core"
+    },
+    "exe_16k": {
+      "content": "exe",
+      "notes": "",
+      "params": {},
+      "path": "inputs/exe_16k.bin",
+      "sha256": "0024f52dca0dde6f2fa3779d5ecf070421428b7cb98ed78b4fba007dfa6c565c",
+      "size": 16384,
+      "tier": "core"
+    },
+    "mixed_64k": {
+      "content": "mixed",
+      "notes": "",
+      "params": {},
+      "path": "inputs/mixed_64k.bin",
+      "sha256": "0b8150e9363a45d7fa8f17edf44bb498f8feebd43a6b448a7b0afba8774ec272",
+      "size": 65536,
+      "tier": "core"
+    },
+    "onebyte_16k": {
+      "content": "onebyte",
+      "notes": "",
+      "params": {
+        "byte": 165
+      },
+      "path": "inputs/onebyte_16k.bin",
+      "sha256": "add4fa3e6dbfb8723b21cfe7debadbed5d5f2ca1ab88c666470daed16afbe21a",
+      "size": 16384,
+      "tier": "core"
+    },
+    "random_16k": {
+      "content": "random",
+      "notes": "",
+      "params": {
+        "label": "random16k"
+      },
+      "path": "inputs/random_16k.bin",
+      "sha256": "e755d5bba5c55ee05f7ff737f785600b5ba1808017c1290d0b8b0b9e2e861d99",
+      "size": 16384,
+      "tier": "core"
+    },
+    "random_64k": {
+      "content": "random",
+      "notes": "",
+      "params": {
+        "label": "random64k"
+      },
+      "path": "inputs/random_64k.bin",
+      "sha256": "dae7445c0edbb790a92d1e72c9cd49b5bfd44ac5bad45111f5cb2456b73ba45a",
+      "size": 65536,
+      "tier": "core"
+    },
+    "raw16_32k": {
+      "content": "raw16",
+      "notes": "",
+      "params": {
+        "height": 128,
+        "width": 128
+      },
+      "path": "inputs/raw16_32k.bin",
+      "sha256": "8a81ae35161282cd7871ec12c537936042f06dbfa7256de4d1c328d206948d96",
+      "size": 32768,
+      "tier": "core"
+    },
+    "raw24_48k": {
+      "content": "raw24",
+      "notes": "",
+      "params": {
+        "height": 128,
+        "width": 128
+      },
+      "path": "inputs/raw24_48k.bin",
+      "sha256": "7b51e727dfcbdbea7de12112915a5bcf294ecfbaa96f26045fd3f3febdf87349",
+      "size": 49152,
+      "tier": "core"
+    },
+    "raw32_64k": {
+      "content": "raw32",
+      "notes": "",
+      "params": {
+        "height": 128,
+        "width": 128
+      },
+      "path": "inputs/raw32_64k.bin",
+      "sha256": "0220cb187730d02e3bab209c610e47ff243a03dcbaeb1d14c320be45748fddaa",
+      "size": 65536,
+      "tier": "core"
+    },
+    "raw8_32k": {
+      "content": "raw8",
+      "notes": "",
+      "params": {
+        "height": 512,
+        "width": 64
+      },
+      "path": "inputs/raw8_32k.bin",
+      "sha256": "f420254ac2501849ba08cf19b2210b49097ae3824f928a88db197a3c709ad382",
+      "size": 32768,
+      "tier": "core"
+    },
+    "structured_16k": {
+      "content": "structured",
+      "notes": "",
+      "params": {
+        "seed": 7
+      },
+      "path": "inputs/structured_16k.bin",
+      "sha256": "4e82fa5d8247620c1982cee9e2f9e7c2136e5e33f45bc86b7580c8e9b3fa9472",
+      "size": 16384,
+      "tier": "core"
+    },
+    "structured_64k": {
+      "content": "structured",
+      "notes": "",
+      "params": {
+        "seed": 9
+      },
+      "path": "inputs/structured_64k.bin",
+      "sha256": "eadc8b8b994d107494d7d20c559774aa30e997f1fe29a004ccaeaa8a0a8ccb52",
+      "size": 65536,
+      "tier": "core"
+    },
+    "text_16k": {
+      "content": "text",
+      "notes": "",
+      "params": {
+        "seed": 3
+      },
+      "path": "inputs/text_16k.bin",
+      "sha256": "8ffb9a83985aa50ce6a03d61d5a688389002bb47114445cdffc4bbb6775e7a84",
+      "size": 16384,
+      "tier": "core"
+    },
+    "text_64k": {
+      "content": "text",
+      "notes": "",
+      "params": {
+        "seed": 5
+      },
+      "path": "inputs/text_64k.bin",
+      "sha256": "b183e5c497bc6fe7075811d6221217bbaee19593c2e7483ff1f43d0fda6de372",
+      "size": 65536,
+      "tier": "core"
+    },
+    "zero_0": {
+      "content": "zeros",
+      "notes": "0-byte input: default ldmf1 packer crash (exit 5), but -ldmf0 and -mtt1 pack valid 0-byte-output streams",
+      "params": {},
+      "path": "inputs/zero_0.bin",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0,
+      "tier": "core"
+    },
+    "zero_1": {
+      "content": "zeros",
+      "notes": "",
+      "params": {},
+      "path": "inputs/zero_1.bin",
+      "sha256": "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d",
+      "size": 1,
+      "tier": "core"
+    },
+    "zero_100": {
+      "content": "zeros",
+      "notes": "",
+      "params": {},
+      "path": "inputs/zero_100.bin",
+      "sha256": "cd00e292c5970d3c5e2f0ffa5171e555bc46bfc4faddfb4a418b6840b86e79a3",
+      "size": 100,
+      "tier": "core"
+    },
+    "zero_15": {
+      "content": "zeros",
+      "notes": "",
+      "params": {},
+      "path": "inputs/zero_15.bin",
+      "sha256": "5322fecfc92a5e3248a297a3df3eddfb9bd9049504272e4f572b87fa36d4b3bd",
+      "size": 15,
+      "tier": "core"
+    },
+    "zero_16": {
+      "content": "zeros",
+      "notes": "",
+      "params": {},
+      "path": "inputs/zero_16.bin",
+      "sha256": "374708fff7719dd5979ec875d56cd2286f6d3cf7ec317a3b25632aab28ec37bb",
+      "size": 16,
+      "tier": "core"
+    },
+    "zero_16k": {
+      "content": "zeros",
+      "notes": "",
+      "params": {},
+      "path": "inputs/zero_16k.bin",
+      "sha256": "4fe7b59af6de3b665b67788cc2f99892ab827efae3a467342b3bb4e3bc8e5bfe",
+      "size": 16384,
+      "tier": "core"
+    },
+    "zero_2": {
+      "content": "zeros",
+      "notes": "",
+      "params": {},
+      "path": "inputs/zero_2.bin",
+      "sha256": "96a296d224f285c67bee93c30f8a309157f0daa35dc5b87e410b78630a09cfc7",
+      "size": 2,
+      "tier": "core"
+    },
+    "zero_4k": {
+      "content": "zeros",
+      "notes": "",
+      "params": {},
+      "path": "inputs/zero_4k.bin",
+      "sha256": "ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7",
+      "size": 4096,
+      "tier": "core"
+    },
+    "zero_63": {
+      "content": "zeros",
+      "notes": "",
+      "params": {},
+      "path": "inputs/zero_63.bin",
+      "sha256": "c7723fa1e0127975e49e62e753db53924c1bd84b8ac1ac08df78d09270f3d971",
+      "size": 63,
+      "tier": "core"
+    },
+    "zero_64": {
+      "content": "zeros",
+      "notes": "",
+      "params": {},
+      "path": "inputs/zero_64.bin",
+      "sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
+      "size": 64,
+      "tier": "core"
+    },
+    "zero_64k": {
+      "content": "zeros",
+      "notes": "",
+      "params": {},
+      "path": "inputs/zero_64k.bin",
+      "sha256": "de2f256064a0af797747c2b97505dc0b9f3df0de4f489eac731c23ae9ca9cc31",
+      "size": 65536,
+      "tier": "core"
+    }
+  },
+  "large_root_default": "/mnt/IA_LAB/agentes/loly/work/wp10/corpus",
+  "oracle": "tools/oracle/oracle.sh",
+  "version": 1
+}

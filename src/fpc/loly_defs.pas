@@ -1,0 +1,167 @@
+{
+  loly_defs -- shared constants and option types for the loly CLI.
+  Part of loly, the open-source reconstruction of lolz v22c4b.
+}
+unit loly_defs;
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  SysUtils;
+
+const
+  LOLY_NAME = 'loly';
+  LOLY_VERSION = '0.1.0';
+  LOLY_FORMAT_NAME = 'lolz';
+  LOLY_FORMAT_TAG = 'v22c4b';
+  LOLY_FORMAT_NOTE = 'lolz v22c4b stream format';
+
+  { Exit codes per the pack-algorithm family convention. }
+  EXIT_OK = 0;
+  EXIT_FILE_ERROR = 1;
+  EXIT_USAGE_ERROR = 2;
+  EXIT_INTERNAL_ERROR = 3;
+
+  { Signal exits are 128 + signal number (130 SIGINT, 143 SIGTERM). }
+  EXIT_SIGNAL_BASE = 128;
+
+  { Decoder default cap: 256 MiB; --max-output=0 disables the cap. }
+  DEFAULT_MAX_OUTPUT = QWord(256) * 1024 * 1024;
+
+  { Encoder parameter ranges (mirrors docs/CLI.md and src/c/loly_dec.h). }
+  MIN_DICT_SIZE = QWord(16) * 1024 * 1024;
+  MAX_DICT_SIZE = QWord(2032) * 1024 * 1024;
+  MIN_BLOCK_SIZE = QWord(2) * 1024 * 1024;
+  MAX_BLOCK_SIZE = QWord(512) * 1024 * 1024;
+  MAX_THREADS = 256;
+  MAX_PARSER_PATHS = 256;
+  MIN_OH = 8;
+  MAX_OH = 14;
+  DEFAULT_OH = 12;
+  MIN_LDMF_MIN_LEN = 5;
+  MAX_LDMF_MIN_LEN = 12;
+  MIN_LDMF_MEMORY = 0;
+  MAX_LDMF_MEMORY = 9;
+  MIN_LDMF_PARSER = 0;
+  MAX_LDMF_PARSER = 2;
+  MAX_FBA = 4096;
+  MAX_FBB = 4096;
+  MIN_LEVEL = 1;
+  MAX_LEVEL = 5;
+  DEFAULT_LEVEL = 3;
+  MAX_BENCH_RUNS = 1000;
+
+  IO_CHUNK_SIZE = 65536;
+
+type
+  TCommand = (cmdNone, cmdAdd, cmdExtract, cmdTest, cmdInfo, cmdList,
+              cmdBench, cmdSelftest);
+
+  TCodecOptions = record
+    Level: Integer;        { -1 = preset default }
+    DictSize: QWord;       { 0 = preset default }
+    BlockSize: QWord;      { 0 = preset default }
+    LMode: Integer;        { -1 = preset default; 0/1 }
+    ParserPaths: Integer;  { -1 = preset default; 1..256 }
+    LDMF: Integer;         { -1 = preset default; 0/1 }
+    LDMFMinLen: Integer;   { -1 = preset default; 5..12 }
+    LDMFMemory: Integer;   { -1 = preset default; 0..9 }
+    LDMFParser: Integer;   { -1 = preset default; 0..2 }
+    Detect: Integer;       { -1 = preset default; 0/1 }
+    OH: Integer;           { -1 = preset default; 8..14 }
+    OS_: Integer;          { -1 = preset default; 0..oh }
+    FBA: Integer;          { -1 = preset default; 0..4096 }
+    FBB: Integer;          { -1 = preset default; 0..4096 }
+    AnyGiven: Boolean;     { at least one codec option was given }
+  end;
+
+  TOptions = record
+    Command: TCommand;
+    Inputs: array of string;
+    InputCount: Integer;
+
+    Force: Boolean;
+    DryRun: Boolean;
+    Quiet: Boolean;
+    Stats: Boolean;
+    JsonOut: Boolean;
+    NoVerify: Boolean;
+    NoSync: Boolean;
+    CleanTemps: Boolean;
+
+    OutputArg: string;       { -o PATH }
+    OutputGiven: Boolean;
+    OutputDir: string;       { --output-dir=DIR }
+    OutputDirGiven: Boolean;
+
+    Threads: Integer;        { 0 = auto }
+    ThreadsGiven: Boolean;
+    MaxOutput: QWord;        { 0 = no limit }
+    MaxOutputGiven: Boolean;
+    Runs: Integer;           { bench: default 3 }
+    RunsGiven: Boolean;
+
+    Codec: TCodecOptions;
+  end;
+
+function CommandName(c: TCommand): string;
+procedure InitOptions(out o: TOptions);
+procedure AddInput(var o: TOptions; const s: string);
+
+implementation
+
+function CommandName(c: TCommand): string;
+begin
+  case c of
+    cmdAdd: Result := 'a';
+    cmdExtract: Result := 'x';
+    cmdTest: Result := 't';
+    cmdInfo: Result := 'info';
+    cmdList: Result := 'list';
+    cmdBench: Result := 'bench';
+    cmdSelftest: Result := 'selftest';
+  else
+    Result := '';
+  end;
+end;
+
+procedure InitOptions(out o: TOptions);
+begin
+  FillChar(o, SizeOf(o), 0);
+  o.Command := cmdNone;
+  o.Inputs := nil;
+  o.InputCount := 0;
+  o.Threads := 0;
+  o.MaxOutput := DEFAULT_MAX_OUTPUT;
+  o.Runs := 3;
+  o.Codec.Level := -1;
+  o.Codec.DictSize := 0;
+  o.Codec.BlockSize := 0;
+  o.Codec.LMode := -1;
+  o.Codec.ParserPaths := -1;
+  o.Codec.LDMF := -1;
+  o.Codec.LDMFMinLen := -1;
+  o.Codec.LDMFMemory := -1;
+  o.Codec.LDMFParser := -1;
+  o.Codec.Detect := -1;
+  o.Codec.OH := -1;
+  o.Codec.OS_ := -1;
+  o.Codec.FBA := -1;
+  o.Codec.FBB := -1;
+  o.Codec.AnyGiven := False;
+end;
+
+procedure AddInput(var o: TOptions; const s: string);
+var
+  n: Integer;
+begin
+  n := o.InputCount;
+  if n >= Length(o.Inputs) then
+    SetLength(o.Inputs, n + 8);
+  o.Inputs[n] := s;
+  o.InputCount := n + 1;
+end;
+
+end.

@@ -2,8 +2,11 @@ credenciales.md
 handoff.md
 handoff*.md
 *.7z
-ref/
-work/
+/ref/
+/work/
+/build/
+__pycache__/
+*.pyc
 *.o
 *.ppu
 *.exe

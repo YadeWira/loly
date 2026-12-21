@@ -1,0 +1,465 @@
+{
+  loly_cli -- strict argument parsing, help and version text.
+  Part of loly, the open-source reconstruction of lolz v22c4b.
+}
+unit loly_cli;
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  SysUtils, ctypes, loly_defs, loly_util, loly_capi;
+
+procedure PrintHelp(code: Integer);
+procedure PrintVersion;
+
+{ Fills opts from the process arguments.  Prints help/version and halts with
+  0 when asked; prints an ERROR: line and halts with 2 on any usage error. }
+procedure ParseArgs(out opts: TOptions);
+
+implementation
+
+const
+  BuiltFPC = {$I %FPCVERSION%};
+  BuiltCPU = {$I %FPCTARGETCPU%};
+  BuiltOS = {$I %FPCTARGETOS%};
+
+procedure PrintHelp(code: Integer);
+begin
+  WriteLn('loly ', LOLY_VERSION, ' - ', LOLY_FORMAT_NOTE, ' codec');
+  WriteLn;
+  WriteLn('usage: loly a [options] FILE...      compress: FILE -> FILE.lolz');
+  WriteLn('       loly x [options] FILE...      decompress: FILE.lolz -> FILE (else FILE.out)');
+  WriteLn('       loly t [options] FILE...      test: decode and verify, write nothing');
+  WriteLn('       loly info FILE...             inspect each stream header');
+  WriteLn('       loly list FILE...             one-line summary of each stream');
+  WriteLn('       loly bench [options] FILE...  time encode and decode');
+  WriteLn('       loly selftest                 internal checks of this build');
+  WriteLn('       loly --version, -V            version and codec details');
+  WriteLn('       loly --help, -h               this text');
+  WriteLn;
+  WriteLn('common options:');
+  WriteLn('  -o PATH                output path with one input, or a directory');
+  WriteLn('  --output=PATH          same as -o PATH');
+  WriteLn('  --output-dir=DIR       output directory (created outputs keep their base name)');
+  WriteLn('  -f, --force            replace an existing output (a, x)');
+  WriteLn('  -th N, --threads=N     worker threads, 1..', MAX_THREADS, ' (default: auto)');
+  WriteLn('  -n, --dry-run          do everything except write or publish (a, x)');
+  WriteLn('  -q, --quiet            only errors');
+  WriteLn('  --stats                per-file timing (a, x, t)');
+  WriteLn('  --json                 one JSON object per file, then a summary object');
+  WriteLn('  --no-verify            a: skip decoding the encoded stream to verify it');
+  WriteLn('  --no-sync              a, x: do not fsync the output before publishing');
+  WriteLn('  --clean-temps          a, x: remove stale loly temporaries in output directories');
+  WriteLn('  --                     everything after it is an input file');
+  WriteLn;
+  WriteLn('decoder options (x, t):');
+  WriteLn('  --max-output=SIZE      cap decoded output (K/M/G binary; default 256M; 0 = no limit)');
+  WriteLn;
+  WriteLn('encoder options (a):');
+  WriteLn('  --level=N              preset 1..5 (default 3):');
+  WriteLn('                           1: dict 16M, block 16M, parser-paths 1, ldmf off');
+  WriteLn('                           2: dict 32M, block 32M, parser-paths 2, ldmf off');
+  WriteLn('                           3: dict 64M, block 32M, parser-paths 4, ldmf on');
+  WriteLn('                           4: dict 256M, block 64M, parser-paths 8, ldmf on, ldmf-parser 1');
+  WriteLn('                           5: dict 1024M, block 128M, parser-paths 16, ldmf on, ldmf-parser 2');
+  WriteLn('  --dict=SIZE            dictionary size, 16M..2032M');
+  WriteLn('  --block-size=SIZE      block size, 2M..512M');
+  WriteLn('  --lmode=0|1            block layout: 0 interleaved (default), 1 independent blocks');
+  WriteLn('  --parser-paths=N       LZ parser paths, 1..256');
+  WriteLn('  --ldmf=on|off          long-distance match finder (on/off; 1/0 also accepted)');
+  WriteLn('  --ldmf-min-len=N       ldmf minimum length exponent, 5..12');
+  WriteLn('  --ldmf-memory=N        ldmf memory ratio, 0..9');
+  WriteLn('  --ldmf-parser=N        ldmf parser level, 0..2');
+  WriteLn('  --detect=on|off        automatic data detection (on/off; 1/0 also accepted)');
+  WriteLn('  --oh=N                 context order, 8..14');
+  WriteLn('  --os=N                 secondary context order, 0..oh');
+  WriteLn('  --fba=N                feedback threshold A, 0..4096 (clears --fbb)');
+  WriteLn('  --fbb=N                feedback threshold B, 0..4096 (clears --fba)');
+  WriteLn('  Explicit encoder options override the values of --level.');
+  WriteLn;
+  WriteLn('bench option:');
+  WriteLn('  -r N, --runs=N         measured runs, 1..', MAX_BENCH_RUNS, ' (default 3; best used)');
+  WriteLn;
+  WriteLn('exit status: 0 ok, 1 file error, 2 usage error, 3 internal bug');
+  WriteLn('             (128+sig when stopped by SIGINT/SIGTERM/SIGHUP)');
+  WriteLn('errors go to stderr as "ERROR: FILE: ..."; a final summary line is');
+  WriteLn('printed unless -q or --json.');
+  Flush(Output);
+  Halt(code);
+end;
+
+procedure PrintVersion;
+var
+  caps: cuint;
+  capText: string;
+  cv, modeText: string;
+  p: PAnsiChar;
+begin
+  {$ifdef LOLY_DEBUG}
+  modeText := 'debug';
+  {$else}
+  modeText := 'release';
+  {$endif}
+  caps := loly_codec_capabilities;
+  capText := '';
+  if (caps and LOLY_CAP_DECODE) <> 0 then capText := capText + 'decode ';
+  if (caps and LOLY_CAP_ENCODE) <> 0 then capText := capText + 'encode ';
+  if (caps and LOLY_CAP_INSPECT) <> 0 then capText := capText + 'inspect ';
+  if capText = '' then capText := 'none';
+  p := loly_codec_version;
+  if p = nil then cv := 'unknown' else cv := string(AnsiString(p));
+  WriteLn(LOLY_NAME, ' ', LOLY_VERSION, ' (', LOLY_FORMAT_NOTE, ')');
+  WriteLn('codec core: ', cv, ' (capabilities: ', Trim(capText), ')');
+  WriteLn('build: FreePascal ', BuiltFPC, ', ', BuiltCPU, '-', BuiltOS, ' ', modeText);
+  Flush(Output);
+end;
+
+procedure ParseArgs(out opts: TOptions);
+var
+  args: array of string;
+  argCount, i, n: Integer;
+  a, v: string;
+  onlyFiles: Boolean;
+  b: Integer;
+  sv: QWord;
+  effOH: Integer;
+
+  procedure UsageError(const msg: string);
+  begin
+    ErrorLine(msg);
+    WriteLn(StdErr, 'Try ''loly --help'' for usage.');
+    Flush(StdErr);
+    Halt(EXIT_USAGE_ERROR);
+  end;
+
+  function NextValue(const optName: string): string;
+  begin
+    if i >= argCount then
+      UsageError(optName + ' needs a value');
+    Inc(i);
+    Result := args[i];
+  end;
+
+  function MatchValue(const optName: string; out val: string): Boolean;
+  var
+    len: Integer;
+  begin
+    Result := False;
+    val := '';
+    len := Length(optName);
+    if (Length(a) >= len + 1) and (Copy(a, 1, len + 1) = optName + '=') then
+    begin
+      val := Copy(a, len + 2, MaxInt);
+      Result := True;
+    end
+    else if a = optName then
+    begin
+      val := NextValue(optName);
+      Result := True;
+    end;
+  end;
+
+  function StrictInt(const s: string; out value: Integer): Boolean;
+  var
+    k: Integer;
+  begin
+    Result := False;
+    value := 0;
+    if s = '' then Exit;
+    for k := 1 to Length(s) do
+      if not (s[k] in ['0'..'9']) then Exit;
+    Result := TryStrToInt(s, value);
+  end;
+
+  procedure SetIntOpt(const optName, val: string; lo, hi: Integer; var dest: Integer);
+  var
+    x: Integer;
+  begin
+    if (not StrictInt(val, x)) or (x < lo) or (x > hi) then
+      UsageError(optName + ': a number from ' + IntToStr(lo) + ' to ' + IntToStr(hi) +
+        ', not "' + val + '"');
+    dest := x;
+  end;
+
+  procedure SetSizeOpt(const optName, val: string; lo, hi: QWord; var dest: QWord);
+  var
+    x: QWord;
+  begin
+    if not ParseSize(val, x) then
+      UsageError(optName + ': a size like 64M or 1G, not "' + val + '"');
+    if (x < lo) or (x > hi) then
+      UsageError(optName + ': must be ' + FormatSize(lo) + ' to ' + FormatSize(hi) +
+        ', not "' + val + '"');
+    dest := x;
+  end;
+
+  procedure SetBoolOpt(const optName, val: string; var dest: Integer);
+  var
+    lv: string;
+  begin
+    lv := LowerCase(val);
+    if (lv = 'on') or (lv = '1') then
+      dest := 1
+    else if (lv = 'off') or (lv = '0') then
+      dest := 0
+    else
+      UsageError(optName + ': on or off, not "' + val + '"');
+  end;
+
+  procedure SetThreads(const optName, val: string);
+  var
+    x: Integer;
+  begin
+    if (not StrictInt(val, x)) or (x < 1) or (x > MAX_THREADS) then
+      UsageError(optName + ': a number from 1 to ' + IntToStr(MAX_THREADS) +
+        ', not "' + val + '"');
+    opts.Threads := x;
+    opts.ThreadsGiven := True;
+  end;
+
+  procedure SetRuns(const optName, val: string);
+  var
+    x: Integer;
+  begin
+    if (not StrictInt(val, x)) or (x < 1) or (x > MAX_BENCH_RUNS) then
+      UsageError(optName + ': a number from 1 to ' + IntToStr(MAX_BENCH_RUNS) +
+        ', not "' + val + '"');
+    opts.Runs := x;
+    opts.RunsGiven := True;
+  end;
+
+begin
+  InitOptions(opts);
+  SetLength(args, ParamCount + 1);
+  for n := 0 to ParamCount do
+    args[n] := ParamStr(n);
+  argCount := ParamCount;
+
+  if argCount = 0 then
+    PrintHelp(EXIT_USAGE_ERROR);
+
+  a := args[1];
+  if (a = '-h') or (a = '--help') then
+    PrintHelp(EXIT_OK)
+  else if (a = '--version') or (a = '-V') then
+  begin
+    PrintVersion;
+    Halt(EXIT_OK);
+  end
+  else if a = 'a' then opts.Command := cmdAdd
+  else if a = 'x' then opts.Command := cmdExtract
+  else if a = 't' then opts.Command := cmdTest
+  else if a = 'info' then opts.Command := cmdInfo
+  else if a = 'list' then opts.Command := cmdList
+  else if a = 'bench' then opts.Command := cmdBench
+  else if a = 'selftest' then opts.Command := cmdSelftest
+  else if (a <> '') and (a[1] = '-') then
+    UsageError('unknown option "' + a + '"')
+  else
+    UsageError('unknown command "' + a + '": a, x, t, info, list, bench or selftest');
+
+  onlyFiles := False;
+  i := 2;
+  while i <= argCount do
+  begin
+    a := args[i];
+    if onlyFiles or (a = '') or (a[1] <> '-') or (a = '-') then
+    begin
+      AddInput(opts, a);
+      Inc(i);
+      Continue;
+    end;
+    if a = '--' then
+    begin
+      onlyFiles := True;
+      Inc(i);
+      Continue;
+    end;
+
+    if (a = '-h') or (a = '--help') then
+      PrintHelp(EXIT_OK)
+    else if (a = '--version') or (a = '-V') then
+    begin
+      PrintVersion;
+      Halt(EXIT_OK);
+    end
+    else if (a = '-f') or (a = '--force') then opts.Force := True
+    else if (a = '-n') or (a = '--dry-run') then opts.DryRun := True
+    else if (a = '-q') or (a = '--quiet') then opts.Quiet := True
+    else if a = '--stats' then opts.Stats := True
+    else if a = '--json' then opts.JsonOut := True
+    else if a = '--no-verify' then opts.NoVerify := True
+    else if a = '--no-sync' then opts.NoSync := True
+    else if a = '--clean-temps' then opts.CleanTemps := True
+
+    else if a = '-o' then
+    begin
+      v := NextValue('-o');
+      if v = '' then UsageError('-o needs a non-empty path');
+      opts.OutputArg := v;
+      opts.OutputGiven := True;
+    end
+    else if MatchValue('--output', v) then
+    begin
+      if v = '' then UsageError('--output needs a non-empty path');
+      opts.OutputArg := v;
+      opts.OutputGiven := True;
+    end
+    else if MatchValue('--output-dir', v) then
+    begin
+      if v = '' then UsageError('--output-dir needs a non-empty directory');
+      opts.OutputDir := v;
+      opts.OutputDirGiven := True;
+    end
+    else if a = '-th' then
+      SetThreads('-th', NextValue('-th'))
+    else if MatchValue('--threads', v) then
+      SetThreads('--threads', v)
+    else if MatchValue('--max-output', v) then
+    begin
+      if not ParseSize(v, sv) then
+        UsageError('--max-output: a size like 256M, 1G or 0, not "' + v + '"');
+      opts.MaxOutput := sv;
+      opts.MaxOutputGiven := True;
+    end
+    else if a = '-r' then
+      SetRuns('-r', NextValue('-r'))
+    else if MatchValue('--runs', v) then
+      SetRuns('--runs', v)
+
+    else if MatchValue('--level', v) then
+    begin
+      SetIntOpt('--level', v, MIN_LEVEL, MAX_LEVEL, opts.Codec.Level);
+      opts.Codec.AnyGiven := True;
+    end
+    else if MatchValue('--dict', v) then
+    begin
+      SetSizeOpt('--dict', v, MIN_DICT_SIZE, MAX_DICT_SIZE, opts.Codec.DictSize);
+      opts.Codec.AnyGiven := True;
+    end
+    else if MatchValue('--block-size', v) then
+    begin
+      SetSizeOpt('--block-size', v, MIN_BLOCK_SIZE, MAX_BLOCK_SIZE, opts.Codec.BlockSize);
+      opts.Codec.AnyGiven := True;
+    end
+    else if MatchValue('--lmode', v) then
+    begin
+      SetIntOpt('--lmode', v, 0, 1, opts.Codec.LMode);
+      opts.Codec.AnyGiven := True;
+    end
+    else if MatchValue('--parser-paths', v) then
+    begin
+      SetIntOpt('--parser-paths', v, 1, MAX_PARSER_PATHS, opts.Codec.ParserPaths);
+      opts.Codec.AnyGiven := True;
+    end
+    else if MatchValue('--ldmf', v) then
+    begin
+      SetBoolOpt('--ldmf', v, b);
+      opts.Codec.LDMF := b;
+      opts.Codec.AnyGiven := True;
+    end
+    else if MatchValue('--ldmf-min-len', v) then
+    begin
+      SetIntOpt('--ldmf-min-len', v, MIN_LDMF_MIN_LEN, MAX_LDMF_MIN_LEN, opts.Codec.LDMFMinLen);
+      opts.Codec.AnyGiven := True;
+    end
+    else if MatchValue('--ldmf-memory', v) then
+    begin
+      SetIntOpt('--ldmf-memory', v, MIN_LDMF_MEMORY, MAX_LDMF_MEMORY, opts.Codec.LDMFMemory);
+      opts.Codec.AnyGiven := True;
+    end
+    else if MatchValue('--ldmf-parser', v) then
+    begin
+      SetIntOpt('--ldmf-parser', v, MIN_LDMF_PARSER, MAX_LDMF_PARSER, opts.Codec.LDMFParser);
+      opts.Codec.AnyGiven := True;
+    end
+    else if MatchValue('--detect', v) then
+    begin
+      SetBoolOpt('--detect', v, b);
+      opts.Codec.Detect := b;
+      opts.Codec.AnyGiven := True;
+    end
+    else if MatchValue('--oh', v) then
+    begin
+      SetIntOpt('--oh', v, MIN_OH, MAX_OH, opts.Codec.OH);
+      opts.Codec.AnyGiven := True;
+    end
+    else if MatchValue('--os', v) then
+    begin
+      SetIntOpt('--os', v, 0, MAX_OH, opts.Codec.OS_);
+      opts.Codec.AnyGiven := True;
+    end
+    else if MatchValue('--fba', v) then
+    begin
+      SetIntOpt('--fba', v, 0, MAX_FBA, opts.Codec.FBA);
+      opts.Codec.FBB := -1; { legacy -fba and -fbb are mutually exclusive }
+      opts.Codec.AnyGiven := True;
+    end
+    else if MatchValue('--fbb', v) then
+    begin
+      SetIntOpt('--fbb', v, 0, MAX_FBB, opts.Codec.FBB);
+      opts.Codec.FBA := -1;
+      opts.Codec.AnyGiven := True;
+    end
+
+    { Helpful refusals for glued or old-style spellings. }
+    else if Copy(a, 1, 3) = '-th' then
+      UsageError('"' + a + '": write -th N (separate value)')
+    else if Copy(a, 1, 2) = '-o' then
+      UsageError('"' + a + '": write -o PATH (separate value)')
+    else
+      UsageError('unknown option "' + a + '"');
+
+    Inc(i);
+  end;
+
+  if (opts.InputCount = 0) and (opts.Command <> cmdSelftest) then
+    UsageError('no input files');
+  if (opts.Command = cmdSelftest) and (opts.InputCount > 0) then
+    UsageError('selftest takes no input files');
+
+  if opts.OutputGiven and opts.OutputDirGiven then
+    UsageError('-o/--output and --output-dir are exclusive');
+  if (opts.OutputGiven or opts.OutputDirGiven) and
+     not (opts.Command in [cmdAdd, cmdExtract]) then
+    UsageError('-o/--output-dir are for a and x');
+  if opts.Force and not (opts.Command in [cmdAdd, cmdExtract]) then
+    UsageError('-f/--force is for a and x');
+  if opts.DryRun and not (opts.Command in [cmdAdd, cmdExtract]) then
+    UsageError('-n/--dry-run is for a and x');
+  if opts.NoVerify and (opts.Command <> cmdAdd) then
+    UsageError('--no-verify is for a');
+  if opts.NoSync and not (opts.Command in [cmdAdd, cmdExtract]) then
+    UsageError('--no-sync is for a and x');
+  if opts.CleanTemps and not (opts.Command in [cmdAdd, cmdExtract]) then
+    UsageError('--clean-temps is for a and x');
+  if opts.MaxOutputGiven and not (opts.Command in [cmdExtract, cmdTest]) then
+    UsageError('--max-output is for x and t');
+  if opts.ThreadsGiven and not (opts.Command in [cmdAdd, cmdExtract, cmdTest, cmdBench]) then
+    UsageError('-th/--threads is for a, x, t and bench');
+  if opts.Stats and not (opts.Command in [cmdAdd, cmdExtract, cmdTest]) then
+    UsageError('--stats is for a, x and t');
+  if opts.JsonOut and (opts.Command = cmdSelftest) then
+    UsageError('--json is not for selftest');
+  if opts.RunsGiven and (opts.Command <> cmdBench) then
+    UsageError('-r/--runs is for bench');
+
+  if opts.Codec.AnyGiven and (opts.Command <> cmdAdd) then
+    UsageError('encoder parameter options are for a');
+
+  if opts.Codec.OS_ >= 0 then
+  begin
+    effOH := opts.Codec.OH;
+    if effOH < 0 then effOH := DEFAULT_OH;
+    if opts.Codec.OS_ > effOH then
+      UsageError('--os must be 0..' + IntToStr(effOH) + ' (--oh=' + IntToStr(effOH) + ')');
+  end;
+
+  if opts.OutputGiven and (opts.InputCount > 1) then
+    if not (EndsWithSeparator(opts.OutputArg) or DirectoryExists(opts.OutputArg)) then
+      UsageError('-o with several inputs must name a directory');
+end;
+
+end.

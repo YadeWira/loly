@@ -196,8 +196,24 @@ are open (WP3).
 - **Shared artifacts** (not committed; under `/mnt/IA_LAB/agentes/loly/work/`): `pseudo_x64/`
   (606 Ghidra pseudocode files of decoder), `pseudo_pack/` (849 of packer), `wp1/` disasm,
   `wp3/samples/`, `wp5/tables/`, `wp6/`, `wp7/tables/`, `wp8/` prototypes.
-- **Next**: architecture/skeleton in FreePascal + C, decoder implementation, differential
-  test harness vs Wine oracle, CLI (`a`/`x`/`t`/`info`/`bench`/`selftest`), then encoder.
+- **Wave 3 complete (2026-12-20)**:
+  - `tools/ref/lolz_refdec.py`: complete stdlib-only Python reference decoder, validated
+    byte-exact: 112/112 committed fixtures, 17/17 large fixtures, 23/23 WP3 samples,
+    44/44 extra DXT streams, 24/24 raw `gm` matrix streams; clean failures on malformed
+    inputs. Spec corrections in `docs/re/refdec-notes.md`.
+  - `tests/`: 129-fixture corpus (112 committed core + 17 transient large), `run_diff.sh`
+    differential harness, `gen_corpus.py`, `oracle_ref.sh`, malformed/edge expectations.
+  - `src/fpc/` + `src/c/loly_dec.h` + `Makefile` + `docs/CLI.md`: modern FPC CLI skeleton
+    (subcommands, switches, exit codes, atomic writes, signals, JSON/stats) and C ABI stub;
+    `make`, `make check` (132 CLI checks), `make debug`.
+  - `tools/tables/extract_tables.py` + `src/c/lolz_tables.{c,h}` + manifest/verify: 77 static
+    tables (25,898 bytes) generated deterministically and verified byte-for-byte against the
+    reference decoder binary.
+- **Next (Wave 4)**: port the validated reference decoder into the C codec core behind
+  `loly_dec.h`, integrate with the FPC CLI, and pass `tests/run_diff.sh build/loly d` over
+  the full corpus (`exact` fixtures byte-identical, malformed inputs cleanly rejected).
+  After the decoder: encoder/recompressor, legacy CLI wrapper for FreeArc/CLS, and other
+  lolz versions if desired.
 
 ## References
 

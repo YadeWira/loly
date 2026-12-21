@@ -1,0 +1,1412 @@
+{
+  loly_commands -- implementations of a, x, t, info/list, bench, selftest.
+
+  Compression/decompression logic itself lives in the C codec core (src/c/);
+  this unit only drives it through loly_capi and enforces the safety rules:
+  regular-file inputs, output naming, no-clobber without --force, atomic temp
+  + fsync + rename, optional encoder round-trip verification, --dry-run,
+  --max-output, signals, --stats and --json.
+}
+unit loly_commands;
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  SysUtils, loly_defs, loly_util, loly_capi, loly_sys;
+
+{ Runs the parsed command and returns the process exit code (0, 1, 2 or 3). }
+function RunCommand(const opts: TOptions): Integer;
+
+implementation
+
+uses
+  BaseUnix, Classes;
+
+type
+  TStrArray = array of string;
+
+  TCounts = record
+    Files: Integer;
+    Ok: Integer;
+    Errors: Integer;
+    Warnings: Integer;
+    Bugs: Integer;
+  end;
+
+  TRunState = record
+    Counts: TCounts;
+    InputKeys: TStrArray;
+    InputNames: TStrArray;
+    OutputKeys: TStrArray;
+    OutputSources: TStrArray;
+    TempsRemoved: Integer;
+  end;
+
+  TFileResult = record
+    Command: TCommand;
+    FileName: string;
+    OutputName: string;
+    ErrorMsg: string;
+    Ok: Boolean;
+    Bug: Boolean;
+    DryRun: Boolean;
+    InfoValid: Boolean;
+    Info: TlolyStreamInfo;
+    StartUs: QWord;
+    InBytes: QWord;
+    OutBytes: QWord;
+    CodecUs: QWord;
+    VerifyUs: QWord;
+    WriteUs: QWord;
+    TotalUs: QWord;
+    BenchRuns: Integer;
+    BestEncUs: QWord;
+    BestDecUs: QWord;
+  end;
+
+  TSinkMode = (smDiscard, smAtomic, smCompare);
+
+  PSinkState = ^TSinkState;
+  TAtomicOutPtr = ^TAtomicOut;
+  TSinkState = record
+    Mode: TSinkMode;
+    AtomicPtr: TAtomicOutPtr;
+    CompareFd: cint;
+    CompareOffset: QWord;
+    OutCount: QWord;
+    ErrMsg: string;
+  end;
+
+{ ------------------------------------------------------------------------- }{ Codec callbacks (cdecl, called synchronously by the C core)               }
+{ ------------------------------------------------------------------------- }
+function ProgressCb(user_data: Pointer; progress: PlolyProgress): cint; cdecl;
+begin
+  Result := 0;
+  if StopRequested then
+    Result := 1;
+end;
+
+function SinkWriteCb(user_data: Pointer; data: PByte; len: csize_t): cint; cdecl;
+var
+  st: PSinkState;
+  tmpBuf: array[0..4095] of Byte;
+  done, chunk: csize_t;
+  n: TSsize;
+  k, err: Integer;
+  errMsg: string;
+  off: SizeInt;
+begin
+  st := PSinkState(user_data);
+  if StopRequested then
+  begin
+    st^.ErrMsg := 'interrupted';
+    Exit(cint(LOLY_ERR_CANCELLED));
+  end;
+  if len = 0 then Exit(cint(LOLY_OK));
+  case st^.Mode of
+    smDiscard:
+      begin
+        Inc(st^.OutCount, QWord(len));
+        Result := cint(LOLY_OK);
+      end;
+    smAtomic:
+      begin
+        if (st^.AtomicPtr = nil) then
+        begin
+          st^.ErrMsg := 'internal error: atomic sink without file';
+          Exit(cint(LOLY_ERR_INTERNAL));
+        end;
+        if not AtomicWrite(st^.AtomicPtr^, data^, len, errMsg) then
+        begin
+          st^.ErrMsg := errMsg;
+          Exit(cint(LOLY_ERR_FILE));
+        end;
+        Inc(st^.OutCount, QWord(len));
+        Result := cint(LOLY_OK);
+      end;
+    smCompare:
+      begin
+        done := 0;
+        while done < len do
+        begin
+          chunk := len - done;
+          if chunk > csize_t(SizeOf(tmpBuf)) then
+            chunk := csize_t(SizeOf(tmpBuf));
+          n := fpRead(st^.CompareFd, tmpBuf, TSize(chunk));
+          if n < 0 then
+          begin
+            err := fpgeterrno;
+            if err = ESysEINTR then Continue;
+            st^.ErrMsg := 'verification read failed: ' + SysErrorMessage(err);
+            Exit(cint(LOLY_ERR_FILE));
+          end;
+          if n = 0 then
+          begin
+            st^.ErrMsg := 'verification failed: decoded output is longer than the input';
+            Exit(cint(LOLY_ERR_FILE));
+          end;
+          off := SizeInt(done);
+          for k := 0 to Integer(n) - 1 do
+            if tmpBuf[k] <> data[off + k] then
+            begin
+              st^.ErrMsg := 'verification failed: decoded bytes differ from the input at offset ' +
+                IntToStr(st^.CompareOffset + QWord(done) + QWord(k));
+              Exit(cint(LOLY_ERR_FILE));
+            end;
+          Inc(done, csize_t(n));
+          Inc(st^.CompareOffset, QWord(n));
+          Inc(st^.OutCount, QWord(n));
+        end;
+        Result := cint(LOLY_OK);
+      end;
+  else
+    Result := cint(LOLY_ERR_INTERNAL);
+  end;
+end;
+
+procedure SetupSink(var sink: TlolySink; var st: TSinkState; mode: TSinkMode;
+  atomicPtr: TAtomicOutPtr);
+begin
+  FillChar(st, SizeOf(st), 0);
+  st.Mode := mode;
+  st.AtomicPtr := atomicPtr;
+  st.CompareFd := -1;
+  InitSink(sink);
+  sink.write := @SinkWriteCb;
+  sink.user_data := @st;
+end;
+
+procedure FillDecOptions(threads: Integer; testOnly: Boolean; maxOut: QWord;
+  var d: TlolyDecOptions);
+begin
+  InitDecOptions(d);
+  if testOnly then
+    d.flags := LOLY_DEC_F_TEST_ONLY
+  else
+    d.flags := LOLY_DEC_F_NONE;
+  d.max_output := maxOut;
+  d.threads := cuint(threads);
+  d.progress := @ProgressCb;
+  d.progress_user := nil;
+end;
+
+procedure FillEncOptions(const opts: TOptions; var e: TlolyEncOptions);
+begin
+  InitEncOptions(e);
+  e.dict_size := opts.Codec.DictSize;
+  e.block_size := opts.Codec.BlockSize;
+  e.progress := @ProgressCb;
+  e.progress_user := nil;
+  e.level := opts.Codec.Level;
+  e.threads := opts.Threads;
+  e.lmode := opts.Codec.LMode;
+  e.parser_paths := opts.Codec.ParserPaths;
+  e.ldmf := opts.Codec.LDMF;
+  e.ldmf_min_len := opts.Codec.LDMFMinLen;
+  e.ldmf_memory := opts.Codec.LDMFMemory;
+  e.ldmf_parser := opts.Codec.LDMFParser;
+  e.detect := opts.Codec.Detect;
+  e.oh := opts.Codec.OH;
+  e.os := opts.Codec.OS_;
+  e.fba := opts.Codec.FBA;
+  e.fbb := opts.Codec.FBB;
+end;
+
+function CErrorText(const err: TlolyError; st: cint; const sinkErr: string): string;
+begin
+  if sinkErr <> '' then
+    Result := sinkErr
+  else
+  begin
+    Result := ErrorMessageOf(err);
+    if Result = '' then
+      Result := StatusText(st);
+  end;
+end;
+
+procedure SetCodecFailure(var res: TFileResult; st: cint; const msg: string);
+begin
+  if st = LOLY_ERR_INTERNAL then
+  begin
+    res.Bug := True;
+    res.ErrorMsg := 'internal error: ' + msg;
+  end
+  else
+    res.ErrorMsg := msg;
+end;
+
+{ ------------------------------------------------------------------------- }{ Paths, claims and output checks                                            }
+{ ------------------------------------------------------------------------- }
+function KeyIndex(const Arr: TStrArray; const key: string): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to Length(Arr) - 1 do
+    if Arr[i] = key then
+    begin
+      Result := i;
+      Exit;
+    end;
+  Result := -1;
+end;
+
+function ResolveDest(const opts: TOptions; const input: string): string;
+var
+  base, dir: string;
+begin
+  if opts.Command = cmdAdd then
+    base := AOutputName(input)
+  else
+    base := XOutputName(input);
+  if opts.OutputDirGiven then
+    Result := JoinPath(opts.OutputDir, base)
+  else if opts.OutputGiven then
+  begin
+    if (opts.InputCount = 1) and
+       not (EndsWithSeparator(opts.OutputArg) or EntryIsDirectory(opts.OutputArg)) then
+      Result := opts.OutputArg
+    else
+      Result := JoinPath(opts.OutputArg, base);
+  end
+  else
+  begin
+    dir := ExtractFileDir(input);
+    if dir = '' then
+      Result := base
+    else
+      Result := JoinPath(dir, base);
+  end;
+end;
+
+function ClaimOutput(var state: TRunState; const opts: TOptions;
+  const input, dest: string; out errMsg: string): Boolean;
+var
+  i, k: Integer;
+  key: string;
+begin
+  Result := False;
+  errMsg := '';
+  if dest = '' then
+  begin
+    errMsg := 'empty output path';
+    Exit;
+  end;
+  if Pos(#0, dest) > 0 then
+  begin
+    errMsg := 'output path contains NUL';
+    Exit;
+  end;
+  for i := 0 to opts.InputCount - 1 do
+    if SameFilePath(dest, opts.Inputs[i]) then
+    begin
+      errMsg := 'output would overwrite input ' + opts.Inputs[i] + ': ' + dest;
+      Exit;
+    end;
+  key := PathKey(dest);
+  k := KeyIndex(state.OutputKeys, key);
+  if k >= 0 then
+  begin
+    errMsg := 'output ' + dest + ' is also produced by ' + state.OutputSources[k];
+    Exit;
+  end;
+  if EntryIsDirectory(dest) then
+  begin
+    errMsg := 'output is a directory: ' + dest;
+    Exit;
+  end;
+  if EntryExists(dest) then
+  begin
+    if not opts.Force then
+    begin
+      errMsg := 'output already exists (use -f to replace): ' + dest;
+      Exit;
+    end;
+    if (not EntryIsRegularNoFollow(dest)) and (not EntryIsSymlinkNoFollow(dest)) then
+    begin
+      errMsg := 'output exists and is not a regular file: ' + dest;
+      Exit;
+    end;
+  end;
+  SetLength(state.OutputKeys, Length(state.OutputKeys) + 1);
+  state.OutputKeys[Length(state.OutputKeys) - 1] := key;
+  SetLength(state.OutputSources, Length(state.OutputSources) + 1);
+  state.OutputSources[Length(state.OutputSources) - 1] := input;
+  Result := True;
+end;
+
+function SystemTempDir: string;
+var
+  t: string;
+begin
+  t := GetEnvironmentVariable('TMPDIR');
+  if (t <> '') and DirectoryExists(t) then Exit(t);
+  if DirectoryExists('/tmp') then Exit('/tmp');
+  Result := '.';
+end;
+
+procedure PerformCleanTemps(const opts: TOptions; var state: TRunState);
+var
+  dirs: TStrArray;
+  i, k, removed, total: Integer;
+
+  procedure AddDir(const d: string);
+  var
+    dd: string;
+  begin
+    dd := d;
+    if dd = '' then dd := '.';
+    if KeyIndex(dirs, dd) >= 0 then Exit;
+    SetLength(dirs, Length(dirs) + 1);
+    dirs[Length(dirs) - 1] := dd;
+  end;
+
+  procedure AddDestDir(const dest: string);
+  var
+    dd: string;
+  begin
+    dd := ExtractFileDir(dest);
+    if dd = '' then dd := '.';
+    AddDir(dd);
+  end;
+
+var
+  dest: string;
+begin
+  dirs := nil;
+  if opts.OutputDirGiven then
+  begin
+    if EndsWithSeparator(opts.OutputDir) then
+      AddDir(opts.OutputDir)
+    else
+      AddDir(opts.OutputDir);
+  end
+  else if opts.OutputGiven then
+  begin
+    if (opts.InputCount = 1) and
+       not (EndsWithSeparator(opts.OutputArg) or EntryIsDirectory(opts.OutputArg)) then
+      AddDestDir(opts.OutputArg)
+    else
+      AddDir(opts.OutputArg);
+  end
+  else
+  begin
+    for i := 0 to opts.InputCount - 1 do
+    begin
+      dest := ResolveDest(opts, opts.Inputs[i]);
+      AddDestDir(dest);
+    end;
+  end;
+  total := 0;
+  for k := 0 to Length(dirs) - 1 do
+  begin
+    removed := 0;
+    CleanOldTempsInDir(dirs[k], removed);
+    Inc(total, removed);
+    if (removed > 0) and (not opts.Quiet) and (not opts.JsonOut) then
+      WriteLn(StdErr, 'loly: removed ', removed, ' stale temporary file(s) in ', dirs[k]);
+  end;
+  Inc(state.TempsRemoved, total);
+end;
+
+{ ------------------------------------------------------------------------- }{ Encoder round-trip verification                                            }
+{ ------------------------------------------------------------------------- }
+function VerifyEncoded(const tmpPath, origPath: string; expectedSize: QWord;
+  threads: Integer; out errMsg: string): Boolean;
+var
+  tmpFd, origFd: cint;
+  tmpSize, origSize: QWord;
+  sink: TlolySink;
+  st: TSinkState;
+  inp: TlolyInput;
+  decOpts: TlolyDecOptions;
+  stats: TlolyCodecStats;
+  cerr: TlolyError;
+  res: cint;
+  maxCap: QWord;
+  one: Byte;
+  n: TSsize;
+begin
+  Result := False;
+  errMsg := '';
+  tmpFd := -1;
+  origFd := -1;
+  if not OpenInputFile(tmpPath, tmpFd, tmpSize, errMsg) then Exit;
+  if not OpenInputFile(origPath, origFd, origSize, errMsg) then
+  begin
+    fpClose(tmpFd);
+    Exit;
+  end;
+  try
+    if origSize <> expectedSize then
+    begin
+      errMsg := 'input file size changed during encoding';
+      Exit;
+    end;
+    SetupSink(sink, st, smCompare, nil);
+    st.CompareFd := origFd;
+    InitInput(inp);
+    inp.kind := LOLY_IN_FD;
+    inp.fd := tmpFd;
+    inp.size := tmpSize;
+    if expectedSize < High(QWord) then
+      maxCap := expectedSize + 1
+    else
+      maxCap := 0;
+    FillDecOptions(threads, False, maxCap, decOpts);
+    InitStats(stats);
+    InitError(cerr);
+    res := loly_decode(@inp, @sink, @decOpts, @stats, @cerr);
+    if res <> LOLY_OK then
+    begin
+      errMsg := CErrorText(cerr, res, st.ErrMsg);
+      Exit;
+    end;
+    if st.OutCount <> expectedSize then
+    begin
+      errMsg := 'decoded size ' + IntToStr(st.OutCount) + ' B differs from input size ' +
+        IntToStr(expectedSize) + ' B';
+      Exit;
+    end;
+    if stats.output_bytes <> expectedSize then
+    begin
+      errMsg := 'codec reported decoded size ' + IntToStr(stats.output_bytes) + ' B, input size is ' +
+        IntToStr(expectedSize) + ' B';
+      Exit;
+    end;
+    n := fpRead(origFd, one, 1);
+    if n > 0 then
+    begin
+      errMsg := 'decoded output is shorter than the input';
+      Exit;
+    end;
+    if n < 0 then
+    begin
+      errMsg := 'verification read failed: ' + SysErrorMessage(fpgeterrno);
+      Exit;
+    end;
+    Result := True;
+  finally
+    if tmpFd >= 0 then fpClose(tmpFd);
+    if origFd >= 0 then fpClose(origFd);
+  end;
+end;
+
+{ ------------------------------------------------------------------------- }{ Per-command file processing                                                }
+{ ------------------------------------------------------------------------- }
+procedure InitResult(out res: TFileResult; cmd: TCommand; const filename: string;
+  dry: Boolean);
+begin
+  FillChar(res, SizeOf(res), 0);
+  res.Command := cmd;
+  res.FileName := filename;
+  res.DryRun := dry;
+  res.StartUs := MonoUs;
+end;
+
+procedure ProcessAdd(const opts: TOptions; var state: TRunState;
+  const input: string; var res: TFileResult);
+var
+  inFd: cint;
+  inSize: QWord;
+  errMsg, dest: string;
+  a: TAtomicOut;
+  sink: TlolySink;
+  sinkState: TSinkState;
+  inp: TlolyInput;
+  encOpts: TlolyEncOptions;
+  stats: TlolyCodecStats;
+  cerr: TlolyError;
+  st: cint;
+  t0: QWord;
+begin
+  inFd := -1;
+  FillChar(a, SizeOf(a), 0);
+  a.Fd := -1;
+  if not OpenInputFile(input, inFd, inSize, errMsg) then
+  begin
+    res.ErrorMsg := errMsg;
+    Exit;
+  end;
+  res.InBytes := inSize;
+  try
+    dest := ResolveDest(opts, input);
+    res.OutputName := dest;
+    if not ClaimOutput(state, opts, input, dest, errMsg) then
+    begin
+      res.ErrorMsg := errMsg;
+      Exit;
+    end;
+
+    if opts.DryRun then
+    begin
+      SetupSink(sink, sinkState, smDiscard, nil);
+      InitInput(inp);
+      inp.kind := LOLY_IN_FD;
+      inp.fd := inFd;
+      inp.size := inSize;
+      FillEncOptions(opts, encOpts);
+      InitStats(stats);
+      InitError(cerr);
+      t0 := MonoUs;
+      st := loly_encode(@inp, @sink, @encOpts, @stats, @cerr);
+      Inc(res.CodecUs, MonoUs - t0);
+      if st <> LOLY_OK then
+      begin
+        SetCodecFailure(res, st, CErrorText(cerr, st, sinkState.ErrMsg));
+        Exit;
+      end;
+      res.OutBytes := sinkState.OutCount;
+      res.Ok := True;
+      Exit;
+    end;
+
+    if not AtomicBegin(a, dest, errMsg) then
+    begin
+      res.ErrorMsg := errMsg;
+      Exit;
+    end;
+    SetupSink(sink, sinkState, smAtomic, @a);
+    InitInput(inp);
+    inp.kind := LOLY_IN_FD;
+    inp.fd := inFd;
+    inp.size := inSize;
+    FillEncOptions(opts, encOpts);
+    InitStats(stats);
+    InitError(cerr);
+    t0 := MonoUs;
+    st := loly_encode(@inp, @sink, @encOpts, @stats, @cerr);
+    Inc(res.CodecUs, MonoUs - t0);
+    if st <> LOLY_OK then
+    begin
+      errMsg := CErrorText(cerr, st, sinkState.ErrMsg);
+      AtomicAbort(a);
+      SetCodecFailure(res, st, errMsg);
+      Exit;
+    end;
+    if StopRequested then
+    begin
+      AtomicAbort(a);
+      HaltIfStopped;
+    end;
+    res.OutBytes := sinkState.OutCount;
+
+    if not opts.NoVerify then
+    begin
+      t0 := MonoUs;
+      if not VerifyEncoded(a.TmpPath, input, inSize, opts.Threads, errMsg) then
+      begin
+        AtomicAbort(a);
+        res.ErrorMsg := 'verification failed: ' + errMsg;
+        Exit;
+      end;
+      Inc(res.VerifyUs, MonoUs - t0);
+    end;
+    if StopRequested then
+    begin
+      AtomicAbort(a);
+      HaltIfStopped;
+    end;
+
+    t0 := MonoUs;
+    if not AtomicCommit(a, opts.Force, opts.NoSync, errMsg) then
+    begin
+      res.ErrorMsg := errMsg;
+      Exit;
+    end;
+    Inc(res.WriteUs, MonoUs - t0);
+    res.Ok := True;
+  finally
+    if a.Active then
+      AtomicAbort(a);
+    if inFd >= 0 then
+      fpClose(inFd);
+  end;
+end;
+
+procedure ProcessExtract(const opts: TOptions; var state: TRunState;
+  const input: string; var res: TFileResult);
+var
+  inFd: cint;
+  inSize: QWord;
+  errMsg, dest: string;
+  a: TAtomicOut;
+  sink: TlolySink;
+  sinkState: TSinkState;
+  inp: TlolyInput;
+  decOpts: TlolyDecOptions;
+  stats: TlolyCodecStats;
+  cerr: TlolyError;
+  st: cint;
+  t0: QWord;
+begin
+  inFd := -1;
+  FillChar(a, SizeOf(a), 0);
+  a.Fd := -1;
+  if not OpenInputFile(input, inFd, inSize, errMsg) then
+  begin
+    res.ErrorMsg := errMsg;
+    Exit;
+  end;
+  res.InBytes := inSize;
+  try
+    dest := ResolveDest(opts, input);
+    res.OutputName := dest;
+    if not ClaimOutput(state, opts, input, dest, errMsg) then
+    begin
+      res.ErrorMsg := errMsg;
+      Exit;
+    end;
+    InitInput(inp);
+    inp.kind := LOLY_IN_FD;
+    inp.fd := inFd;
+    inp.size := inSize;
+    InitStats(stats);
+    InitError(cerr);
+
+    if opts.DryRun then
+    begin
+      FillDecOptions(opts.Threads, True, opts.MaxOutput, decOpts);
+      t0 := MonoUs;
+      st := loly_decode(@inp, nil, @decOpts, @stats, @cerr);
+      Inc(res.CodecUs, MonoUs - t0);
+      if st <> LOLY_OK then
+      begin
+        SetCodecFailure(res, st, CErrorText(cerr, st, ''));
+        Exit;
+      end;
+      res.OutBytes := stats.output_bytes;
+      res.Ok := True;
+      Exit;
+    end;
+
+    if not AtomicBegin(a, dest, errMsg) then
+    begin
+      res.ErrorMsg := errMsg;
+      Exit;
+    end;
+    SetupSink(sink, sinkState, smAtomic, @a);
+    FillDecOptions(opts.Threads, False, opts.MaxOutput, decOpts);
+    t0 := MonoUs;
+    st := loly_decode(@inp, @sink, @decOpts, @stats, @cerr);
+    Inc(res.CodecUs, MonoUs - t0);
+    if st <> LOLY_OK then
+    begin
+      errMsg := CErrorText(cerr, st, sinkState.ErrMsg);
+      AtomicAbort(a);
+      SetCodecFailure(res, st, errMsg);
+      Exit;
+    end;
+    if StopRequested then
+    begin
+      AtomicAbort(a);
+      HaltIfStopped;
+    end;
+    res.OutBytes := sinkState.OutCount;
+    t0 := MonoUs;
+    if not AtomicCommit(a, opts.Force, opts.NoSync, errMsg) then
+    begin
+      res.ErrorMsg := errMsg;
+      Exit;
+    end;
+    Inc(res.WriteUs, MonoUs - t0);
+    res.Ok := True;
+  finally
+    if a.Active then
+      AtomicAbort(a);
+    if inFd >= 0 then
+      fpClose(inFd);
+  end;
+end;
+
+procedure ProcessTest(const opts: TOptions; const input: string; var res: TFileResult);
+var
+  inFd: cint;
+  inSize: QWord;
+  errMsg: string;
+  inp: TlolyInput;
+  decOpts: TlolyDecOptions;
+  stats: TlolyCodecStats;
+  cerr: TlolyError;
+  st: cint;
+  t0: QWord;
+begin
+  inFd := -1;
+  if not OpenInputFile(input, inFd, inSize, errMsg) then
+  begin
+    res.ErrorMsg := errMsg;
+    Exit;
+  end;
+  res.InBytes := inSize;
+  try
+    InitInput(inp);
+    inp.kind := LOLY_IN_FD;
+    inp.fd := inFd;
+    inp.size := inSize;
+    FillDecOptions(opts.Threads, True, opts.MaxOutput, decOpts);
+    InitStats(stats);
+    InitError(cerr);
+    t0 := MonoUs;
+    st := loly_decode(@inp, nil, @decOpts, @stats, @cerr);
+    Inc(res.CodecUs, MonoUs - t0);
+    if st <> LOLY_OK then
+    begin
+      SetCodecFailure(res, st, CErrorText(cerr, st, ''));
+      Exit;
+    end;
+    res.OutBytes := stats.output_bytes;
+    res.Ok := True;
+  finally
+    if inFd >= 0 then fpClose(inFd);
+  end;
+end;
+
+procedure ProcessInspect(const opts: TOptions; const input: string; var res: TFileResult);
+var
+  inFd: cint;
+  inSize: QWord;
+  errMsg: string;
+  inp: TlolyInput;
+  info: TlolyStreamInfo;
+  cerr: TlolyError;
+  st: cint;
+  t0: QWord;
+begin
+  inFd := -1;
+  if not OpenInputFile(input, inFd, inSize, errMsg) then
+  begin
+    res.ErrorMsg := errMsg;
+    Exit;
+  end;
+  res.InBytes := inSize;
+  try
+    InitInput(inp);
+    inp.kind := LOLY_IN_FD;
+    inp.fd := inFd;
+    inp.size := inSize;
+    InitStreamInfo(info);
+    InitError(cerr);
+    t0 := MonoUs;
+    st := loly_inspect(@inp, @info, @cerr);
+    Inc(res.CodecUs, MonoUs - t0);
+    if st <> LOLY_OK then
+    begin
+      SetCodecFailure(res, st, CErrorText(cerr, st, ''));
+      Exit;
+    end;
+    res.Info := info;
+    res.InfoValid := True;
+    res.OutBytes := info.stored_bytes;
+    res.Ok := True;
+  finally
+    if inFd >= 0 then fpClose(inFd);
+  end;
+end;
+
+procedure ProcessBench(const opts: TOptions; const input: string; var res: TFileResult);
+var
+  run: Integer;
+  inFd: cint;
+  inSize: QWord;
+  errMsg, dest: string;
+  a: TAtomicOut;
+  sink: TlolySink;
+  sinkState: TSinkState;
+  inp: TlolyInput;
+  encOpts: TlolyEncOptions;
+  decOpts: TlolyDecOptions;
+  stats: TlolyCodecStats;
+  cerr: TlolyError;
+  st: cint;
+  t0, encUs, decUs: QWord;
+  tmpFd: cint;
+  tmpSize: QWord;
+  firstSize: QWord;
+begin
+  inFd := -1;
+  tmpFd := -1;
+  FillChar(a, SizeOf(a), 0);
+  a.Fd := -1;
+  firstSize := 0;
+  dest := JoinPath(SystemTempDir, 'loly-bench.unused');
+  for run := 1 to opts.Runs do
+  begin
+    if StopRequested then HaltIfStopped;
+    inFd := -1;
+    if not OpenInputFile(input, inFd, inSize, errMsg) then
+    begin
+      res.ErrorMsg := errMsg;
+      Exit;
+    end;
+    if run = 1 then
+    begin
+      firstSize := inSize;
+      res.InBytes := inSize;
+    end;
+    FillChar(a, SizeOf(a), 0);
+    a.Fd := -1;
+    if not AtomicBegin(a, dest, errMsg) then
+    begin
+      fpClose(inFd);
+      res.ErrorMsg := errMsg;
+      Exit;
+    end;
+    try
+      SetupSink(sink, sinkState, smAtomic, @a);
+      InitInput(inp);
+      inp.kind := LOLY_IN_FD;
+      inp.fd := inFd;
+      inp.size := inSize;
+      FillEncOptions(opts, encOpts);
+      InitStats(stats);
+      InitError(cerr);
+      t0 := MonoUs;
+      st := loly_encode(@inp, @sink, @encOpts, @stats, @cerr);
+      encUs := MonoUs - t0;
+      if st <> LOLY_OK then
+      begin
+        errMsg := CErrorText(cerr, st, sinkState.ErrMsg);
+        AtomicAbort(a);
+        SetCodecFailure(res, st, errMsg);
+        Exit;
+      end;
+      res.OutBytes := sinkState.OutCount;
+      fpClose(inFd);
+      inFd := -1;
+      if StopRequested then
+      begin
+        AtomicAbort(a);
+        HaltIfStopped;
+      end;
+      tmpFd := -1;
+      if not OpenInputFile(a.TmpPath, tmpFd, tmpSize, errMsg) then
+      begin
+        AtomicAbort(a);
+        res.ErrorMsg := 'cannot reopen temporary stream: ' + errMsg;
+        Exit;
+      end;
+      try
+        SetupSink(sink, sinkState, smDiscard, nil);
+        InitInput(inp);
+        inp.kind := LOLY_IN_FD;
+        inp.fd := tmpFd;
+        inp.size := tmpSize;
+        FillDecOptions(opts.Threads, False, 0, decOpts);
+        InitStats(stats);
+        InitError(cerr);
+        t0 := MonoUs;
+        st := loly_decode(@inp, @sink, @decOpts, @stats, @cerr);
+        decUs := MonoUs - t0;
+        if st <> LOLY_OK then
+        begin
+          errMsg := CErrorText(cerr, st, sinkState.ErrMsg);
+          AtomicAbort(a);
+          SetCodecFailure(res, st, errMsg);
+          Exit;
+        end;
+      finally
+        if tmpFd >= 0 then fpClose(tmpFd);
+        tmpFd := -1;
+        AtomicAbort(a);
+      end;
+      if sinkState.OutCount <> firstSize then
+      begin
+        res.ErrorMsg := 'round-trip mismatch: decoded ' + IntToStr(sinkState.OutCount) +
+          ' B, input ' + IntToStr(firstSize) + ' B';
+        Exit;
+      end;
+      if (res.BenchRuns = 0) or (encUs < res.BestEncUs) then res.BestEncUs := encUs;
+      if (res.BenchRuns = 0) or (decUs < res.BestDecUs) then res.BestDecUs := decUs;
+      Inc(res.BenchRuns);
+    finally
+      if inFd >= 0 then fpClose(inFd);
+    end;
+  end;
+  res.Ok := True;
+end;
+
+{ ------------------------------------------------------------------------- }{ Human / JSON result output and summary                                     }
+{ ------------------------------------------------------------------------- }
+function LdmfText(v: cuint): string;
+begin
+  case v of
+    0: Result := 'off';
+    1: Result := 'on';
+  else
+    Result := 'unknown';
+  end;
+end;
+
+function LmodeText(v: cuint): string;
+begin
+  case v of
+    0: Result := '0 (interleaved)';
+    1: Result := '1 (independent)';
+  else
+    Result := 'unknown';
+  end;
+end;
+
+procedure PrintInfoHuman(const res: TFileResult);
+begin
+  WriteLn(res.FileName);
+  WriteLn('  format: ', LOLY_FORMAT_NAME, ' ', LOLY_FORMAT_TAG, ' (version ',
+    res.Info.format_version, ')');
+  WriteLn('  original_size: ', res.Info.original_size, ' B (', FormatSize(res.Info.original_size), ')');
+  WriteLn('  stored_bytes: ', res.Info.stored_bytes, ' B (', FormatSize(res.Info.stored_bytes), ')');
+  WriteLn('  block_size: ', res.Info.block_size, ' B');
+  WriteLn('  dict_size: ', res.Info.dict_size, ' B');
+  WriteLn('  ldmf: ', LdmfText(res.Info.ldmf));
+  WriteLn('  lmode: ', LmodeText(res.Info.lmode));
+  if res.Info.threads > 0 then
+    WriteLn('  threads: ', res.Info.threads);
+  if StreamInfoPreview(res.Info) <> '' then
+    WriteLn('  ', StreamInfoPreview(res.Info));
+end;
+
+procedure PrintListHuman(const res: TFileResult);
+begin
+  WriteLn(res.FileName, '  original ', res.Info.original_size, ' B, stored ',
+    res.Info.stored_bytes, ' B, ldmf ', LdmfText(res.Info.ldmf), ', mode ',
+    LmodeText(res.Info.lmode));
+end;
+
+procedure PrintBenchHuman(const res: TFileResult);
+begin
+  WriteLn(res.FileName, ': encode best ', FormatMsFixed(res.BestEncUs),
+    ', decode best ', FormatMsFixed(res.BestDecUs), ' (',
+    res.BenchRuns, ' run(s), ', IntToStr(res.OutBytes), ' B encoded)');
+end;
+
+procedure EmitJsonResult(const opts: TOptions; const res: TFileResult);
+var
+  o, so: TJsonObj;
+  i: TlolyStreamInfo;
+  total: QWord;
+begin
+  JsonInit(o);
+  JsonAddStr(o, 'file', res.FileName);
+  JsonAddStr(o, 'command', CommandName(res.Command));
+  JsonAddBool(o, 'ok', res.Ok);
+  if res.OutputName <> '' then
+    JsonAddStr(o, 'output', res.OutputName);
+  if res.DryRun then
+    JsonAddBool(o, 'dry_run', True);
+  JsonAddQWord(o, 'in_bytes', res.InBytes);
+  JsonAddQWord(o, 'out_bytes', res.OutBytes);
+  if res.Bug then
+    JsonAddBool(o, 'internal_error', True);
+  if not res.Ok then
+    JsonAddStr(o, 'error', res.ErrorMsg)
+  else
+  begin
+    if res.InfoValid then
+    begin
+      i := res.Info;
+      JsonAddInt(o, 'format_version', i.format_version);
+      JsonAddQWord(o, 'original_size', i.original_size);
+      JsonAddQWord(o, 'stored_bytes', i.stored_bytes);
+      JsonAddQWord(o, 'block_size', i.block_size);
+      JsonAddQWord(o, 'dict_size', i.dict_size);
+      JsonAddInt(o, 'ldmf', i.ldmf);
+      JsonAddInt(o, 'lmode', i.lmode);
+      JsonAddInt(o, 'threads', i.threads);
+      if StreamInfoPreview(i) <> '' then
+        JsonAddStr(o, 'preview', StreamInfoPreview(i));
+    end;
+    if res.Command = cmdBench then
+    begin
+      JsonAddInt(o, 'runs', res.BenchRuns);
+      JsonAddRaw(o, 'best_encode_ms', FormatMs(res.BestEncUs));
+      JsonAddRaw(o, 'best_decode_ms', FormatMs(res.BestDecUs));
+    end;
+  end;
+  if opts.Stats and (res.Command in [cmdAdd, cmdExtract, cmdTest]) then
+  begin
+    total := res.TotalUs;
+    if total = 0 then total := MonoUs - res.StartUs;
+    JsonInit(so);
+    JsonAddRaw(so, 'codec_ms', FormatMs(res.CodecUs));
+    JsonAddRaw(so, 'verify_ms', FormatMs(res.VerifyUs));
+    JsonAddRaw(so, 'write_ms', FormatMs(res.WriteUs));
+    JsonAddRaw(so, 'total_ms', FormatMs(total));
+    JsonAddRaw(o, 'stats', JsonLine(so));
+  end;
+  WriteLn(JsonLine(o));
+  Flush(Output);
+end;
+
+procedure EmitResult(const opts: TOptions; const res: TFileResult);
+var
+  total: QWord;
+begin
+  if not res.Ok then
+  begin
+    if res.ErrorMsg = '' then
+      ErrorFile(res.FileName, 'unknown error')
+    else
+      ErrorFile(res.FileName, res.ErrorMsg);
+    if opts.JsonOut then
+      EmitJsonResult(opts, res);
+    Exit;
+  end;
+  if opts.JsonOut then
+  begin
+    EmitJsonResult(opts, res);
+    Exit;
+  end;
+  if not opts.Quiet then
+  begin
+    case res.Command of
+      cmdAdd, cmdExtract:
+        begin
+          Write(res.FileName, ' -> ', res.OutputName, ': OK');
+          if res.DryRun then Write(' (dry run)');
+          WriteLn;
+        end;
+      cmdTest:
+        WriteLn(res.FileName, ': OK  ', res.OutBytes, ' B decoded');
+      cmdInfo:
+        PrintInfoHuman(res);
+      cmdList:
+        PrintListHuman(res);
+      cmdBench:
+        PrintBenchHuman(res);
+    end;
+    if opts.Stats and (res.Command in [cmdAdd, cmdExtract, cmdTest]) then
+    begin
+      total := res.TotalUs;
+      if total = 0 then total := MonoUs - res.StartUs;
+      WriteLn('  stats: codec ', FormatMsFixed(res.CodecUs), ', verify ',
+        FormatMsFixed(res.VerifyUs), ', write ', FormatMsFixed(res.WriteUs),
+        '; total ', FormatMsFixed(total));
+    end;
+    Flush(Output);
+  end;
+end;
+
+procedure ProcessAndEmit(const opts: TOptions; var state: TRunState;
+  const input: string);
+var
+  res: TFileResult;
+begin
+  InitResult(res, opts.Command, input, opts.DryRun);
+  try
+    case opts.Command of
+      cmdAdd: ProcessAdd(opts, state, input, res);
+      cmdExtract: ProcessExtract(opts, state, input, res);
+      cmdTest: ProcessTest(opts, input, res);
+      cmdInfo, cmdList: ProcessInspect(opts, input, res);
+      cmdBench: ProcessBench(opts, input, res);
+    end;
+  except
+    on E: Exception do
+    begin
+      res.Ok := False;
+      res.Bug := True;
+      res.ErrorMsg := 'internal error: ' + E.ClassName + ': ' + E.Message;
+    end;
+  end;
+  if StopRequested then
+    HaltIfStopped;
+  Inc(state.Counts.Files);
+  if res.Ok then
+    Inc(state.Counts.Ok)
+  else
+  begin
+    Inc(state.Counts.Errors);
+    if res.Bug then Inc(state.Counts.Bugs);
+  end;
+  EmitResult(opts, res);
+end;
+
+function ComputeExitCode(const state: TRunState): Integer;
+begin
+  if state.Counts.Bugs > 0 then
+    Result := EXIT_INTERNAL_ERROR
+  else if (state.Counts.Errors > 0) or (state.Counts.Files = 0) then
+    Result := EXIT_FILE_ERROR
+  else
+    Result := EXIT_OK;
+end;
+
+procedure EmitSummary(const opts: TOptions; const state: TRunState; exitCode: Integer);
+var
+  inner: TJsonObj;
+begin
+  if opts.JsonOut then
+  begin
+    JsonInit(inner);
+    JsonAddStr(inner, 'command', CommandName(opts.Command));
+    JsonAddInt(inner, 'files', state.Counts.Files);
+    JsonAddInt(inner, 'ok', state.Counts.Ok);
+    JsonAddInt(inner, 'errors', state.Counts.Errors);
+    JsonAddInt(inner, 'warnings', state.Counts.Warnings);
+    if opts.CleanTemps then
+      JsonAddInt(inner, 'temps_removed', state.TempsRemoved);
+    JsonAddInt(inner, 'exit_code', exitCode);
+    WriteLn('{"summary":', JsonLine(inner), '}');
+    Flush(Output);
+  end
+  else if not opts.Quiet then
+  begin
+    WriteLn(state.Counts.Files, ' file(s)  ', state.Counts.Ok, ' ok  ',
+      state.Counts.Errors, ' error(s)  ', state.Counts.Warnings, ' warning(s)');
+    Flush(Output);
+  end;
+end;
+
+function RunFiles(const opts: TOptions): Integer;
+var
+  state: TRunState;
+  i: Integer;
+  exitCode: Integer;
+begin
+  FillChar(state, SizeOf(state), 0);
+  SetLength(state.InputKeys, opts.InputCount);
+  SetLength(state.InputNames, opts.InputCount);
+  for i := 0 to opts.InputCount - 1 do
+  begin
+    state.InputKeys[i] := PathKey(opts.Inputs[i]);
+    state.InputNames[i] := opts.Inputs[i];
+  end;
+  if opts.CleanTemps then
+    PerformCleanTemps(opts, state);
+  for i := 0 to opts.InputCount - 1 do
+  begin
+    if StopRequested then HaltIfStopped;
+    ProcessAndEmit(opts, state, opts.Inputs[i]);
+  end;
+  exitCode := ComputeExitCode(state);
+  EmitSummary(opts, state, exitCode);
+  Result := exitCode;
+end;
+
+{ ------------------------------------------------------------------------- }{ selftest: pure-Pascal checks of the safety layer                           }
+{ ------------------------------------------------------------------------- }
+function ReadWholeString(const path: string; out s: string): Boolean;
+var
+  fs: TFileStream;
+begin
+  Result := False;
+  s := '';
+  try
+    fs := TFileStream.Create(path, fmOpenRead or fmShareDenyNone);
+    try
+      SetLength(s, fs.Size);
+      if fs.Size > 0 then
+        fs.ReadBuffer(s[1], fs.Size);
+      Result := True;
+    finally
+      fs.Free;
+    end;
+  except
+    Result := False;
+  end;
+end;
+
+function RunSelftest(const opts: TOptions): Integer;
+var
+  passed, failed: Integer;
+  caps: cuint;
+  cv: string;
+  p: PAnsiChar;
+  tmpPid, tmpSeq: QWord;
+
+  procedure Check(const name: string; cond: Boolean; const detail: string);
+  begin
+    if cond then
+      Inc(passed)
+    else
+    begin
+      Inc(failed);
+      ErrorLine('selftest: check "' + name + '" failed: ' + detail);
+    end;
+  end;
+
+  function SizeIs(const s: string; want: QWord): Boolean;
+  var
+    v: QWord;
+  begin
+    Result := ParseSize(s, v) and (v = want);
+  end;
+
+  function SizeRejected(const s: string): Boolean;
+  var
+    v: QWord;
+  begin
+    Result := not ParseSize(s, v);
+  end;
+
+  procedure AtomicChecks;
+  var
+    base, dir, dest, err, got, tmpName: string;
+    seq: Integer;
+    a: TAtomicOut;
+    data: array[0..11] of Byte;
+    ok: Boolean;
+
+    procedure PutData(const text: string);
+    var
+      i: Integer;
+    begin
+      FillChar(data, SizeOf(data), 0);
+      for i := 1 to Length(text) do
+        data[i - 1] := Ord(text[i]);
+    end;
+  begin
+    base := SystemTempDir;
+    dir := '';
+    for seq := 0 to 999 do
+    begin
+      dir := JoinPath(base, '.loly-selftest-' + IntToStr(fpGetPid) + '-' + IntToStr(seq));
+      if fpMkdir(PChar(dir), &700) = 0 then Break;
+      dir := '';
+      if fpgeterrno <> ESysEEXIST then Break;
+    end;
+    if dir = '' then
+    begin
+      Check('atomic temp directory', False, 'cannot create a private directory under ' + base);
+      Exit;
+    end;
+    dest := JoinPath(dir, 'out.bin');
+    try
+      PutData('hello world');
+      FillChar(a, SizeOf(a), 0);
+      a.Fd := -1;
+      ok := AtomicBegin(a, dest, err);
+      Check('atomic begin', ok, err);
+      if ok then
+      begin
+        tmpName := a.TmpPath;
+        ok := AtomicWrite(a, data[0], 11, err);
+        Check('atomic write', ok, err);
+        ok := AtomicCommit(a, False, False, err);
+        Check('atomic commit no-clobber', ok, err);
+        ok := ReadWholeString(dest, got);
+        Check('atomic readback', ok and (got = 'hello world'),
+          'read ' + IntToStr(Length(got)) + ' B');
+        Check('atomic temp gone after commit', not EntryExists(tmpName),
+          tmpName + ' still exists');
+      end;
+
+      FillChar(a, SizeOf(a), 0);
+      a.Fd := -1;
+      ok := AtomicBegin(a, dest, err);
+      if ok then
+      begin
+        tmpName := a.TmpPath;
+        AtomicWrite(a, data[0], 11, err);
+        ok := AtomicCommit(a, False, False, err);
+        Check('atomic refuses existing output', (not ok) and (Pos('already exists', err) > 0), err);
+        Check('atomic old output kept', ReadWholeString(dest, got) and (got = 'hello world'), got);
+        Check('atomic temp gone after refused commit', not EntryExists(tmpName), tmpName);
+      end
+      else
+        Check('atomic begin (existing)', False, err);
+
+      FillChar(a, SizeOf(a), 0);
+      a.Fd := -1;
+      PutData('replaced!!!');
+      ok := AtomicBegin(a, dest, err);
+      if ok then
+      begin
+        AtomicWrite(a, data[0], 11, err);
+        ok := AtomicCommit(a, True, False, err);
+        Check('atomic force replace', ok, err);
+        Check('atomic replaced content', ReadWholeString(dest, got) and (got = 'replaced!!!'), got);
+      end
+      else
+        Check('atomic begin (force)', False, err);
+
+      FillChar(a, SizeOf(a), 0);
+      a.Fd := -1;
+      ok := AtomicBegin(a, dest, err);
+      if ok then
+      begin
+        tmpName := a.TmpPath;
+        AtomicWrite(a, data[0], 11, err);
+        AtomicAbort(a);
+        Check('atomic abort removes temp', not EntryExists(tmpName), tmpName);
+        Check('atomic abort keeps output', ReadWholeString(dest, got) and (got = 'replaced!!!'), got);
+      end
+      else
+        Check('atomic begin (abort)', False, err);
+    finally
+      fpUnlink(PChar(dest));
+      fpRmdir(PChar(dir));
+    end;
+  end;
+
+begin
+  passed := 0;
+  failed := 0;
+
+  Check('size 0', SizeIs('0', 0), '0');
+  Check('size 1K', SizeIs('1K', 1024), '1K');
+  Check('size 64m', SizeIs('64m', 64 * 1024 * 1024), '64m');
+  Check('size 256M', SizeIs('256M', 256 * 1024 * 1024), '256M');
+  Check('size 1G', SizeIs('1G', QWord(1024) * 1024 * 1024), '1G');
+  Check('size rejects empty', SizeRejected(''), 'empty');
+  Check('size rejects suffix only', SizeRejected('M'), 'M');
+  Check('size rejects decimal', SizeRejected('1.5M'), '1.5M');
+  Check('size rejects negative', SizeRejected('-1'), '-1');
+  Check('size rejects unknown suffix', SizeRejected('1X'), '1X');
+  Check('size rejects spaces', SizeRejected(' 1M') and SizeRejected('1M '), 'spaces');
+  Check('size rejects overflow', SizeRejected('18446744073709551615G'), 'overflow');
+
+  Check('name a plain', AOutputName('file') = 'file.lolz', AOutputName('file'));
+  Check('name a path', AOutputName('dir/file.bin') = 'file.bin.lolz', AOutputName('dir/file.bin'));
+  Check('name x strip', XOutputName('file.lolz') = 'file', XOutputName('file.lolz'));
+  Check('name x upper', XOutputName('dir/file.LOLZ') = 'file', XOutputName('dir/file.LOLZ'));
+  Check('name x other', XOutputName('file.bin') = 'file.bin.out', XOutputName('file.bin'));
+  Check('name x dot', XOutputName('.lolz') = '.lolz.out', XOutputName('.lolz'));
+  Check('name x double', XOutputName('a.lolz.lolz') = 'a.lolz', XOutputName('a.lolz.lolz'));
+
+  Check('json quote/backslash', JsonEscape('a"b\c') = 'a\"b\\c', JsonEscape('a"b\c'));
+  Check('json newline', JsonEscape('a'#10'b') = 'a\nb', JsonEscape('a'#10'b'));
+  Check('json control', JsonEscape(#1) = '\u0001', JsonEscape(#1));
+
+  Check('temp name ok', ParseLolyTempName('.loly-tmp-123-0', tmpPid, tmpSeq) and
+    (tmpPid = 123) and (tmpSeq = 0), '.loly-tmp-123-0');
+  Check('temp name reject missing seq', not ParseLolyTempName('.loly-tmp-123', tmpPid, tmpSeq), '');
+  Check('temp name reject alpha', not ParseLolyTempName('.loly-tmp-a-1', tmpPid, tmpSeq), '');
+  Check('temp name reject extra dash', not ParseLolyTempName('.loly-tmp-1-2-3', tmpPid, tmpSeq), '');
+  Check('temp name reject other prefix', not ParseLolyTempName('loly-tmp-1-2', tmpPid, tmpSeq), '');
+  Check('temp name reject suffix', not ParseLolyTempName('.loly-tmp-1-2.bak', tmpPid, tmpSeq), '');
+
+  AtomicChecks;
+
+  caps := loly_codec_capabilities;
+  p := loly_codec_version;
+  if p = nil then cv := 'unknown' else cv := string(AnsiString(p));
+  if not opts.Quiet then
+  begin
+    WriteLn('codec core: ', cv);
+    if caps = 0 then
+      WriteLn('codec checks: skipped (bootstrap stub; no codec implemented yet)')
+    else
+      WriteLn('codec capabilities: ', caps);
+    WriteLn('selftest: ', passed, ' checks passed, ', failed, ' failed');
+    Flush(Output);
+  end;
+  if failed > 0 then
+    Result := EXIT_FILE_ERROR
+  else
+    Result := EXIT_OK;
+end;
+
+{ ------------------------------------------------------------------------- }{ Entry point                                                                }
+{ ------------------------------------------------------------------------- }
+function RunCommand(const opts: TOptions): Integer;
+begin
+  if opts.Command = cmdSelftest then
+  begin
+    Result := RunSelftest(opts);
+    Exit;
+  end;
+  Result := RunFiles(opts);
+end;
+
+end.
