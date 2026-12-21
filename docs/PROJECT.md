@@ -16,6 +16,9 @@ Decisions (Wira, 2026-12-20):
   `ac6730b3041a3a05b62ec6a033e9447f7dc87171751c19704ee10d7eb0093cb6`).
 - Scratch data and per-WP work: `/mnt/IA_LAB/agentes/loly/work/`.
 - Versioning: **`x.y.z`** (SemVer style).
+- Scope: **lolz v22c4b only**. Reconstructing older lolz versions (`v21a7`, `v22b8o`,
+  `v19j`, etc.) is discarded/out of scope (Wira, 2026-12-21); streams from other versions
+  are cleanly rejected.
 
 ## Fidelity and improvement policy
 
@@ -223,7 +226,7 @@ are open (WP3).
   - `docs/re/fuzz-notes.md` + `tests/extra/`: differential fuzz tools, mutation fuzz,
     88 feature probes; found and fixed the type-0x3e `pc>=3` row bug in the refdec.
   - `WP14` follow-up and encoder implementation are the next work items; then legacy
-    CLI/CLS compatibility and older lolz versions if desired.
+    CLI/CLS compatibility (older lolz versions are out of scope, see decisions).
 
 ## References
 
