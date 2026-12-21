@@ -10,6 +10,22 @@ Version 0.2.0 ships prebuilt binaries: Linux and Windows x86_64 (encode + decode
 
 It works on raw lolz v22c4b streams (the format FreeArc uses with header=0): adaptive byte-renormalised rANS (not a range coder), LZ grammar with 16 match classes and cm0/cm1, detection/special models (DXT1/3/5, raw 8/16/24/32, o1 contexts), ldmf, and mtt0/mtt1 framing. The reverse-engineering specs, extracted tables, Python reference decoder/encoder and test corpus are in the repo.
 
+Status and disclaimer:
+
+- This is an ongoing work-in-progress, NOT a finished or guaranteed-stable project. Treat it as experimental software: keep backups and test on copies before relying on it.
+- I make no warranty and accept no responsibility for its use, misuse, or for any data loss or damage resulting from it. Use at your own risk.
+
+Planned / pending work for the future (ideas, not promises and no dates):
+
+- Folder/directory support: compress, extract, verify and list whole directory trees with a multi-file container (manifest with normalized paths/sizes/hashes, per-file streams first, optional solid mode later, safe path handling, filters, overwrite/merge rules, per-entry progress).
+- Split volumes (name.lly.001, .002, ...) whose concatenation remains a valid v22c4b stream, and streaming stdin/stdout plus a documented public library/API.
+- Encoder tuning: class 0/class 11 tokens, extra literal models, model-context knobs, better detector segmentation and special-model prices, ldmf command selection, benchmark-driven level presets.
+- Decoder performance: multithreaded decoding, SIMD/assembly hot paths, large-dictionary memory tuning, and more fuzz/sanitizer campaigns.
+- Windows CLS transfer worker/DLL for unarc.exe/Inno Setup, plus a real Windows 7/10/x86 VM test matrix and broader FreeArc integration tests.
+- Release engineering: reproducible/static builds, full per-platform CI, macOS coverage, optional signatures/attestations.
+- Optional non-v22c4b extensions (integrity/checksums, metadata, newer models) only as a separate container/layer or future format version so raw v22c4b compatibility stays intact.
+- Older lolz versions (v21a7, v22b8o, v19j, etc.) remain out of scope and are not planned.
+
 What "100%" means here (and what it doesn't):
 
 - Decoding is complete for v22c4b: byte-exact on all valid streams exercised (112 core fixtures, 17 large fixtures, differential fuzz and mutation tests; 0 violations). Original crash/hang bugs are deliberately not reproduced: -lm1..4/-rt1 streams are cleanly rejected and -dt0 streams decode exact even though the original decoder crashes on them.
