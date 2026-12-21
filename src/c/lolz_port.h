@@ -6,6 +6,12 @@
 #ifndef LOLZ_PORT_H
 #define LOLZ_PORT_H
 
+/* Homebrew GCC with -std=c99 hides POSIX extensions on macOS unless the
+   Darwin feature level is requested before system headers. */
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -121,6 +127,9 @@ static inline int lolz_num_cpus(void)
 #include <pthread.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
 
 typedef pthread_mutex_t lolz_mutex;
 typedef pthread_t lolz_thread;
@@ -167,6 +176,14 @@ static inline uint64_t lolz_mono_us(void)
 
 static inline int lolz_num_cpus(void)
 {
+#if defined(__APPLE__)
+    int ncpu = 1;
+    size_t len = sizeof(ncpu);
+    if (sysctlbyname("hw.ncpu", &ncpu, &len, NULL, 0) != 0 || ncpu < 1) {
+        return 1;
+    }
+    return ncpu;
+#else
     long n = sysconf(_SC_NPROCESSORS_ONLN);
     if (n < 1) {
         return 1;
@@ -175,6 +192,7 @@ static inline int lolz_num_cpus(void)
         return 0x7FFFFFFF;
     }
     return (int)n;
+#endif
 }
 
 #endif /* _WIN32 */
