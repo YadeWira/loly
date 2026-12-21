@@ -380,23 +380,205 @@ static void ldmb_cmd_emit(ldmf_enc_blob *b, ldmf_desc_state *d, int kind,
     }
 }
 
-int lolz_enc_ldmf_encode_blob(uint64_t total_size,
-                              const lolz_enc_ldmf_piece *pieces,
-                              size_t npieces, uint64_t dict_bytes,
-                              uint8_t **out_blob, size_t *out_len,
-                              lolz_ctx *ctx)
+typedef struct ldmf_ent {
+    uint64_t a;
+    uint64_t b;
+    uint64_t c;
+} ldmf_ent;
+
+static uint64_t ldmf_mix64(uint64_t x)
+{
+    x += 0x9E3779B97F4A7C15ULL;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31);
+}
+
+/* Approximate event bit cost in 1/4096 bit units (for choosing descriptor
+ * commands; only the ordering matters, not exact rANS byte counts). */
+static uint64_t ldmf_event_cost(const lolz_enc_evvec *v, size_t from)
+{
+    uint64_t total = 0u;
+    size_t i;
+    for (i = from; i < v->count; i++) {
+        const lolz_enc_event *e = &v->ev[i];
+        uint64_t bits = (uint64_t)e->bits;
+        uint32_t freq = (uint32_t)e->freq;
+        int64_t w;
+        if (freq <= 1u) {
+            w = (int64_t)bits * 4096;
+        } else if (freq == 2u) {
+            w = ((int64_t)bits - 1) * 4096;
+        } else if (freq == 3u) {
+            w = (int64_t)bits * 4096 - 6492;
+        } else {
+            uint32_t idx = freq >> 2;
+            if (idx > 8191u) {
+                idx = 8191u;
+            }
+            w = ((int64_t)bits - 15) * 4096 +
+                (int64_t)lolz_price_table_5e60[idx];
+        }
+        if (w < 0) {
+            w = 0;
+        }
+        total += (uint64_t)w;
+    }
+    return total;
+}
+
+static int ldmf_build_prev_chains(const ldmf_ent *ent, size_t n,
+                                  int64_t *prev_tri, int64_t *prev_b)
+{
+    size_t cap = 64u;
+    int64_t *slots;
+    size_t k;
+    while (cap < n * 2u + 1u) {
+        if (cap > ((~(size_t)0)) / 2u) {
+            return 0;
+        }
+        cap *= 2u;
+    }
+    slots = (int64_t *)malloc(cap * sizeof(int64_t));
+    if (slots == NULL) {
+        return 0;
+    }
+    {
+        size_t i;
+        for (i = 0u; i < cap; i++) {
+            slots[i] = -1;
+        }
+    }
+    if (prev_tri != NULL) {
+        for (k = 0u; k < n; k++) {
+            uint64_t h = ldmf_mix64(ent[k].a ^
+                                    ldmf_mix64(ent[k].b) ^
+                                    ldmf_mix64(ent[k].c));
+            size_t pos = (size_t)(h & (uint64_t)(cap - 1u));
+            for (;;) {
+                int64_t j = slots[pos];
+                if (j < 0 ||
+                    (ent[(size_t)j].a == ent[k].a &&
+                     ent[(size_t)j].b == ent[k].b &&
+                     ent[(size_t)j].c == ent[k].c)) {
+                    prev_tri[k] = j;
+                    slots[pos] = (int64_t)k;
+                    break;
+                }
+                pos = (pos + 1u) & (cap - 1u);
+            }
+        }
+    }
+    {
+        size_t i;
+        for (i = 0u; i < cap; i++) {
+            slots[i] = -1;
+        }
+    }
+    if (prev_b != NULL) {
+        for (k = 0u; k < n; k++) {
+            uint64_t h = ldmf_mix64(ent[k].b);
+            size_t pos = (size_t)(h & (uint64_t)(cap - 1u));
+            for (;;) {
+                int64_t j = slots[pos];
+                if (j < 0 || ent[(size_t)j].b == ent[k].b) {
+                    prev_b[k] = j;
+                    slots[pos] = (int64_t)k;
+                    break;
+                }
+                pos = (pos + 1u) & (cap - 1u);
+            }
+        }
+    }
+    free(slots);
+    return 1;
+}
+
+/* Emit one descriptor command on a backup/restore trial basis. */
+static int ldmf_try_cmd(ldmf_enc_blob *b, ldmf_desc_state *d,
+                        uint16_t *backup, ldmf_desc_state *dsave,
+                        size_t ev0, uint64_t *cost_out,
+                        int kind, uint64_t a, uint64_t bb, uint64_t c,
+                        uint32_t arg, uint32_t arg2)
+{
+    int bf = b->failed;
+    int ef = b->ev.failed;
+    memcpy(backup, b->M, (size_t)LOLZ_LDMF_MODEL_BYTES);
+    *dsave = *d;
+    ldmb_cmd_emit(b, d, kind, a, bb, c, arg, arg2);
+    if (b->failed || b->ev.failed) {
+        memcpy(b->M, backup, (size_t)LOLZ_LDMF_MODEL_BYTES);
+        b->ev.count = ev0;
+        b->ev.failed = ef;
+        b->failed = bf;
+        *d = *dsave;
+        return 0;
+    }
+    *cost_out = ldmf_event_cost(&b->ev, ev0);
+    memcpy(b->M, backup, (size_t)LOLZ_LDMF_MODEL_BYTES);
+    b->ev.count = ev0;
+    b->ev.failed = ef;
+    b->failed = bf;
+    *d = *dsave;
+    return 1;
+}
+
+/* Trial-encode m regular entries starting at k and return the total cost.
+ * For long runs only a sample is simulated and the average is extrapolated. */
+static int ldmf_try_regular_span(ldmf_enc_blob *b, ldmf_desc_state *d,
+                                 uint16_t *backup, ldmf_desc_state *dsave,
+                                 size_t ev0, const ldmf_ent *ent,
+                                 size_t k, uint32_t m, uint64_t *cost_out)
+{
+    int bf = b->failed;
+    int ef = b->ev.failed;
+    uint32_t sample = (m < 4u) ? m : 4u;
+    uint32_t t;
+    uint64_t total = 0u;
+    memcpy(backup, b->M, (size_t)LOLZ_LDMF_MODEL_BYTES);
+    *dsave = *d;
+    for (t = 0u; t < sample; t++) {
+        size_t e0 = b->ev.count;
+        ldmb_cmd_emit(b, d, 0, ent[k + t].a, ent[k + t].b,
+                      ent[k + t].c, 0u, 0u);
+        if (b->failed || b->ev.failed) {
+            memcpy(b->M, backup, (size_t)LOLZ_LDMF_MODEL_BYTES);
+            b->ev.count = ev0;
+            b->ev.failed = ef;
+            b->failed = bf;
+            *d = *dsave;
+            return 0;
+        }
+        total += ldmf_event_cost(&b->ev, e0);
+    }
+    if (m > sample && sample > 0u) {
+        uint64_t avg = total / (uint64_t)sample;
+        total += avg * (uint64_t)(m - sample);
+    }
+    memcpy(b->M, backup, (size_t)LOLZ_LDMF_MODEL_BYTES);
+    b->ev.count = ev0;
+    b->ev.failed = ef;
+    b->failed = bf;
+    *d = *dsave;
+    *cost_out = total;
+    return 1;
+}
+
+static int ldmf_encode_entries(uint64_t total_size, const ldmf_ent *ent,
+                               size_t nent, int hint, int optimize,
+                               uint8_t **out_blob, size_t *out_len,
+                               lolz_ctx *ctx)
 {
     ldmf_enc_blob b;
     ldmf_desc_state d;
-    uint64_t hint;
     uint64_t f4;
-    uint64_t base = 0u;
-    uint64_t prev_dest_end = 0u;
-    uint64_t prev_src_end = 0u;
-    int first = 1;
-    size_t i;
     uint8_t *blob = NULL;
     size_t blob_len = 0u;
+    size_t k;
+    int64_t *prev_tri = NULL;
+    int64_t *prev_b = NULL;
+    uint16_t *backup = NULL;
+    int ok = 0;
 
     *out_blob = NULL;
     *out_len = 0u;
@@ -411,79 +593,186 @@ int lolz_enc_ldmf_encode_blob(uint64_t total_size,
     }
     lolz_ldmf_template_build(b.M);
 
-    hint = (npieces > 0u) ? 1u : 0u;
     if (total_size == 0u) {
         f4 = 0u;
     } else {
         uint32_t bl = lolz_bitlen64(total_size);
         f4 = (bl > 16u) ? (uint64_t)(bl - 16u) : 0u;
     }
-
-    ldmb_f_2dc90(&b, 0xC25C0u, 0u, hint, 0xFFFu);
-    ldmb_f_2dc90(&b, 0xC25C0u, 0u, hint, 0xFFFu);
-    ldmb_f_2dc90(&b, 0xC25C0u, 0u, hint, 0xFFFu);
+    ldmb_f_2dc90(&b, 0xC25C0u, 0u, (uint64_t)(hint ? 1u : 0u), 0xFFFu);
+    ldmb_f_2dc90(&b, 0xC25C0u, 0u, (uint64_t)(hint ? 1u : 0u), 0xFFFu);
+    ldmb_f_2dc90(&b, 0xC25C0u, 0u, (uint64_t)(hint ? 1u : 0u), 0xFFFu);
     ldmb_f_2eab0(&b, 0x123890u, f4);
+    if (b.failed) {
+        goto done;
+    }
 
-    if (npieces == 0u) {
-        ldmb_cmd_emit(&b, &d, 0, total_size, 0u, 0u, 0u, 0u);
-        ldmb_cmd_emit(&b, &d, 3, 0u, 0u, 0u, 0u, 0u);
-    } else {
-        for (i = 0; i < npieces; i++) {
-            uint64_t dest = pieces[i].dest;
-            uint64_t src = pieces[i].src;
-            uint64_t len = (uint64_t)pieces[i].len;
-            uint64_t a;
-            uint64_t bb;
-            if (len == 0u || len > 65535u) {
-                ldmb_fail(&b, "bad ldmf piece length");
-                break;
-            }
-            if (!first && dest < prev_dest_end) {
-                ldmb_fail(&b, "ldmf destinations overlap/out of order");
-                break;
-            }
-            if (!first && src < prev_src_end) {
-                ldmb_fail(&b, "ldmf sources overlap/out of order");
-                break;
-            }
-            if (src + len > dest) {
-                ldmb_fail(&b, "ldmf source overlaps destination");
-                break;
-            }
-            if (dest > total_size || len > total_size - dest) {
-                ldmb_fail(&b, "ldmf destination beyond chunk");
-                break;
-            }
-            if (src > dest || dest - src <= dict_bytes) {
-                ldmb_fail(&b, "ldmf match is not outside dictionary");
-                break;
-            }
-            a = src - base;
-            bb = dest - src - dict_bytes;
-            ldmb_cmd_emit(&b, &d, 0, a, bb, len, 0u, 0u);
-            base += a;
-            prev_dest_end = dest + len;
-            prev_src_end = src + len;
-            first = 0;
+    if (optimize && nent > 1u) {
+        prev_tri = (int64_t *)malloc(nent * sizeof(int64_t));
+        prev_b = (int64_t *)malloc(nent * sizeof(int64_t));
+        backup = (uint16_t *)malloc((size_t)LOLZ_LDMF_MODEL_BYTES);
+        if (prev_tri == NULL || prev_b == NULL || backup == NULL) {
+            lolz_fail(ctx, LOLY_ERR_INTERNAL, "out of memory");
+            goto done;
         }
-        if (!b.failed) {
-            uint64_t close_a = total_size - base;
-            ldmb_cmd_emit(&b, &d, 0, close_a, 0u, 0u, 0u, 0u);
-            ldmb_cmd_emit(&b, &d, 3, 0u, 0u, 0u, 0u, 0u);
+        if (!ldmf_build_prev_chains(ent, nent, prev_tri, prev_b)) {
+            lolz_fail(ctx, LOLY_ERR_INTERNAL, "out of memory");
+            goto done;
         }
     }
 
+    k = 0u;
+    while (k < nent) {
+        if (!optimize || prev_tri == NULL) {
+            ldmb_cmd_emit(&b, &d, 0, ent[k].a, ent[k].b, ent[k].c,
+                          0u, 0u);
+            if (b.failed) {
+                goto done;
+            }
+            k++;
+            continue;
+        }
+        {
+            uint64_t reg_cost = 0u;
+            uint64_t cb_cost = 0u;
+            uint64_t run_cost = 0u;
+            uint64_t span_cost = 0u;
+            int have_cb = 0;
+            int have_run = 0;
+            int64_t j;
+            uint32_t run_m = 0u;
+            size_t run_j = 0u;
+            uint32_t run_piv = 0u;
+            uint32_t cb_piv = 0u;
+            ldmf_desc_state dsave;
+            size_t ev0 = b.ev.count;
+            uint32_t best_choice = 0u; /* 0 regular, 1 copyB, 2 run */
+
+            if (!ldmf_try_cmd(&b, &d, backup, &dsave, ev0, &reg_cost,
+                              0, ent[k].a, ent[k].b, ent[k].c, 0u,
+                              0u)) {
+                goto done;
+            }
+            /* copy-B candidate: nearest previous entry with equal B. */
+            j = prev_b[k];
+            if (j >= 0 && (uint64_t)k - (uint64_t)j <= 65535u) {
+                cb_piv = (uint32_t)(k - (size_t)j - 1u);
+                if (!ldmf_try_cmd(&b, &d, backup, &dsave, ev0,
+                                  &cb_cost, 1, ent[k].a, ent[k].b,
+                                  ent[k].c, cb_piv, 0u)) {
+                    goto done;
+                }
+                have_cb = 1;
+            }
+            /* Run candidate: longest contiguous repeat of previous entries.
+             * The run count is encoded by f_2eab0 (0..343), so m <= 344. */
+            j = prev_tri[k];
+            {
+                int tries = 0;
+                while (j >= 0 && (uint64_t)k - (uint64_t)j <= 65535u &&
+                       tries < 256) {
+                    uint32_t lim = 344u;
+                    uint32_t m = 0u;
+                    uint32_t nonov = (uint32_t)(k - (size_t)j);
+                    if (lim > (uint32_t)(nent - k)) {
+                        lim = (uint32_t)(nent - k);
+                    }
+                    if (lim > nonov) {
+                        lim = nonov;
+                    }
+                    while (m < lim &&
+                           ent[(size_t)j + m].a == ent[k + m].a &&
+                           ent[(size_t)j + m].b == ent[k + m].b &&
+                           ent[(size_t)j + m].c == ent[k + m].c) {
+                        m++;
+                    }
+                    if (m > run_m ||
+                        (m == run_m && m > 0u &&
+                         (size_t)j > run_j)) {
+                        run_m = m;
+                        run_j = (size_t)j;
+                    }
+                    j = prev_tri[(size_t)j];
+                    tries++;
+                }
+            }
+            if (run_m >= 1u) {
+                run_piv = (uint32_t)(k - run_j - 1u);
+                if (!ldmf_try_cmd(&b, &d, backup, &dsave, ev0,
+                                  &run_cost, 2, ent[k].a, ent[k].b,
+                                  ent[k].c, run_m - 1u, run_piv)) {
+                    goto done;
+                }
+                if (run_m == 1u) {
+                    have_run = 1;
+                } else {
+                    if (!ldmf_try_regular_span(&b, &d, backup, &dsave,
+                                               ev0, ent, k, run_m,
+                                               &span_cost)) {
+                        goto done;
+                    }
+                    if (run_cost < span_cost) {
+                        have_run = 1;
+                    }
+                }
+            }
+            if (have_run && (run_m > 1u ||
+                             !have_cb || run_cost < cb_cost)) {
+                if (run_m > 1u || run_cost <= reg_cost) {
+                    best_choice = 2u;
+                }
+            }
+            if (best_choice == 0u && have_cb && cb_cost < reg_cost) {
+                best_choice = 1u;
+            }
+            if (best_choice == 2u) {
+                ldmb_cmd_emit(&b, &d, 2, ent[k].a, ent[k].b, ent[k].c,
+                              run_m - 1u, run_piv);
+                if (b.failed) {
+                    goto done;
+                }
+                d.prev_a = ent[k + run_m - 1u].a;
+                d.prev_b = ent[k + run_m - 1u].b;
+                d.prev_c = ent[k + run_m - 1u].c;
+                k += run_m;
+            } else if (best_choice == 1u) {
+                ldmb_cmd_emit(&b, &d, 1, ent[k].a, ent[k].b, ent[k].c,
+                              cb_piv, 0u);
+                if (b.failed) {
+                    goto done;
+                }
+                k++;
+            } else {
+                ldmb_cmd_emit(&b, &d, 0, ent[k].a, ent[k].b, ent[k].c,
+                              0u, 0u);
+                if (b.failed) {
+                    goto done;
+                }
+                k++;
+            }
+        }
+    }
+    if (!b.failed) {
+        ldmb_cmd_emit(&b, &d, 3, 0u, 0u, 0u, 0u, 0u);
+    }
     if (!b.failed) {
         blob_len = lolz_enc_rans_flush(&b.ev, &blob);
         if (blob == NULL || blob_len == 0u) {
             free(blob);
             blob = NULL;
-            ldmb_fail(&b, "ldmf blob rANS flush failed");
+            lolz_fail(ctx, LOLY_ERR_INTERNAL, "ldmf blob rANS flush failed");
+            goto done;
         }
+        ok = 1;
     }
+
+done:
+    free(prev_tri);
+    free(prev_b);
+    free(backup);
     lolz_enc_evvec_free(&b.ev);
     free(b.M);
-    if (b.failed || blob == NULL) {
+    if (!ok) {
         free(blob);
         if (ctx != NULL && !ctx->failed) {
             (void)lolz_fail(ctx, LOLY_ERR_INTERNAL,
@@ -493,6 +782,128 @@ int lolz_enc_ldmf_encode_blob(uint64_t total_size,
     }
     *out_blob = blob;
     *out_len = blob_len;
+    return 1;
+}
+
+int lolz_enc_ldmf_encode_blob(uint64_t total_size,
+                              const lolz_enc_ldmf_piece *pieces,
+                              size_t npieces, uint64_t dict_bytes,
+                              uint8_t **out_blob, size_t *out_len,
+                              lolz_ctx *ctx)
+{
+    ldmf_ent *ent = NULL;
+    size_t nent;
+    size_t i;
+    uint64_t base = 0u;
+    uint64_t prev_dest_end = 0u;
+    uint64_t prev_src_end = 0u;
+    int first = 1;
+    uint8_t *blob0 = NULL;
+    size_t len0 = 0u;
+    uint8_t *blob1 = NULL;
+    size_t len1 = 0u;
+    int ok = 0;
+
+    *out_blob = NULL;
+    *out_len = 0u;
+    if (npieces > ((~(size_t)0) / sizeof(ldmf_ent)) - 1u) {
+        return lolz_fail(ctx, LOLY_ERR_INTERNAL, "ldmf piece overflow");
+    }
+    nent = npieces + 1u;
+    ent = (ldmf_ent *)malloc(nent * sizeof(ldmf_ent));
+    if (ent == NULL) {
+        return lolz_fail(ctx, LOLY_ERR_INTERNAL, "out of memory");
+    }
+    for (i = 0u; i < npieces; i++) {
+        uint64_t dest = pieces[i].dest;
+        uint64_t src = pieces[i].src;
+        uint64_t len = (uint64_t)pieces[i].len;
+        uint64_t a;
+        uint64_t bb;
+        if (len == 0u || len > 65535u) {
+            lolz_fail(ctx, LOLY_ERR_INTERNAL, "bad ldmf piece length");
+            goto done;
+        }
+        if (!first && dest < prev_dest_end) {
+            lolz_fail(ctx, LOLY_ERR_INTERNAL,
+                      "ldmf destinations overlap/out of order");
+            goto done;
+        }
+        if (!first && src < prev_src_end) {
+            lolz_fail(ctx, LOLY_ERR_INTERNAL,
+                      "ldmf sources overlap/out of order");
+            goto done;
+        }
+        if (src + len > dest) {
+            lolz_fail(ctx, LOLY_ERR_INTERNAL,
+                      "ldmf source overlaps destination");
+            goto done;
+        }
+        if (dest > total_size || len > total_size - dest) {
+            lolz_fail(ctx, LOLY_ERR_INTERNAL,
+                      "ldmf destination beyond chunk");
+            goto done;
+        }
+        if (src > dest || dest - src <= dict_bytes) {
+            lolz_fail(ctx, LOLY_ERR_INTERNAL,
+                      "ldmf match is not outside dictionary");
+            goto done;
+        }
+        a = src - base;
+        bb = dest - src - dict_bytes;
+        ent[i].a = a;
+        ent[i].b = bb;
+        ent[i].c = len;
+        base += a;
+        prev_dest_end = dest + len;
+        prev_src_end = src + len;
+        first = 0;
+    }
+    ent[npieces].a = total_size - base;
+    ent[npieces].b = 0u;
+    ent[npieces].c = 0u;
+    if (!ldmf_encode_entries(total_size, ent, nent, (npieces > 0u) ? 1 : 0,
+                             0, &blob0, &len0, ctx)) {
+        goto done;
+    }
+    if (nent > 1u) {
+        if (!ldmf_encode_entries(total_size, ent, nent,
+                                 (npieces > 0u) ? 1 : 0, 1, &blob1, &len1,
+                                 ctx)) {
+            goto done;
+        }
+        if (len1 < len0) {
+            free(blob0);
+            *out_blob = blob1;
+            *out_len = len1;
+            blob0 = NULL;
+            blob1 = NULL;
+        } else {
+            free(blob1);
+            *out_blob = blob0;
+            *out_len = len0;
+            blob0 = NULL;
+        }
+        blob1 = NULL;
+        ok = 1;
+    } else {
+        *out_blob = blob0;
+        *out_len = len0;
+        blob0 = NULL;
+        ok = 1;
+    }
+
+done:
+    free(ent);
+    free(blob0);
+    free(blob1);
+    if (!ok) {
+        if (ctx != NULL && !ctx->failed) {
+            (void)lolz_fail(ctx, LOLY_ERR_INTERNAL,
+                            "ldmf blob encoding failed");
+        }
+        return 0;
+    }
     return 1;
 }
 
@@ -656,6 +1067,7 @@ int lolz_enc_ldmf_find_matches(const uint8_t *data, size_t len,
     size_t mcap = 0u;
     size_t i = 0u;
     uint64_t last_src_end = 0u;
+    uint64_t last_dest_end = 0u;
     unsigned mem_eff;
     size_t progress_next = 65536u;
     int ok = 0;
@@ -703,67 +1115,119 @@ int lolz_enc_ldmf_find_matches(const uint8_t *data, size_t len,
         return lolz_fail(ctx, LOLY_ERR_INTERNAL, "out of memory");
     }
 
-    while (i + 16u <= len) {
-        size_t prev = 0u;
-        int found = ldmf_ht_access(&ht, data, len, i, 0, &prev);
-        int matched = 0;
-
-        if (found && (uint64_t)(i - prev) > dict_bytes &&
-            (uint64_t)prev >= last_src_end) {
-            size_t maxl = len - i;
-            size_t dist = i - prev;
-            size_t l;
-            if (dist < maxl) {
-                maxl = dist;
-            }
-            if ((uint64_t)maxl >= (uint64_t)min_len) {
-                l = ldmf_lcp(data, prev, i, maxl);
-                if ((uint64_t)l >= (uint64_t)min_len) {
-                    lolz_enc_ldmf_match *nm;
-                    if (nmatch == mcap) {
-                        size_t ncap = (mcap == 0u) ? 16u : mcap * 2u;
-                        lolz_enc_ldmf_match *tmp;
-                        if (ncap < mcap ||
-                            ncap > ((~(size_t)0) /
-                                    sizeof(lolz_enc_ldmf_match))) {
-                            ldmf_ht_free(&ht);
-                            free(matches);
-                            return lolz_fail(ctx, LOLY_ERR_INTERNAL,
-                                             "ldmf match list overflow");
-                        }
-                        tmp = (lolz_enc_ldmf_match *)realloc(
-                            matches, ncap * sizeof(lolz_enc_ldmf_match));
-                        if (tmp == NULL) {
-                            ldmf_ht_free(&ht);
-                            free(matches);
-                            return lolz_fail(ctx, LOLY_ERR_INTERNAL,
-                                             "out of memory");
-                        }
-                        matches = tmp;
-                        mcap = ncap;
+    {
+        size_t mask = step - 1u;
+        while (i + 16u <= len) {
+            uint64_t h = ldmf_hash16(data + i);
+            if ((size_t)(h & (uint64_t)mask) == 0u) {
+                size_t prev = 0u;
+                int found = ldmf_ht_access(&ht, data, len, i, 0, &prev);
+                int matched = 0;
+                if (found && (uint64_t)(i - prev) > dict_bytes &&
+                    (uint64_t)prev >= last_src_end) {
+                    size_t maxl = len - i;
+                    size_t dist = i - prev;
+                    size_t l;
+                    if (dist < maxl) {
+                        maxl = dist;
                     }
-                    nm = &matches[nmatch];
-                    nm->dest = (uint64_t)i;
-                    nm->src = (uint64_t)prev;
-                    nm->len = (uint64_t)l;
-                    nmatch++;
-                    last_src_end = (uint64_t)prev + (uint64_t)l;
-                    /* Index grid points inside the copied span. */
-                    {
-                        size_t j;
-                        for (j = i + step; j < i + l; j += step) {
-                            if (j + 16u <= len) {
-                                (void)ldmf_ht_access(&ht, data, len, j, 1,
-                                                     NULL);
+                    if ((uint64_t)maxl >= (uint64_t)min_len) {
+                        l = ldmf_lcp(data, prev, i, maxl);
+                        if ((uint64_t)l >= (uint64_t)min_len) {
+                            lolz_enc_ldmf_match *nm;
+                            size_t back = 0u;
+                            size_t maxback = 0u;
+                            if (l < dist) {
+                                maxback = dist - l;
+                                if ((uint64_t)i > last_dest_end) {
+                                    size_t d = (size_t)((uint64_t)i -
+                                                        last_dest_end);
+                                    if (d < maxback) {
+                                        maxback = d;
+                                    }
+                                } else {
+                                    maxback = 0u;
+                                }
+                                if (maxback > 0u) {
+                                    if ((uint64_t)prev > last_src_end) {
+                                        size_t s2 = (size_t)(
+                                            (uint64_t)prev - last_src_end);
+                                        if (s2 < maxback) {
+                                            maxback = s2;
+                                        }
+                                    } else {
+                                        maxback = 0u;
+                                    }
+                                }
                             }
+                            while (back < maxback &&
+                                   data[i - back - 1u] ==
+                                       data[prev - back - 1u]) {
+                                back++;
+                            }
+                            if (nmatch == mcap) {
+                                size_t ncap = (mcap == 0u) ? 16u : mcap * 2u;
+                                lolz_enc_ldmf_match *tmp;
+                                if (ncap < mcap ||
+                                    ncap > ((~(size_t)0) /
+                                            sizeof(lolz_enc_ldmf_match))) {
+                                    ldmf_ht_free(&ht);
+                                    free(matches);
+                                    return lolz_fail(ctx, LOLY_ERR_INTERNAL,
+                                                     "ldmf match list overflow");
+                                }
+                                tmp = (lolz_enc_ldmf_match *)realloc(
+                                    matches,
+                                    ncap * sizeof(lolz_enc_ldmf_match));
+                                if (tmp == NULL) {
+                                    ldmf_ht_free(&ht);
+                                    free(matches);
+                                    return lolz_fail(ctx, LOLY_ERR_INTERNAL,
+                                                     "out of memory");
+                                }
+                                matches = tmp;
+                                mcap = ncap;
+                            }
+                            nm = &matches[nmatch];
+                            nm->dest = (uint64_t)(i - back);
+                            nm->src = (uint64_t)(prev - back);
+                            nm->len = (uint64_t)(l + back);
+                            nmatch++;
+                            last_src_end = (uint64_t)prev + (uint64_t)l;
+                            last_dest_end = (uint64_t)i + (uint64_t)l;
+                            {
+                                size_t j;
+                                size_t span_end = i + l;
+                                for (j = i + 1u;
+                                     j + 16u <= span_end &&
+                                     j + 16u <= len;
+                                     j++) {
+                                    uint64_t hj = ldmf_hash16(data + j);
+                                    if ((size_t)(hj & (uint64_t)mask) == 0u) {
+                                        (void)ldmf_ht_access(&ht, data, len,
+                                                             j, 1, NULL);
+                                    }
+                                }
+                            }
+                            i += l;
+                            matched = 1;
                         }
                     }
-                    i += l;
-                    matched = 1;
                 }
+                if (matched) {
+                    if (i >= progress_next) {
+                        progress_next = i + 65536u;
+                        if (!lolz_progress(ctx, LOLY_STAGE_ENCODE)) {
+                            ldmf_ht_free(&ht);
+                            free(matches);
+                            return 0;
+                        }
+                    }
+                    continue;
+                }
+                (void)ldmf_ht_access(&ht, data, len, i, 1, NULL);
             }
-        }
-        if (matched) {
+            i++;
             if (i >= progress_next) {
                 progress_next = i + 65536u;
                 if (!lolz_progress(ctx, LOLY_STAGE_ENCODE)) {
@@ -771,17 +1235,6 @@ int lolz_enc_ldmf_find_matches(const uint8_t *data, size_t len,
                     free(matches);
                     return 0;
                 }
-            }
-            continue;
-        }
-        (void)ldmf_ht_access(&ht, data, len, i, 1, NULL);
-        i += step;
-        if (i >= progress_next) {
-            progress_next = i + 65536u;
-            if (!lolz_progress(ctx, LOLY_STAGE_ENCODE)) {
-                ldmf_ht_free(&ht);
-                free(matches);
-                return 0;
             }
         }
     }

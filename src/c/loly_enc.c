@@ -30,8 +30,8 @@
  *     minimum match length 1<<N; --ldmf-memory scales the finder hash budget;
  *     --ldmf-parser selects finder grid density (clamped by memory).
  *   - Internal env hooks (LOLY_ENC_FORCE_TYPE/FORCE_AUX/GM/DMX/DMY/
- *     MATCH_MIN/NO_LZ/NO_RAW_FALLBACK/CHUNK_MAX/PARSER/CHAIN/MATCH_LENS)
- *     exist only for verification.
+ *     BM/BC/BLL/BLR/BLO/MATCH_MIN/NO_LZ/NO_RAW_FALLBACK/CHUNK_MAX/PARSER/
+ *     CHAIN/MATCH_LENS) exist only for verification.
  * cm defaults to 1 for the CLI; the internal stream encoder also supports
  * cm=0 (exercised by the codec test harness).
  */
@@ -390,6 +390,11 @@ static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
     cfg->gm = 2;
     cfg->dmX = 0;
     cfg->dmY = 0;
+    cfg->bm = 4;
+    cfg->bc = 4;
+    cfg->bll = 8;
+    cfg->blr = 4;
+    cfg->blo = 8;
     cfg->force_type = -1;
     cfg->force_aux = -1;
     cfg->match_min = -1;
@@ -421,6 +426,31 @@ static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
         v = getenv("LOLY_ENC_DMY");
         if (v != NULL && *v != '\0') {
             cfg->dmY = atoi(v);
+        }
+        v = getenv("LOLY_ENC_BM");
+        if (v != NULL && *v != '\0') {
+            int x = atoi(v);
+            cfg->bm = (x < 0) ? 0 : ((x > 6) ? 6 : x);
+        }
+        v = getenv("LOLY_ENC_BC");
+        if (v != NULL && *v != '\0') {
+            int x = atoi(v);
+            cfg->bc = (x < 0) ? 0 : ((x > 6) ? 6 : x);
+        }
+        v = getenv("LOLY_ENC_BLL");
+        if (v != NULL && *v != '\0') {
+            int x = atoi(v);
+            cfg->bll = (x < 0) ? 0 : ((x > 8) ? 8 : x);
+        }
+        v = getenv("LOLY_ENC_BLR");
+        if (v != NULL && *v != '\0') {
+            int x = atoi(v);
+            cfg->blr = (x < 0) ? 0 : ((x > 6) ? 6 : x);
+        }
+        v = getenv("LOLY_ENC_BLO");
+        if (v != NULL && *v != '\0') {
+            int x = atoi(v);
+            cfg->blo = (x < 0) ? 0 : ((x > 8) ? 8 : x);
         }
         v = getenv("LOLY_ENC_MATCH_MIN");
         if (v != NULL && *v != '\0') {

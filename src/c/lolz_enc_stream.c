@@ -113,7 +113,11 @@ static void build_settings_header(uint8_t hdr9[9], const lolz_enc_cfg *cfg,
                                   int mtt, int mt_count)
 {
     uint32_t mt_nib = (mt_count > 1) ? ((uint32_t)(mt_count - 1) & 0xFu) : 0u;
-    uint32_t w0 = 4u | (4u << 4) | (8u << 8) | (4u << 12) | (8u << 16) |
+    uint32_t w0 = (((uint32_t)cfg->bm) & 0xFu) |
+                  ((((uint32_t)cfg->bc) & 0xFu) << 4) |
+                  ((((uint32_t)cfg->bll) & 0xFu) << 8) |
+                  ((((uint32_t)cfg->blr) & 0xFu) << 12) |
+                  ((((uint32_t)cfg->blo) & 0xFu) << 16) |
                   (2u << 20) |
                   ((((uint32_t)cfg->dmY) & 7u) << 23) |
                   ((((uint32_t)cfg->dmX) & 7u) << 26) | (1u << 29) |
@@ -723,6 +727,7 @@ typedef struct enc_thread_result {
     size_t Hlen;
     uint8_t *blob;
     size_t blob_len;
+    int ldmf_needed;
     uint64_t max_record;
     enc_run_stats rs;
 } enc_thread_result;
@@ -942,7 +947,8 @@ static int encode_thread_stream(lolz_ctx *c, const uint8_t *input, size_t len,
     lolz_enc_ldmf_plan_init(&plan);
 
     if (!lolz_enc_state_init(&st, cfg->cm, cfg->dict_field, cfg->gm,
-                             cfg->dmX, cfg->dmY, c)) {
+                             cfg->dmX, cfg->dmY, cfg->bm, cfg->bc,
+                             cfg->bll, cfg->blr, cfg->blo, c)) {
         goto done;
     }
     if (ldmf_on) {
@@ -1083,6 +1089,9 @@ static int encode_thread_stream(lolz_ctx *c, const uint8_t *input, size_t len,
     out->Hlen = Hlen;
     out->blob = blob;
     out->blob_len = blob_len;
+    /* Only streams that carry at least one long-distance piece need an
+     * ldmf blob; if no stream does, the caller turns the header bit off. */
+    out->ldmf_needed = (ldmf_on && plan.npieces > 0u) ? 1 : 0;
     out->max_record = max_record;
     out->rs = rs;
     H = NULL;
@@ -1406,6 +1415,21 @@ static int encode_mtt0(const uint8_t *input, size_t len,
     if (!lolz_progress(c, LOLY_STAGE_OUTPUT)) {
         goto done;
     }
+    if (ldmf_on) {
+        int any_ldmf = 0;
+        for (t = 0; t < S; t++) {
+            if (res[t].ldmf_needed) {
+                any_ldmf = 1;
+                break;
+            }
+        }
+        if (!any_ldmf) {
+            /* No stream has any long-distance piece: omit the ldmf bit and
+             * per-stream blobs entirely (identical token payloads). */
+            ldmf_on = 0;
+            cfg.ldmf = 0;
+        }
+    }
     build_settings_header(hdr9, &cfg, 0, S);
     if (!lolz_out_bytes(c, hdr9, 9u)) {
         goto done;
@@ -1547,7 +1571,8 @@ static int encode_mtt1_one_block(lolz_ctx *c, const uint8_t *bdata,
     lolz_enc_hdr_state_init(&hs, hdr_model);
 
     if (!lolz_enc_state_init(&st, cfg->cm, cfg->dict_field, cfg->gm,
-                             cfg->dmX, cfg->dmY, c)) {
+                             cfg->dmX, cfg->dmY, cfg->bm, cfg->bc,
+                             cfg->bll, cfg->blr, cfg->blo, c)) {
         goto done;
     }
     if (!lolz_enc_matcher_init(&m, bdata, blen, st.dict_bytes,
@@ -2021,69 +2046,123 @@ int lolz_enc_stream_encode(const uint8_t *input, size_t len,
     {
         lolz_enc_cfg cg = *cfg;
         lolz_enc_cfg co = *cfg;
-        enc_buf out_g;
-        enc_buf out_o;
-        enc_run_stats rs_g;
-        enc_run_stats rs_o;
-        uint64_t blocks_g = 0u;
-        uint64_t blocks_o = 0u;
-        const enc_buf *win;
-        uint64_t win_blocks;
+        lolz_enc_cfg ct = *cfg;
+        enc_buf best;
+        enc_buf tmp;
+        enc_run_stats best_rs;
+        enc_run_stats tmp_rs;
+        uint64_t best_blocks = 0u;
+        uint64_t tmp_blocks = 0u;
+        int best_parser;
+        int all_raw;
+        int tune_model;
+        uint32_t passes;
 
+        buf_init(&best);
+        best_rs.chunks = 0u;
+        best_rs.raw_chunks = 0u;
+        tune_model = (cfg->bm != 0 || cfg->bc != 0 || cfg->bll != 4 ||
+                      cfg->blr != 4 || cfg->blo != 8);
+        passes = tune_model ? 3u : 2u;
         cg.parser_mode = LOLZ_ENC_PARSER_GREEDY;
         co.parser_mode = LOLZ_ENC_PARSER_OPTIMAL;
-        rs_g.chunks = 0u;
-        rs_g.raw_chunks = 0u;
-        rs_o.chunks = 0u;
-        rs_o.raw_chunks = 0u;
+        tmp_rs.chunks = 0u;
+        tmp_rs.raw_chunks = 0u;
         c->progress_pass = 1u;
-        c->progress_pass_count = 2u;
+        c->progress_pass_count = passes;
         c->processed_input = 0u;
-        if (!capture_run(input, len, &cg, c, &out_g, &blocks_g, &rs_g)) {
+        if (!capture_run(input, len, &cg, c, &tmp, &tmp_blocks, &tmp_rs)) {
             return 0;
         }
         if (len == 0u ||
-            (rs_g.chunks > 0u && rs_g.raw_chunks == rs_g.chunks)) {
+            (tmp_rs.chunks > 0u && tmp_rs.raw_chunks == tmp_rs.chunks)) {
             /* Greedy already fell back to raw for every chunk: skip the
              * expensive optimal parse (identical-or-worse guard). */
             c->progress_pass = 1u;
             c->progress_pass_count = 1u;
             c->processed_input = c->total_input;
             if (!lolz_progress(c, LOLY_STAGE_OUTPUT) ||
-                !lolz_out_bytes(c, out_g.p, out_g.len)) {
-                buf_free(&out_g);
+                !lolz_out_bytes(c, tmp.p, tmp.len)) {
+                buf_free(&tmp);
                 return 0;
             }
-            *blocks_out = blocks_g;
-            buf_free(&out_g);
+            *blocks_out = tmp_blocks;
+            buf_free(&tmp);
             return 1;
         }
+        best = tmp;
+        tmp.p = NULL;
+        tmp.len = 0u;
+        tmp.cap = 0u;
+        best_blocks = tmp_blocks;
+        best_rs = tmp_rs;
+        best_parser = LOLZ_ENC_PARSER_GREEDY;
+
+        tmp_rs.chunks = 0u;
+        tmp_rs.raw_chunks = 0u;
+        tmp_blocks = 0u;
         c->progress_pass = 2u;
-        c->progress_pass_count = 2u;
         c->processed_input = 0u;
-        if (!capture_run(input, len, &co, c, &out_o, &blocks_o, &rs_o)) {
-            buf_free(&out_g);
+        if (!capture_run(input, len, &co, c, &tmp, &tmp_blocks, &tmp_rs)) {
+            buf_free(&best);
             return 0;
         }
-        if (out_o.len <= out_g.len) {
-            win = &out_o;
-            win_blocks = blocks_o;
+        if (tmp.len <= best.len) {
+            buf_free(&best);
+            best = tmp;
+            tmp.p = NULL;
+            tmp.len = 0u;
+            tmp.cap = 0u;
+            best_blocks = tmp_blocks;
+            best_rs = tmp_rs;
+            best_parser = LOLZ_ENC_PARSER_OPTIMAL;
         } else {
-            win = &out_g;
-            win_blocks = blocks_g;
+            buf_free(&tmp);
         }
+
+        all_raw = (best_rs.chunks > 0u && best_rs.raw_chunks == best_rs.chunks);
+        /* Model-context candidate: fewer context buckets adapt faster on
+         * small/medium streams; keep the baseline bytes whenever it is not
+         * strictly smaller so output never regresses. */
+        if (!all_raw && tune_model) {
+            ct.parser_mode = best_parser;
+            ct.bm = 0;
+            ct.bc = 0;
+            ct.bll = 4;
+            ct.blr = 4;
+            ct.blo = 8;
+            tmp_rs.chunks = 0u;
+            tmp_rs.raw_chunks = 0u;
+            tmp_blocks = 0u;
+            c->progress_pass = 3u;
+            c->processed_input = 0u;
+            if (!capture_run(input, len, &ct, c, &tmp, &tmp_blocks,
+                             &tmp_rs)) {
+                buf_free(&best);
+                return 0;
+            }
+            if (tmp.len < best.len) {
+                buf_free(&best);
+                best = tmp;
+                tmp.p = NULL;
+                tmp.len = 0u;
+                tmp.cap = 0u;
+                best_blocks = tmp_blocks;
+            } else {
+                buf_free(&tmp);
+            }
+        }
+
         c->progress_pass = 1u;
         c->progress_pass_count = 1u;
         c->processed_input = c->total_input;
         if (!lolz_progress(c, LOLY_STAGE_OUTPUT) ||
-            !lolz_out_bytes(c, win->p, win->len)) {
-            buf_free(&out_g);
-            buf_free(&out_o);
+            !lolz_out_bytes(c, best.p, best.len)) {
+            buf_free(&best);
             return 0;
         }
-        *blocks_out = win_blocks;
-        buf_free(&out_g);
-        buf_free(&out_o);
+        *blocks_out = best_blocks;
+        buf_free(&best);
         return 1;
     }
 }

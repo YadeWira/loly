@@ -44,7 +44,9 @@ typedef struct lolz_enc_state {
 } lolz_enc_state;
 
 int lolz_enc_state_init(lolz_enc_state *st, int cm, uint32_t dict_field,
-                        int gm, int dmX, int dmY, lolz_ctx *c);
+                        int gm, int dmX, int dmY,
+                        int bm, int bc, int bll, int blr, int blo,
+                        lolz_ctx *c);
 void lolz_enc_state_free(lolz_enc_state *st);
 
 typedef struct lolz_enc_snap {

@@ -239,7 +239,9 @@ static void build_b78(uint16_t *d)
 /* ------------------------------------------------------------------------- */
 
 int lolz_enc_state_init(lolz_enc_state *st, int cm, uint32_t dict_field,
-                        int gm, int dmX, int dmY, lolz_ctx *c)
+                        int gm, int dmX, int dmY,
+                        int bm, int bc, int bll, int blr, int blo,
+                        lolz_ctx *c)
 {
     uint64_t dict_bytes;
     memset(st, 0, sizeof(*st));
@@ -272,12 +274,13 @@ int lolz_enc_state_init(lolz_enc_state *st, int cm, uint32_t dict_field,
     st->ppos = 0u;
     st->abs_pos = 0u;
     st->ctx_mask = 0u;
-    /* Settings defaults: bm=4, bc=4, bll=8, blr=4, blo=8. */
-    st->sh_bm = 4u;
-    st->sh_bc = 4u;
-    st->sh_bll = 0u;
-    st->sh_blo = 0u;
-    st->sh_blr = 4u;
+    /* Model-context shifts = 8 - header values (bm=4, bc=4, bll=8,
+     * blr=4, blo=8 by default). */
+    st->sh_bm = (uint32_t)((8 - bm) & 0x3F);
+    st->sh_bc = (uint32_t)((8 - bc) & 0x3F);
+    st->sh_bll = (uint32_t)((8 - bll) & 0x3F);
+    st->sh_blo = (uint32_t)((8 - blo) & 0x3F);
+    st->sh_blr = (uint32_t)((8 - blr) & 0x3F);
     st->gm = gm;
     st->dmX = dmX;
     st->dmY = dmY;
