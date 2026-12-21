@@ -11,16 +11,19 @@ planned (§ Legacy compatibility).
 
 Status note: the **decoder** core is implemented (`loly_decode` and
 `loly_inspect` in `src/c/`), so `x`, `t`, `info` and `list` work on lolz
-v22c4b streams. The **encoder** now exists in **raw/store mode** (chunk type
-`0x3f`, payload copied verbatim, correctly rANS-encoded chunk-header `H`
-stream) so `a` and `bench` work end-to-end and produce valid v22c4b streams
-readable by loly and the original decoder. All encoder options are validated
-and accepted, but compression-affecting options (levels, ldmf, parser, model
-tuning, threads) are stored/ignored in this mode: no compression yet; the
-header uses safe single-stream `mtt0`, ldmf-off settings derived from the
-input size. Real compression and level presets are next. `selftest` checks
-the FreePascal safety layer and passes. Codec modules (`src/c/`,
-`src/c/README.md`) fill in behavior without changing this CLI.
+v22c4b streams. The **encoder** is now a real compressing encoder (`loly_encode`
+in `src/c/`, port of `tools/ref/lolz_refenc.py`): type-0 coded chunks with
+literals + greedy LZ tokens (classes 1, 2, 3, 4..10, 12..15), cm=1 context
+mixing, decoder-identical forward model updates with backward rANS event
+encoding, rANS-encoded chunk-header `H` stream, raw type-`0x3f` fallback with
+model/history rollback, multi-chunk blocks and `mtt0`/`mtt1` framing. Level
+presets and `--dict`, `--block-size`, `--parser-paths`, `--lmode` are applied
+(see `src/c/README.md` for the exact mapping); `--threads`, `--ldmf*`,
+`--detect`, `--oh/--os`, `--fba/--fbb` are validated and accepted but have no
+effect on the current single-worker, type-0, ldmf-off encoder yet. Streams are
+readable by loly and the original decoder (validated by the encode harness).
+`selftest` checks the FreePascal safety layer and passes. Codec modules
+(`src/c/`, `src/c/README.md`) fill in behavior without changing this CLI.
 
 ## Build and run
 

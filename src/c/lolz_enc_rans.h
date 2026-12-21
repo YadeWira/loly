@@ -1,6 +1,6 @@
 /*
  * lolz_enc_rans.h -- forward event recording and backward rANS encoding for
- * the lolz v22c4b chunk-header (H) stream.
+ * lolz v22c4b encoder streams (chunk-header H stream and type-0 token payloads).
  *
  * The encoder records one event per adaptive decision in forward order while
  * updating the same model buffer arithmetic as the decoder, then encodes the
@@ -19,7 +19,7 @@
 typedef struct lolz_enc_event {
     uint32_t start; /* cumulative interval start in [0, 2^bits) */
     uint16_t freq;  /* interval width (> 0)                        */
-    uint16_t bits;  /* scale bits (15 for chunk-header models)     */
+    uint16_t bits;  /* scale bits (14/15, or raw low-bit count)   */
 } lolz_enc_event;
 
 typedef struct lolz_enc_evvec {
@@ -31,8 +31,24 @@ typedef struct lolz_enc_evvec {
 
 void lolz_enc_evvec_init(lolz_enc_evvec *v);
 void lolz_enc_evvec_free(lolz_enc_evvec *v);
+void lolz_enc_evvec_reset(lolz_enc_evvec *v);
 void lolz_enc_ev_push(lolz_enc_evvec *v, uint32_t start, uint32_t freq,
                       unsigned bits);
+
+/*
+ * Forward probability encoders: append the encoded interval (computed from
+ * the pre-update model) and then apply the decoder-identical adaptive update.
+ */
+void lolz_enc_ev_bin(lolz_enc_evvec *v, uint16_t *mv, uint32_t byte_off,
+                     unsigned bits, unsigned shift, int bit);
+void lolz_enc_ev_sym16(lolz_enc_evvec *v, uint16_t *mv, uint32_t byte_off,
+                       const uint16_t *tgt, unsigned shift, int sym);
+void lolz_enc_ev_sym8(lolz_enc_evvec *v, uint16_t *mv, uint32_t byte_off,
+                      const uint16_t *tgt, unsigned shift, int sym);
+void lolz_enc_ev_sym16_mixed(lolz_enc_evvec *v, uint16_t *mv,
+                             uint32_t a_off, uint32_t b_off, uint32_t w_off,
+                             const uint16_t *tgt, unsigned shift, int sym);
+void lolz_enc_ev_low_bits(lolz_enc_evvec *v, unsigned bits, uint32_t value);
 
 /* Forward-encode one chunk header (type/A/B/C) into the event vector. */
 typedef struct lolz_enc_hdr_state {

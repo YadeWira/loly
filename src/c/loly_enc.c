@@ -1,18 +1,30 @@
 #define _POSIX_C_SOURCE 200809L
 /*
- * loly_enc.c -- loly_encode: minimal compatible lolz v22c4b encoder.
+ * loly_enc.c -- loly_encode: compressing lolz v22c4b encoder.
  *
- * Wave 5 E0-E1 raw/store mode: the input is written as raw-copy chunks
- * (chunk type 0x3f, B=A, payload bytes copied verbatim into the data records)
- * with the chunk headers correctly rANS-encoded into the single H stream.
- * Valid mtt0 settings (one stream, ldmf off, default model parameters) are
- * emitted so both loly and the original decoder reconstruct the input.
- * Options are validated and accepted; real compression/level presets are not
- * applied yet in this raw mode.
+ * Port of the validated tools/ref/lolz_refenc.py algorithm: type-0 chunks with
+ * literals + greedy LZ tokens (classes 1, 2, 3, 4..10, 12..15), history MTF /
+ * ring simulation, cm=0/cm=1 context mixing, forward model updates with event
+ * recording and backward rANS encoding, chunk-header H stream, raw type-0x3f
+ * fallback with model/history rollback, and mtt0/mtt1 stream framing.
+ *
+ * The CLI/ABI options map to concrete stream settings:
+ *   - --level selects presets for dictionary, block size and parser paths;
+ *   - --dict caps the encoded dictionary window (16 MiB units);
+ *   - --block-size controls the block/record layout (2 MiB units);
+ *   - --lmode 0 emits mtt0 shared-stream blocks, 1 emits mtt1 independent
+ *     blocks;
+ *   - --parser-paths maps to the greedy matchfinder hash-chain depth
+ *     (16 steps per path, capped at 1024);
+ *   - --threads, --ldmf*, --detect, --oh/--os, --fba/--fbb are validated and
+ *     accepted; ldmf/detection special models/multithreading are not yet
+ *     applied (stream always ldmf off, type-0 chunks, single worker).
+ * cm defaults to 1 for the CLI; the internal stream encoder also supports
+ * cm=0 (exercised by the codec test harness).
  */
 #include "loly_dec.h"
 #include "lolz_common.h"
-#include "lolz_enc_rans.h"
+#include "lolz_enc_stream.h"
 
 #include <stdarg.h>
 #include <stdlib.h>
@@ -25,7 +37,23 @@
 #define ENC_MIN_BLOCK_BYTES (2u * ENC_MIB)
 #define ENC_MAX_BLOCK_BYTES (512u * ENC_MIB)
 #define ENC_TWO_MIB (2u * 1024u * 1024u)
-#define ENC_MAX_RAW_BLOCK (8u * 1024u * 1024u)
+#define ENC_CHUNK_MAX (2u * 1024u * 1024u)
+
+typedef struct enc_preset {
+    uint64_t dict_bytes;
+    uint64_t block_bytes;
+    int parser_paths;
+    int ldmf;
+    int ldmf_parser;
+} enc_preset;
+
+static const enc_preset enc_presets[5] = {
+    { 16u * ENC_MIB, 16u * ENC_MIB, 1, 0, 0 },      /* level 1 */
+    { 32u * ENC_MIB, 32u * ENC_MIB, 2, 0, 0 },      /* level 2 */
+    { 64u * ENC_MIB, 32u * ENC_MIB, 4, 1, 0 },      /* level 3 */
+    { 256u * ENC_MIB, 64u * ENC_MIB, 8, 1, 1 },     /* level 4 */
+    { 1024u * ENC_MIB, 128u * ENC_MIB, 16, 1, 2 }   /* level 5 */
+};
 
 static uint64_t enc_now_us(void)
 {
@@ -201,53 +229,83 @@ static int validate_encode_args(const loly_input_t *input,
     return 1;
 }
 
-static uint64_t preset_block_bytes(int level)
+static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
+                           lolz_enc_cfg *cfg)
 {
-    switch (level) {
-    case 1:
-        return 16u * ENC_MIB;
-    case 2:
-        return 32u * ENC_MIB;
-    case 4:
-        return 64u * ENC_MIB;
-    case 5:
-        return 128u * ENC_MIB;
-    case 3:
-    default:
-        return 32u * ENC_MIB;
+    int level = (options->level == LOLY_AUTO) ? 3 : options->level;
+    const enc_preset *ps = &enc_presets[level - 1];
+    uint64_t dict_bytes = (options->dict_size != 0u) ? options->dict_size
+                                                      : ps->dict_bytes;
+    uint64_t block_bytes = (options->block_size != 0u) ? options->block_size
+                                                        : ps->block_bytes;
+    int parser_paths = (options->parser_paths != LOLY_AUTO) ?
+                           options->parser_paths : ps->parser_paths;
+    int lmode = (options->lmode != LOLY_AUTO) ? options->lmode : 0;
+    uint64_t dict_units;
+    uint64_t block_units;
+    uint64_t chain;
+
+    if (len == 0u) {
+        dict_units = 1u;
+        block_units = 1u;
+    } else {
+        uint64_t need_dict = ((uint64_t)len + (16u * ENC_MIB - 1u)) /
+                             (16u * ENC_MIB);
+        uint64_t max_dict = dict_bytes / (16u * ENC_MIB);
+        if (need_dict < 1u) {
+            need_dict = 1u;
+        }
+        if (max_dict < 1u) {
+            max_dict = 1u;
+        }
+        if (max_dict > 127u) {
+            max_dict = 127u;
+        }
+        dict_units = (need_dict < max_dict) ? need_dict : max_dict;
+        if (dict_units < 1u) {
+            dict_units = 1u;
+        }
+        if (dict_units > 127u) {
+            dict_units = 127u;
+        }
+
+        {
+            uint64_t need_block = ((uint64_t)len + (ENC_TWO_MIB - 1u)) /
+                                  ENC_TWO_MIB;
+            uint64_t max_block = block_bytes / ENC_TWO_MIB;
+            if (need_block < 1u) {
+                need_block = 1u;
+            }
+            if (max_block < 1u) {
+                max_block = 1u;
+            }
+            if (max_block > 255u) {
+                max_block = 255u;
+            }
+            block_units = (need_block < max_block) ? need_block : max_block;
+            if (block_units < 1u) {
+                block_units = 1u;
+            }
+            if (block_units > 255u) {
+                block_units = 255u;
+            }
+        }
     }
-}
-
-static void put_le16(uint8_t *p, uint32_t v)
-{
-    p[0] = (uint8_t)(v & 0xFFu);
-    p[1] = (uint8_t)((v >> 8) & 0xFFu);
-}
-
-static void put_le32(uint8_t *p, uint32_t v)
-{
-    p[0] = (uint8_t)(v & 0xFFu);
-    p[1] = (uint8_t)((v >> 8) & 0xFFu);
-    p[2] = (uint8_t)((v >> 16) & 0xFFu);
-    p[3] = (uint8_t)((v >> 24) & 0xFFu);
-}
-
-/*
- * Pack the 9-byte settings header (mtt0, single stream, ldmf off, gm=0,
- * default v22c4b model parameters and cm=1 decoder variant).
- */
-static void build_settings_header(uint8_t hdr[9], uint32_t dict_units,
-                                  uint32_t blockbyte)
-{
-    uint32_t w0 = 4u | (4u << 4) | (8u << 8) | (4u << 12) | (8u << 16) |
-                  (2u << 20) | (4u << 23) | (3u << 26) | (1u << 29) |
-                  (1u << 30);
-    uint32_t w1 = 0x1Fu | ((dict_units & 0x7Fu) << 13) |
-                  ((blockbyte & 0xFFu) << 24);
-
-    put_le32(hdr, w0);
-    put_le32(hdr + 4u, w1);
-    hdr[8] = 0u; /* ldmf=0, gm=0 */
+    chain = (uint64_t)parser_paths * 16u;
+    if (chain < 8u) {
+        chain = 8u;
+    }
+    if (chain > 1024u) {
+        chain = 1024u;
+    }
+    cfg->cm = 1;
+    cfg->dict_field = (uint32_t)dict_units;
+    cfg->blockbyte = (uint32_t)(block_units - 1u);
+    cfg->max_chain = (uint32_t)chain;
+    cfg->chunk_max = ENC_CHUNK_MAX;
+    cfg->raw_fallback = 1;
+    cfg->lmode = lmode;
+    return 1;
 }
 
 loly_status_t loly_encode(const loly_input_t *input,
@@ -262,30 +320,12 @@ loly_status_t loly_encode(const loly_input_t *input,
     int allocated = 0;
     loly_status_t st = LOLY_OK;
     lolz_ctx c;
+    lolz_enc_cfg cfg;
     uint64_t start_us;
     uint64_t elapsed;
     uint64_t in_bytes = 0u;
     uint64_t blocks_done = 0u;
-
-    uint64_t desired_block;
-    uint64_t block_target;
-    uint64_t nchunks;
-    uint64_t dict_units;
-    uint64_t max_chunk;
-    uint32_t blockbyte;
-    uint32_t a16;
-
-    uint16_t *model = NULL;
-    lolz_enc_hdr_state hs;
-    lolz_enc_evvec ev;
-    uint8_t *Hbuf = NULL;
-    size_t Hlen = 0u;
-    uint64_t i;
-    uint8_t hdr9[9];
-    uint8_t a16buf[2];
-    uint8_t vbuf[4];
-    uint8_t lbuf[4];
-    uint8_t term[4];
+    int ok;
 
     enc_set_error(error, LOLY_OK, "");
     if (!validate_encode_args(input, sink, options, stats, msg)) {
@@ -298,7 +338,6 @@ loly_status_t loly_encode(const loly_input_t *input,
     c.in_len = 0u;
     lolz_out_init(&c, sink->write, sink->user_data, 0, 0u,
                   options->progress, options->progress_user);
-    lolz_enc_evvec_init(&ev);
 
     if (!lolz_progress(&c, LOLY_STAGE_INPUT)) {
         goto done;
@@ -315,168 +354,23 @@ loly_status_t loly_encode(const loly_input_t *input,
     if (!lolz_progress(&c, LOLY_STAGE_INPUT)) {
         goto done;
     }
-
-    /* Choose safe header parameters: raw blocks capped at 8 MiB (2 MiB
-     * units) and dictionary units covering the input in 16 MiB units. */
-    if (options->block_size != 0u) {
-        desired_block = options->block_size;
-    } else {
-        int level = (options->level == LOLY_AUTO) ? 3 : options->level;
-        desired_block = preset_block_bytes(level);
-    }
-    if (desired_block > ENC_MAX_RAW_BLOCK) {
-        desired_block = ENC_MAX_RAW_BLOCK;
-    }
-    desired_block = (desired_block / ENC_TWO_MIB) * ENC_TWO_MIB;
-    if (desired_block < ENC_TWO_MIB) {
-        desired_block = ENC_TWO_MIB;
-    }
-    if (len == 0u) {
-        blockbyte = 0u;
-        block_target = ENC_TWO_MIB;
-        nchunks = 0u;
-        max_chunk = 0u;
-    } else {
-        uint64_t need_units =
-            ((uint64_t)len + ((uint64_t)ENC_TWO_MIB - 1u)) /
-            (uint64_t)ENC_TWO_MIB;
-        uint64_t max_units = desired_block / (uint64_t)ENC_TWO_MIB;
-        uint64_t units = (need_units < max_units) ? need_units : max_units;
-        if (units < 1u) {
-            units = 1u;
-        }
-        if (units > 255u) {
-            units = 255u;
-        }
-        blockbyte = (uint32_t)(units - 1u);
-        block_target = units * (uint64_t)ENC_TWO_MIB;
-        nchunks = ((uint64_t)len + block_target - 1u) / block_target;
-        max_chunk = ((uint64_t)len < block_target) ?
-                        (uint64_t)len : block_target;
-    }
-    if (len == 0u) {
-        dict_units = 1u;
-    } else {
-        dict_units = ((uint64_t)len + (16u * ENC_MIB - 1u)) /
-                     (16u * ENC_MIB);
-        if (dict_units < 1u) {
-            dict_units = 1u;
-        }
-        if (dict_units > 127u) {
-            dict_units = 127u;
+    resolve_enc_cfg(options, len, &cfg);
+    ok = lolz_enc_stream_encode(buf, len, &cfg, &c, &blocks_done);
+    if (ok) {
+        if (!lolz_out_flush(&c)) {
+            ok = 0;
         }
     }
-    a16 = (uint32_t)((max_chunk + 0xFFFFu) >> 16);
-    if (a16 < 1u) {
-        a16 = 1u;
+    if (ok && !lolz_progress(&c, LOLY_STAGE_DONE)) {
+        ok = 0;
     }
-    if (a16 > 0xFFFFu || nchunks > 0xFFFFFFFFu) {
-        lolz_fail(&c, LOLY_ERR_FILE, "input too large for raw stream");
-        goto done;
+    if (ok) {
+        elapsed = enc_now_us() - start_us;
+        enc_fill_stats(stats, in_bytes, c.out_total, blocks_done, elapsed);
+        lolz_input_free(buf, allocated);
+        enc_set_error(error, LOLY_OK, "");
+        return LOLY_OK;
     }
-    build_settings_header(hdr9, (uint32_t)dict_units, blockbyte);
-    if (!lolz_progress(&c, LOLY_STAGE_HEADER)) {
-        goto done;
-    }
-
-    model = (uint16_t *)malloc((size_t)LOLZ_ENC_HDR_MODEL_WORDS *
-                               sizeof(uint16_t));
-    if (model == NULL) {
-        lolz_fail(&c, LOLY_ERR_INTERNAL, "out of memory");
-        goto done;
-    }
-    lolz_enc_hdr_model_init(model);
-    lolz_enc_hdr_state_init(&hs, model);
-
-    for (i = 0u; i < nchunks; i++) {
-        uint64_t off = i * block_target;
-        uint64_t remain = (uint64_t)len - off;
-        uint32_t clen = (uint32_t)((remain < block_target) ?
-                                       remain : block_target);
-        lolz_enc_hdr_chunk(&ev, &hs, 0x3Fu, clen, 0u, 0u);
-        if (ev.failed) {
-            lolz_fail(&c, LOLY_ERR_INTERNAL, "chunk header event failed");
-            goto done;
-        }
-        if ((i & 63u) == 63u && !lolz_progress(&c, LOLY_STAGE_ENCODE)) {
-            goto done;
-        }
-    }
-    /* Explicit end-of-block chunk marker: type 0x3f, length 0. */
-    lolz_enc_hdr_chunk(&ev, &hs, 0x3Fu, 0u, 0u, 0u);
-    if (ev.failed) {
-        lolz_fail(&c, LOLY_ERR_INTERNAL, "chunk header event failed");
-        goto done;
-    }
-    Hlen = lolz_enc_rans_flush(&ev, &Hbuf);
-    if (Hbuf == NULL || Hlen == 0u || Hlen > 0xFFFFFFFFu) {
-        lolz_fail(&c, LOLY_ERR_INTERNAL, "H stream rANS flush failed");
-        goto done;
-    }
-    if (!lolz_progress(&c, LOLY_STAGE_ENCODE)) {
-        goto done;
-    }
-
-    /* Emit settings, stream header [u16 A16][u32 V][V H], data records,
-     * and the u32 0 terminator. */
-    put_le16(a16buf, a16);
-    put_le32(vbuf, (uint32_t)Hlen);
-    if (!lolz_out_bytes(&c, hdr9, 9u) ||
-        !lolz_out_bytes(&c, a16buf, 2u) ||
-        !lolz_out_bytes(&c, vbuf, 4u) ||
-        !lolz_out_bytes(&c, Hbuf, Hlen)) {
-        goto done;
-    }
-    for (i = 0u; i < nchunks; i++) {
-        uint64_t off = i * block_target;
-        uint64_t remain = (uint64_t)len - off;
-        size_t clen = (size_t)((remain < block_target) ?
-                                   remain : block_target);
-        size_t done = 0u;
-        put_le32(lbuf, (uint32_t)clen);
-        if (!lolz_out_bytes(&c, lbuf, 4u)) {
-            goto done;
-        }
-        while (done < clen) {
-            size_t take = clen - done;
-            if (take > (size_t)(1024u * 1024u)) {
-                take = (size_t)(1024u * 1024u);
-            }
-            if (!lolz_out_bytes(&c, buf + (size_t)off + done, take)) {
-                goto done;
-            }
-            done += take;
-            if (done < clen &&
-                !lolz_progress(&c, LOLY_STAGE_ENCODE)) {
-                goto done;
-            }
-        }
-        blocks_done++;
-        if (!lolz_progress(&c, LOLY_STAGE_ENCODE)) {
-            goto done;
-        }
-    }
-    put_le32(term, 0u);
-    if (!lolz_out_bytes(&c, term, 4u)) {
-        goto done;
-    }
-    if (!lolz_progress(&c, LOLY_STAGE_OUTPUT)) {
-        goto done;
-    }
-    if (!lolz_out_flush(&c)) {
-        goto done;
-    }
-    if (!lolz_progress(&c, LOLY_STAGE_DONE)) {
-        goto done;
-    }
-    elapsed = enc_now_us() - start_us;
-    enc_fill_stats(stats, in_bytes, c.out_total, blocks_done, elapsed);
-    lolz_enc_evvec_free(&ev);
-    free(Hbuf);
-    free(model);
-    lolz_input_free(buf, allocated);
-    enc_set_error(error, LOLY_OK, "");
-    return LOLY_OK;
 
 done:
     elapsed = enc_now_us() - start_us;
@@ -488,9 +382,6 @@ done:
         st = LOLY_ERR_INTERNAL;
         enc_set_error(error, LOLY_ERR_INTERNAL, "encode failed");
     }
-    lolz_enc_evvec_free(&ev);
-    free(Hbuf);
-    free(model);
     lolz_input_free(buf, allocated);
     return st;
 }

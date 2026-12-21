@@ -10,7 +10,7 @@ The build (`Makefile`) compiles every `src/c/*.c` into `build/obj/*.o` and
 links all of them into `build/loly`. Adding a `.c` file here is enough to pull
 it into the link.
 
-## Current state (decoder + minimal raw/store encoder implemented)
+## Current state (decoder + compressing encoder implemented)
 
 - `loly_dec.h` — the ABI: status codes, input/sink/progress/stats/error
   structs, decoder/encoder/inspect options and entry points. Stable contract;
@@ -18,7 +18,8 @@ it into the link.
   `LOLY_ABI_VERSION` when layout changes.
 - Decoder modules (WP13) implement `loly_decode`, `loly_inspect`,
   `loly_codec_version` ("0.1.0") and `loly_codec_capabilities`
-  (`LOLY_CAP_DECODE | LOLY_CAP_INSPECT`), porting `tools/ref/lolz_refdec.py`:
+  (`LOLY_CAP_DECODE | LOLY_CAP_ENCODE | LOLY_CAP_INSPECT`), porting
+  `tools/ref/lolz_refdec.py`:
   - `lolz_common.c/.h` — decode context, error filling, input loading for all
     four `loly_input_t` kinds, buffered sink with `max_output` cap, progress
     and cancellation, lazy-page dictionary ring, endian/bit helpers.
@@ -32,26 +33,110 @@ it into the link.
     `gm` catch-up wrapper.
   - `lolz_ldmf.c/.h` — ldmf blob rANS decoder, descriptor state machine,
     in-memory paged VM and match copy.
-- `loly_dec.c` — ABI orchestration: `mtt0`/`mtt1` framing, round-robin record
-  order, inspect header fields, `LOLY_DEC_F_TEST_ONLY`, stats and errors.
-  `loly_codec_capabilities` reports `DECODE | ENCODE | INSPECT`.
-- Encoder modules (WP16, Wave 5 E0–E1 raw/store mode):
-  - `lolz_enc_rans.c/.h` — forward event recording + backward rANS encoder for
-    the chunk-header `H` stream (inverse of decoder `ChunkHeaderDecoder`:
-    15-bit binary models shift 5/4, 16-symbol threshold models target
-    `0x2980` shift 5, value tree zero flag + level1/escape + 32-bit tree,
-    same-type context/previous-type state, adaptive updates).
-  - `loly_enc.c` — `loly_encode`: validates ABI structs and all option ranges,
-    accepts all four `loly_input_t` kinds via `lolz_common`, emits a valid
-    `mtt0` single-stream ldmf-off v22c4b stream (9-byte settings, u16 A,
-    u32 V + H, `[u32 L][raw bytes]` records per type-`0x3f` chunk, u32 0
-    terminator), raw chunks split in 2 MiB units up to 8 MiB; sink callbacks,
-    progress/cancel, error messages and stats (`input_bytes`, encoded
-    `output_bytes`, `blocks`, `elapsed_us`). Compression options are accepted
-    and validated but not yet applied (stores raw).
-- `lolz_tables.c/.h` — generated static tables (WP12; do not edit).
+  - `loly_dec.c` — ABI orchestration: `mtt0`/`mtt1` framing, round-robin record
+    order, inspect header fields, `LOLY_DEC_F_TEST_ONLY`, stats and errors.
+  - `lolz_tables.c/.h` — generated static tables (WP12; do not edit).
+- Encoder modules (Wave 6, port of `tools/ref/lolz_refenc.py`):
+  - `lolz_enc_rans.c/.h` — generic forward event recorders (14/15-bit binary
+    models, 8/16-symbol threshold CDFs with signed target updates, cm=1 mixed
+    16-symbol model with weight update, raw low-bit events), backward rANS
+    `flush`, and the chunk-header `H` state/encoder (`b90` template, same-type
+    flag, type alphabet + escape, value tree `val(T, value)` for A/B/C).
+  - `lolz_enc_lz.c/.h` — decoder-identical `b50`/`b58` templates, token state
+    (lazy-page ring, 22-word history MTF, `lit_state`, `ppos`/`abs_pos`),
+    rollback snapshot, greedy hash-chain matchfinder (3-byte hash chain +
+    2-byte latest-position map, rep candidates for slots 0..3/17/18/4..21,
+    chain depth budget, class length/distance limits), length/dist/class
+    encoders and type-0 token event encoding (literal hi/lo nibbles, match
+    classes 1, 2, 3, 4..10, 12..15).
+  - `lolz_enc_stream.c/.h` — block/chunk partition (`blockbyte` in 2 MiB
+    units, internal chunk cap 2 MiB), per-chunk coded/raw fallback decision,
+    settings header emission (`cm`/`mtt`/dict/blockbyte), `mtt0` shared-stream
+    records and `mtt1` independent-block framing, end-marker chunk header,
+    H stream flush, record capacity `A16`, sink output and progress stages.
+  - `loly_enc.c` — `loly_encode`: ABI validation (unchanged ranges/errors),
+    input loading via `lolz_common`, level/option resolution, progress/cancel,
+    stats (`input_bytes`, encoded `output_bytes`, `blocks` = records/blocks,
+    `elapsed_us`), sink callbacks and error mapping.
 
-## Proposed module split
+### Encoder algorithm mapping
+
+Every adaptive decision is recorded as `{start, freq, bits}` in forward
+decoder order while the model buffer is updated in place exactly as the
+decoder updates it; when a chunk/stream ends, `lolz_enc_rans_flush` encodes
+events last-to-first from `x = 0x800000`, writing the 4-byte state prefix
+followed by renormalisation bytes.  Type-0 chunks fix `ctx=0`, `ctx_mask=0`
+and `state_id=99`, so each token is a 14-bit outcome bit (literal vs match)
+followed by literal or match events.  Literal nibble models use the exact
+`b58` offsets and shifts (`bm=4,bc=4,bll=8,blr=4,blo=8`), match classes and
+rep history live in `b50`, and cm=0 uses the single A model while cm=1 mixes
+A/B with the weight slot.  Raw fallback restores `b50`, `b58`, `hist`,
+`lit_state`, `ppos` and `abs_pos` from a snapshot (the ring already holds the
+chunk bytes written by the attempted token simulation); the chunk header is
+then emitted as type `0x3f` with `A=clen`, otherwise type `0x00` with
+`A=clen`/`B=payload_len`.  Empty input emits settings + `A16=0` + a header
+stream containing only the end marker + the `u32 0` terminator.
+
+### Options and level mapping
+
+`docs/CLI.md` ranges and validation are enforced in `loly_enc.c`; the
+effective parameters are resolved there:
+
+| option | mapping in the encoder |
+|---|---|
+| `--level=N` (default 3) | preset dict/block/parser paths from `docs/CLI.md` (1:16M/16M/1/ldmf off; 2:32M/32M/2/off; 3:64M/32M/4/on; 4:256M/64M/8/on/parser1; 5:1024M/128M/16/on/parser2) |
+| `--dict=SIZE` | caps dictionary units: `min(ceil(len/16M), floor(SIZE/16M))`, clamped 1..127 (header dict field; ring is lazy-paged) |
+| `--block-size=SIZE` | caps block units: `min(ceil(len/2M), floor(SIZE/2M))`, clamped 1..255; `blockbyte=units-1` |
+| `--parser-paths=N` | greedy matchfinder hash-chain depth `clamp(N*16, 8, 1024)` (level 3 default 4 -> 64) |
+| `--lmode=0\|1` | 0 = `mtt0` shared stream (one record per block, shared models/H); 1 = `mtt1` independent blocks (fresh state/matcher/header/H per block) |
+| internal | chunk split cap 2 MiB; raw fallback always enabled; cm=1 from CLI |
+| `--threads`, `--ldmf*`, `--detect`, `--oh`, `--os`, `--fba`, `--fbb` | validated and accepted; single worker, ldmf off (no blob), type-0 chunks (no detection/special models), default model parameters — not applied yet |
+
+The internal stream encoder `lolz_enc_stream_encode` accepts `cm=0` as well;
+the CLI has no `--cm` switch so it always asks for cm=1.  The cm=0 path was
+validated with a direct ABI harness on small/zero/random/4 MiB streams and
+decoded byte-exact by loly, refdec and the original oracle.
+
+### Measured results (Wave 6, 2026-12-21)
+
+Corpus harness `tests/encode/run_encode_diff.sh` (all three decoders: loly,
+Python refdec and original Wine oracle):
+
+- `--quick` (20 cases): **20/20 PASS**, 0 WARN, 0 FAIL; aggregate input
+  1,663,121 B -> streams 1,295,047 B, ratio **0.7787** (raw-store baseline was
+  ~1.000).  Quick fixture stream sizes match `lolz_refenc.py` (e.g. DXT1 6015,
+  DXT5 3234, mixed_64k 16167, text_64k 17777, random_64k 65566, raw16 21145,
+  raw32 40316, zero_64k 77, empty 23).
+- Full default (71 cases, all fixtures + 7x6 generated incl 1 MiB): **71/71
+  PASS**, 0 WARN, 0 FAIL; aggregate input 8,512,437 B -> streams 1,831,678 B,
+  ratio **0.2152** (overhead -6,680,759 B); encoder total 3.5 s.
+- Level presets 1..5 on `--quick --no-oracle`: 20/20 PASS each; aggregate
+  ratio improves monotonically 0.7795 (1), 0.7792 (2), 0.7787 (3), 0.7785 (4),
+  0.7784 (5) as hash-chain depth grows.  `--lmode=1` quick: 20/20 PASS, ratio
+  0.7787.
+- Forced-coded random (raw fallback disabled via internal harness) cm=1/cm=0
+  (16 KiB and 64 KiB) decoded byte-exact by loly/refdec/oracle; multi-block,
+  multi-chunk, exact block boundary (2 MiB/4 MiB zero, `--block-size=2M`),
+  empty/1-byte, mtt1 and oracle spot checks all passed.
+- Ratios on raw raster/DXT remain much larger than the original packer for the
+  reason documented in `docs/re/refenc-notes.md`: the original detects them
+  and uses dedicated special models; general/text/executable type-0 ratios
+  are close to (and sometimes smaller than) the original's ldmf0 output.
+
+### Remaining encoder work
+
+1. Detection classifier and special model encoders (DXT1/3/5 states 0..4,
+   raw8/16/24/32 states 5..8, chunk types 1..8, aux widths, `dmXY`/`gmXY`).
+2. ldmf encoder (blob generation/descriptor VM, long-distance match
+   dedupe/sort); stream is always ldmf=0.
+3. Optimal parser / price-based token selection (`-tt/-oh/-os/-fba/-fbb/-ac/-x/-mc`);
+   current parser is greedy hash-chain.
+4. Multithreading / multi-stream `mtt0` (`mt>1`), `--threads` worker pool;
+   currently single worker, `mt=1`.
+5. Model tuning `--oh/--os`, class 0/11 (rolz), `-lm` extra literal models;
+   settings model parameters stay at defaults.
+
+## Proposed module split (original plan, for reference)
 
 Each module is plain C99 (C89-friendly where practical), no external
 libraries, and keeps no mutable global state so decodes/encodes can run

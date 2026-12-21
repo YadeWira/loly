@@ -24,6 +24,13 @@ void lolz_enc_evvec_free(lolz_enc_evvec *v)
     v->ev = NULL;
     v->count = 0u;
     v->cap = 0u;
+    v->failed = 0;
+}
+
+void lolz_enc_evvec_reset(lolz_enc_evvec *v)
+{
+    v->count = 0u;
+    v->failed = 0;
 }
 
 void lolz_enc_ev_push(lolz_enc_evvec *v, uint32_t start, uint32_t freq,
@@ -128,6 +135,204 @@ size_t lolz_enc_rans_flush(const lolz_enc_evvec *v, uint8_t **out_buf)
 }
 
 /* ------------------------------------------------------------------------- */
+/* Generic forward probability encoders (token + header models)              */
+/* ------------------------------------------------------------------------- */
+
+/* Arithmetic floor shift, matching x86 psraw / Python >> on signed values. */
+static int32_t enc_sfloor_shift(int32_t v, unsigned s)
+{
+    if (v >= 0) {
+        return v >> s;
+    }
+    return ~((~v) >> s);
+}
+
+void lolz_enc_ev_bin(lolz_enc_evvec *v, uint16_t *mv, uint32_t off,
+                     unsigned bits, unsigned shift, int bit)
+{
+    uint16_t *cell;
+    uint32_t p;
+    uint32_t m;
+
+    if (v->failed) {
+        return;
+    }
+    if (bits == 0u || bits > 16u || off >= (1u << 31) || (off & 1u) != 0u) {
+        v->failed = 1;
+        return;
+    }
+    if (bit != 0 && bit != 1) {
+        v->failed = 1;
+        return;
+    }
+    cell = &mv[off >> 1];
+    p = (uint32_t)*cell;
+    m = 1u << bits;
+    if (p >= m) {
+        v->failed = 1;
+        return;
+    }
+    if (bit == 0) {
+        lolz_enc_ev_push(v, 0u, p, bits);
+        *cell = (uint16_t)(p + ((m - p) >> shift));
+    } else {
+        lolz_enc_ev_push(v, p, m - p, bits);
+        *cell = (uint16_t)(p - (p >> shift));
+    }
+}
+
+void lolz_enc_ev_sym16(lolz_enc_evvec *v, uint16_t *mv, uint32_t off,
+                       const uint16_t *tgt, unsigned shift, int sym)
+{
+    size_t wi;
+    const uint16_t *row;
+    uint32_t lo;
+    uint32_t hi;
+    uint32_t width;
+    int k;
+
+    if (v->failed) {
+        return;
+    }
+    if (sym < 0 || sym > 15 || (off & 1u) != 0u) {
+        v->failed = 1;
+        return;
+    }
+    wi = (size_t)(off >> 1);
+    lo = (uint32_t)mv[wi + (size_t)sym];
+    hi = (uint32_t)mv[wi + (size_t)sym + 1u];
+    width = (hi - lo) & 0xFFFFu;
+    if (width == 0u || width > 0x8000u) {
+        v->failed = 1;
+        return;
+    }
+    lolz_enc_ev_push(v, lo, width, 15u);
+    row = tgt + (size_t)sym * 16u;
+    for (k = 0; k < 16; k++) {
+        uint16_t old = mv[wi + (size_t)k];
+        int32_t d = lolz_s16((uint16_t)(row[k] - old));
+        mv[wi + (size_t)k] = (uint16_t)(old + enc_sfloor_shift(d, shift));
+    }
+}
+
+void lolz_enc_ev_sym8(lolz_enc_evvec *v, uint16_t *mv, uint32_t off,
+                      const uint16_t *tgt, unsigned shift, int sym)
+{
+    size_t wi;
+    const uint16_t *row;
+    uint32_t lo;
+    uint32_t hi;
+    uint32_t width;
+    int k;
+
+    if (v->failed) {
+        return;
+    }
+    if (sym < 0 || sym > 7 || (off & 1u) != 0u) {
+        v->failed = 1;
+        return;
+    }
+    wi = (size_t)(off >> 1);
+    lo = (uint32_t)mv[wi + (size_t)sym];
+    hi = (uint32_t)mv[wi + (size_t)sym + 1u];
+    width = (hi - lo) & 0xFFFFu;
+    if (width == 0u || width > 0x8000u) {
+        v->failed = 1;
+        return;
+    }
+    lolz_enc_ev_push(v, lo, width, 15u);
+    row = tgt + (size_t)sym * 8u;
+    for (k = 0; k < 8; k++) {
+        uint16_t old = mv[wi + (size_t)k];
+        int32_t d = lolz_s16((uint16_t)(row[k] - old));
+        mv[wi + (size_t)k] = (uint16_t)(old + enc_sfloor_shift(d, shift));
+    }
+}
+
+void lolz_enc_ev_sym16_mixed(lolz_enc_evvec *v, uint16_t *mv,
+                             uint32_t a_off, uint32_t b_off, uint32_t w_off,
+                             const uint16_t *tgt, unsigned shift, int sym)
+{
+    size_t aw;
+    size_t bw;
+    uint16_t w;
+    uint16_t wneg;
+    uint16_t th[17];
+    uint32_t lo;
+    uint32_t hi;
+    uint32_t width;
+    uint32_t wa;
+    uint32_t wb;
+    uint32_t nw;
+    const uint16_t *row;
+    int k;
+
+    if (v->failed) {
+        return;
+    }
+    if (sym < 0 || sym > 15 || (a_off & 1u) != 0u ||
+        (b_off & 1u) != 0u || (w_off & 1u) != 0u) {
+        v->failed = 1;
+        return;
+    }
+    aw = (size_t)(a_off >> 1);
+    bw = (size_t)(b_off >> 1);
+    w = mv[w_off >> 1];
+    wneg = (uint16_t)(0u - (uint32_t)w);
+    for (k = 0; k < 16; k++) {
+        uint32_t a = (uint32_t)mv[aw + (size_t)k];
+        uint32_t b = (uint32_t)mv[bw + (size_t)k];
+        uint32_t t1 = (((uint32_t)w * a) >> 16) & 0xFFFFu;
+        uint32_t t2 = (((uint32_t)wneg * b) >> 16) & 0xFFFFu;
+        th[k] = (uint16_t)((t1 + t2) & 0xFFFFu);
+    }
+    th[16] = 0x8000u;
+    lo = (uint32_t)th[sym];
+    hi = (uint32_t)th[sym + 1];
+    width = (hi - lo) & 0xFFFFu;
+    if (width == 0u || width > 0x8000u) {
+        v->failed = 1;
+        return;
+    }
+    lolz_enc_ev_push(v, lo, width, 15u);
+    {
+        unsigned ctz = (unsigned)sym + 1u;
+        wa = ((uint32_t)mv[aw + (size_t)ctz] -
+              (uint32_t)mv[aw + (size_t)ctz - 1u]) & 0xFFFFu;
+        wb = ((uint32_t)mv[bw + (size_t)ctz] -
+              (uint32_t)mv[bw + (size_t)ctz - 1u]) & 0xFFFFu;
+    }
+    nw = ((uint32_t)w - ((uint32_t)w >> 4)) & 0xFFFFu;
+    if (wb <= wa) {
+        nw = (nw + 0xFFFu) & 0xFFFFu;
+    }
+    row = tgt + (size_t)sym * 16u;
+    for (k = 0; k < 16; k++) {
+        uint16_t oa = mv[aw + (size_t)k];
+        uint16_t ob = mv[bw + (size_t)k];
+        int32_t da = lolz_s16((uint16_t)(row[k] - oa));
+        int32_t db = lolz_s16((uint16_t)(row[k] - ob));
+        mv[aw + (size_t)k] = (uint16_t)(oa + enc_sfloor_shift(da, shift));
+        mv[bw + (size_t)k] = (uint16_t)(ob + enc_sfloor_shift(db, shift));
+    }
+    mv[w_off >> 1] = (uint16_t)nw;
+}
+
+void lolz_enc_ev_low_bits(lolz_enc_evvec *v, unsigned bits, uint32_t value)
+{
+    uint32_t mask;
+    if (v->failed || bits == 0u) {
+        return;
+    }
+    if (bits >= 32u) {
+        v->failed = 1;
+        return;
+    }
+    mask = (1u << bits) - 1u;
+    lolz_enc_ev_push(v, value & mask, 1u, bits);
+}
+
+/* ------------------------------------------------------------------------- */
 /* Model template and forward probability encoders                           */
 /* ------------------------------------------------------------------------- */
 
@@ -193,15 +398,6 @@ static void hdr_setbyte(uint16_t *m16, uint32_t off, uint32_t v)
     *cell = (uint16_t)(((uint32_t)*cell & 0xFF00u) | (v & 0xFFu));
 }
 
-/* Arithmetic floor shift, matching x86 psraw / Python >> on signed values. */
-static int32_t sfloor_shift(int32_t v, unsigned s)
-{
-    if (v >= 0) {
-        return v >> s;
-    }
-    return ~((~v) >> s);
-}
-
 static void enc_bin15(lolz_enc_evvec *v, uint16_t *m16, uint32_t off,
                       int bit, unsigned shift)
 {
@@ -228,7 +424,7 @@ static void adapt16_2980(uint16_t *m16, uint32_t off, int sym,
         uint16_t old = m16[wi + (size_t)k];
         uint16_t diff = (uint16_t)(row[k] - old);
         int32_t d = lolz_s16((uint32_t)diff);
-        m16[wi + (size_t)k] = (uint16_t)(old + sfloor_shift(d, shift));
+        m16[wi + (size_t)k] = (uint16_t)(old + enc_sfloor_shift(d, shift));
     }
 }
 

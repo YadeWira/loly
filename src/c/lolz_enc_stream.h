@@ -1,0 +1,32 @@
+/*
+ * lolz_enc_stream.h -- stream-level encoder orchestration: block/chunk
+ * partitioning, settings header, mtt0/mtt1 framing, raw fallback and H stream.
+ */
+#ifndef LOLZ_ENC_STREAM_H
+#define LOLZ_ENC_STREAM_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "lolz_common.h"
+
+typedef struct lolz_enc_cfg {
+    int cm;               /* context mixing model (1 default)            */
+    uint32_t dict_field;  /* settings dictionary units (1..127, *16 MiB) */
+    uint32_t blockbyte;   /* settings blockbyte (block = (v+1)*2 MiB)    */
+    uint32_t max_chain;   /* matchfinder hash-chain depth                */
+    uint32_t chunk_max;   /* max uncompressed bytes per coded chunk      */
+    int raw_fallback;     /* emit raw type-0x3f chunk if coded not smaller */
+    int lmode;            /* 0 = mtt0 shared stream, 1 = mtt1 blocks     */
+} lolz_enc_cfg;
+
+/*
+ * Encode input[0..len) as a complete lolz v22c4b stream into ctx's sink.
+ * Returns 1 on success; on failure records an error in ctx and returns 0.
+ * On success *blocks_out receives the number of stream records/blocks.
+ */
+int lolz_enc_stream_encode(const uint8_t *input, size_t len,
+                           const lolz_enc_cfg *cfg, lolz_ctx *c,
+                           uint64_t *blocks_out);
+
+#endif /* LOLZ_ENC_STREAM_H */
