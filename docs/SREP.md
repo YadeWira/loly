@@ -54,8 +54,12 @@ loly x/t --srep-path=PATH CONTAINER...  # decode SREP-filtered container
   `--no-sync`, `--clean-temps`, `--output`/`--output-dir`, `--max-output`
   (on `x`/`t`), `--threads` and encoder options work with filtered
   containers. `--max-output` limits original bytes, not the intermediate
-  filter output. Progress lines come from the loly encode/decode stages; the
-  filter step itself does not emit incremental progress.
+  filter output. Progress covers the filter pipeline too: `filter osrep
+  read+hash NAME` while reading/hashing, `filter osrep NAME #k pass p/3` with
+  per-pass byte/percentage/elapsed/rate/ETA for the three OSREP passes, and
+  `unfilter osrep NAME #k` plus `unfilter osrep sha256` during `x`/`t`.
+  The external SREP driver exposes no internal progress; a static
+  `filter srep`/`unfilter srep` stage line is shown while it runs.
 - Usage examples:
 
 ```sh
@@ -177,6 +181,22 @@ reported as an error (exit 1) and no output is created.
   errors; temp files are removed and the container/extracted output is not
   published. Driver stderr is captured and the last ~512 characters are
   included in the error message.
+
+## Progress and cancellation (post-0.3.0 main)
+
+- Container creation/extraction/verification reports `filter osrep read+hash`,
+  the three OSREP encoder passes (`pass 1/3` filter, `pass 2/3` matches,
+  `pass 3/3` blocks), `unfilter osrep` decode progress, and `unfilter osrep
+  sha256` verification through the normal `--progress` UI (TTY ASCII bar or
+  redirected plain lines, stderr only, `-q`/`--json` rules unchanged). Entry
+  name/index is included in filtered-container runs.
+- Ctrl+C/SIGINT/TERM/HUP is polled every 64 KiB while reading/hashing container
+  files and at OSREP safe points (each 256 KiB long-range piece, block
+  boundaries, 256 KiB decode chunks) via embedder hooks in the vendored OSREP
+  units (`osrep_format` hook API, `OsrepM6Encode/Decode` return
+  `OSREP_M6_E_CANCELLED`); cancellation exits 128+sig promptly, removes
+  temporary/staging files and publishes nothing. SREP child processes are
+  killed (SIGTERM then SIGKILL / `TerminateProcess`) as before.
 
 ## Compatibility and limits
 

@@ -7,8 +7,9 @@ scope (older lolz versions are discarded).
 ## Priority order (Wira, 2026-12-21: easiest first, hardest last)
 
 1. **Quick / low-risk:** container polish (`--clean-temps` stale staging cleanup,
-   per-entry and filter-step progress, filters/excludes), refresh the 35-case benchmark
-   tables for 0.3.0, small docs/CI hygiene.
+   filters/excludes), refresh the 35-case benchmark tables for 0.3.0, small docs/CI
+   hygiene. (Filter read/hash/pass/decode/sha256 progress and prompt OSREP cancellation
+   landed on main after 0.3.0.)
 2. **Medium:** container metadata policy (timestamps/modes/symlinks), split volumes
    (`name.lly.001`, …), stdin/stdout streaming, documented public library/API; OSREP v6/CLI
    modes and more params, `libsrep` driver, filter benchmarks vs ldmf, real Windows SREP
@@ -22,8 +23,8 @@ scope (older lolz versions are discarded).
    and FreeArc/unarc integration tests.
 5. **Hardest / last:** Windows CLS transfer worker (`named events/mappings`),
    optional 32-bit `cls-lolz.dll` (`ClsMain`), and optional non-v22c4b extensions
-   (separate container/layer or future format version). Reading ytool `.ytp` remains a
-   separate project scope if ever pursued.
+   (separate container/layer or future format version). Reading ytool `.ytp` containers
+   is discarded / not planned.
 
 ## Completed in 0.3.0 (2026-12-21, WP36–WP40)
 
@@ -82,8 +83,8 @@ scope (older lolz versions are discarded).
 - **Dedup pipeline refinements**: expose OSREP v6/CLI modes and more `-m6` parameters;
   `libsrep.so`/`srep.dll` library driver (in addition to external SREP executable);
   real Windows SREP driver runtime testing; benchmark ratio/speed vs `ldmf` on larger
-  corpora; optional seed/threads. Reading ytool `.ytp` containers remains separate scope
-  (ytool container + precompressor codecs).
+  corpora; optional seed/threads. Reading ytool `.ytp` containers is discarded / not
+  planned.
 
 ### Encoder optimizations
 
@@ -134,3 +135,5 @@ raw v22c4b stream compatibility stays intact:
 - Reproducing original decoder crash/hang bugs; exact byte-identical encoder output
   (the encoder aims for valid, compatible, good-ratio streams and fixes/improvements are
   welcome).
+- Reading ytool `.ytp` containers (separate precompressor container; discarded / not
+  planned).

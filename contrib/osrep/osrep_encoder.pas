@@ -1049,6 +1049,7 @@ var
   Pool: array of TLrWorker;
   Started: array[0..1] of SizeInt;
   Phase: Integer;
+  PassDone: QWord;
 
   { the pieces K.. into set S, then runs them (on threads if more than one) }
   procedure StartSet(S: Integer; K: QWord);
@@ -1119,8 +1120,7 @@ var
   begin
     for J := 0 to Started[S] - 1 do
     begin
-      if Progress <> nil then
-        Inc(Progress^, Jobs[S][J].Hi - Jobs[S][J].Lo);
+      OsrepCheckCancel;
       if Phase = 1 then
         OsrepLrFilterAdd(@Filter[0], FBits, @Jobs[S][J].M[0],
           Jobs[S][J].MCount)
@@ -1131,6 +1131,13 @@ var
           raise EOsrepError.Create(2, '-m6: long-range finder failed (' +
             IntToStr(R) + ')');
       end;
+      if Progress <> nil then
+        Inc(Progress^, Jobs[S][J].Hi - Jobs[S][J].Lo);
+      Inc(PassDone, Jobs[S][J].Hi - Jobs[S][J].Lo);
+      if Phase = 1 then
+        OsrepReportProgress(1, 3, PassDone, InSize)
+      else
+        OsrepReportProgress(2, 3, PassDone, InSize);
     end;
     Started[S] := 0;
   end;
@@ -1140,6 +1147,8 @@ var
     K: QWord;
     S: Integer;
   begin
+    OsrepCheckCancel;
+    PassDone := 0;
     K := 0;
     S := 0;
     StartSet(0, 0);
@@ -1153,7 +1162,9 @@ var
         StartSet(1 - S, K);
         Inc(K, QWord(Started[1 - S]));
       end;
+      OsrepCheckCancel;
       TakeSet(S);
+      OsrepCheckCancel;
       S := 1 - S;
     end;
   end;
@@ -1168,8 +1179,13 @@ var
 {$endif}
 begin
   Result := nil;
+  OsrepCheckCancel;
   if InSize < QWord(MinLen) then
+  begin
+    OsrepReportProgress(1, 3, InSize, InSize);
+    OsrepReportProgress(2, 3, InSize, InSize);
     Exit;
+  end;
   Entries := InSize div Step + 1;
   if Entries > QWord(High(LongWord)) then
     raise EOsrepError.Create(2, '-m6: input too large for this step');
@@ -1296,8 +1312,10 @@ begin
     end;
     Phase := 1;
     RunPhase;
+    OsrepCheckCancel;
     Phase := 2;
     RunPhase;
+    OsrepCheckCancel;
   finally
     { a worker may still run a piece after an error: Quit is only seen
       once that piece is done }
@@ -1332,6 +1350,9 @@ begin
   Coll.Count := SizeInt(Count);
   if Progress <> nil then
     Inc(Progress^, 2 * InSize);
+  OsrepReportProgress(1, 3, InSize, InSize);
+  OsrepReportProgress(2, 3, InSize, InSize);
+  OsrepCheckCancel;
 {$endif}
   SetLength(Coll.Matches, Coll.Count);
   Result := Coll.Matches;
@@ -1360,6 +1381,7 @@ var
   LrThreads: LongInt;
   LitBuf: TBytes;
   LitLen: SizeInt;
+  BlockDone: QWord;
 begin
   InSize := QWord(InStream.Size);
 
@@ -1383,8 +1405,13 @@ begin
     LrThreads := 1;
   if LrThreads > 64 then
     LrThreads := 64;
+  OsrepCheckCancel;
+  BlockDone := 0;
+  if InSize = 0 then
+    OsrepReportProgress(3, 3, 0, 0);
   Matches := LrFindMatches(InStream, InSize, MinLen, Win, Step, Opt.Align,
     LrThreads, Opt.Progress);
+  OsrepCheckCancel;
 
   if InSize = 0 then
     BlockCountQ := 0
@@ -1448,6 +1475,7 @@ begin
   K := 0;
   while K < BlockCountQ do
   begin
+    OsrepCheckCancel;
     BS := K * BSize;
     Inc(K);
     BE := BS + BSize;
@@ -1508,6 +1536,9 @@ begin
     BlocksCrc := Crc32CUpdate(BlocksCrc, CrcBytes[0], 4);
     if Opt.Progress <> nil then
       Inc(Opt.Progress^, BE - BS);
+    Inc(BlockDone, BE - BS);
+    OsrepReportProgress(3, 3, BlockDone, InSize);
+    OsrepCheckCancel;
   end;
 
   SetLength(Ftr, OsrepFooterSize);

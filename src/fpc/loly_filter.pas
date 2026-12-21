@@ -20,6 +20,12 @@ uses
 const
   SREP_DEFAULT_PARAMS = '-m3';
 
+type
+  { Optional filter progress callback: PassIndex 1..PassCount and Done/Total
+    bytes within that pass.  PassCount=0 means indeterminate (external SREP). }
+  TFilterProgressProc = procedure(User: Pointer; PassIndex, PassCount: LongWord;
+    Done, Total: QWord);
+
 function FilterName(kind: LongWord): string;
 function OsrepVersionString: string;
 
@@ -44,6 +50,13 @@ function ApplyFilterForward(const filter: TFilterInfo; const input: string;
 function ApplyFilterInverse(const filter: TFilterInfo; const input: string;
   srepPath: string; expectedSize: QWord; out output: string;
   out errMsg: string): Boolean;
+
+function ApplyFilterForwardEx(const filter: TFilterInfo; const input: string;
+  srepPath: string; Progress: TFilterProgressProc; User: Pointer;
+  out output: string; out errMsg: string): Boolean;
+function ApplyFilterInverseEx(const filter: TFilterInfo; const input: string;
+  srepPath: string; expectedSize: QWord; Progress: TFilterProgressProc;
+  User: Pointer; out output: string; out errMsg: string): Boolean;
 function FilterDecodeCap(const filter: TFilterInfo; origSize: QWord;
   out cap: QWord; out errMsg: string): Boolean;
 
@@ -1113,6 +1126,35 @@ begin
   Result := True;
 end;
 
+type
+  TFilterHookCtx = record
+    Progress: TFilterProgressProc;
+    User: Pointer;
+  end;
+  PFilterHookCtx = ^TFilterHookCtx;
+
+procedure OsrepProgressBridge(User: Pointer; PassIndex, PassCount: LongWord;
+  Done, Total: QWord);
+var ctx: PFilterHookCtx;
+begin
+  ctx := PFilterHookCtx(User);
+  if Assigned(ctx^.Progress) then
+    ctx^.Progress(ctx^.User, PassIndex, PassCount, Done, Total);
+end;
+
+function OsrepCancelBridge(User: Pointer): LongInt;
+begin
+  if StopRequested then Result := 1 else Result := 0;
+end;
+
+procedure OsrepHooksInstall(var ctx: TFilterHookCtx; Progress: TFilterProgressProc;
+  User: Pointer);
+begin
+  ctx.Progress := Progress;
+  ctx.User := User;
+  OsrepSetHooks(@OsrepProgressBridge, @OsrepCancelBridge, @ctx);
+end;
+
 function OsrepEncodeBytes(const input: string; const P: TOsrepM6Params;
   out output: string; out errMsg: string): Boolean;
 var
@@ -1245,15 +1287,19 @@ begin
   if Result then filter.Params := canon;
 end;
 
-function ApplyFilterForward(const filter: TFilterInfo; const input: string;
-  srepPath: string; out output: string; out errMsg: string): Boolean;
+function ApplyFilterForwardEx(const filter: TFilterInfo; const input: string;
+  srepPath: string; Progress: TFilterProgressProc; User: Pointer;
+  out output: string; out errMsg: string): Boolean;
 var
   P: TOsrepM6Params;
   canon, resolved, ver, workDir: string;
+  ctx: TFilterHookCtx;
+  inLen: QWord;
 begin
   Result := False;
   output := '';
   errMsg := '';
+  inLen := QWord(Length(input));
   case filter.Kind of
     FILTER_NONE:
       begin
@@ -1267,10 +1313,17 @@ begin
           errMsg := 'invalid OSREP parameters: ' + errMsg;
           Exit;
         end;
-        Result := OsrepEncodeBytes(input, P, output, errMsg);
+        if Assigned(Progress) then Progress(User, 1, 3, 0, inLen);
+        OsrepHooksInstall(ctx, Progress, User);
+        try
+          Result := OsrepEncodeBytes(input, P, output, errMsg);
+        finally
+          OsrepClearHooks;
+        end;
       end;
     FILTER_SREP:
       begin
+        if Assigned(Progress) then Progress(User, 0, 0, 0, 0);
         if not EnsureSrepReady(srepPath, resolved, ver, errMsg) then Exit;
         if not MakeTempDir(workDir, errMsg) then Exit;
         try
@@ -1285,12 +1338,19 @@ begin
   end;
 end;
 
-function ApplyFilterInverse(const filter: TFilterInfo; const input: string;
-  srepPath: string; expectedSize: QWord; out output: string;
-  out errMsg: string): Boolean;
+function ApplyFilterForward(const filter: TFilterInfo; const input: string;
+  srepPath: string; out output: string; out errMsg: string): Boolean;
+begin
+  Result := ApplyFilterForwardEx(filter, input, srepPath, nil, nil, output, errMsg);
+end;
+
+function ApplyFilterInverseEx(const filter: TFilterInfo; const input: string;
+  srepPath: string; expectedSize: QWord; Progress: TFilterProgressProc;
+  User: Pointer; out output: string; out errMsg: string): Boolean;
 var
   P: TOsrepM6Params;
   canon, resolved, ver, workDir: string;
+  ctx: TFilterHookCtx;
 begin
   Result := False;
   output := '';
@@ -1314,10 +1374,17 @@ begin
           errMsg := 'invalid OSREP parameters: ' + errMsg;
           Exit;
         end;
-        Result := OsrepDecodeBytes(input, expectedSize, output, errMsg);
+        if Assigned(Progress) then Progress(User, 1, 1, 0, expectedSize);
+        OsrepHooksInstall(ctx, Progress, User);
+        try
+          Result := OsrepDecodeBytes(input, expectedSize, output, errMsg);
+        finally
+          OsrepClearHooks;
+        end;
       end;
     FILTER_SREP:
       begin
+        if Assigned(Progress) then Progress(User, 0, 0, 0, 0);
         if not ParseSrepParams(filter.Params, canon, errMsg) then
         begin
           errMsg := 'invalid SREP parameters: ' + errMsg;
@@ -1335,6 +1402,14 @@ begin
   else
     errMsg := 'unsupported filter';
   end;
+end;
+
+function ApplyFilterInverse(const filter: TFilterInfo; const input: string;
+  srepPath: string; expectedSize: QWord; out output: string;
+  out errMsg: string): Boolean;
+begin
+  Result := ApplyFilterInverseEx(filter, input, srepPath, expectedSize, nil, nil,
+    output, errMsg);
 end;
 
 function FilterDecodeCap(const filter: TFilterInfo; origSize: QWord;

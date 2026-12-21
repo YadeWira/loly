@@ -21,3 +21,12 @@ loly links `osrep_m6.pas` from `src/fpc/loly_filter.pas` with
 `-Fucontrib/osrep`; with `-dOSREP_NO_NATIVE` the same Pascal units are pure
 Pascal and need no object. No SREP source or binary is part of this vendor
 copy. See `docs/SREP.md` for the loly filter design and CLI syntax.
+
+Local loly additions (post-0.3.0, MIT-compatible, kept small): `osrep_format.pas`
+adds per-thread progress/cancel hook API (`OsrepSetHooks`/`OsrepClearHooks`/
+`OsrepReportProgress`/`OsrepCheckCancel`, `OsrepErrorCancelled = 7`; nil hooks
+by default, no effect on archives); `osrep_encoder.pas`/`osrep_decoder.pas`
+call the hooks at safe points (256 KiB finder pieces, block boundaries, decode
+chunks) for the CLI progress/cancellation; `osrep_m6.pas` maps code 7 to
+`OSREP_M6_E_CANCELLED` ("cancelled"). Upstream behavior and stream bytes are
+unchanged with hooks disabled.

@@ -57,9 +57,12 @@ loly a --progress=always -o out.lly dir
   v7/`-m6`, in-process, full and decoder-only builds) and optional external **SREP**
   (`--srep[=PARAMS]`, `--srep-path`; driver not bundled, 3.94+ recommended). Raw streams
   never contain filters. See [`docs/SREP.md`](docs/SREP.md).
-- **Live progress (0.3.0):** `--progress=auto|always|never` / `--no-progress`; TTY ASCII
-  bar or plain periodic lines on redirected stderr (`a`, `x`, `t`, `bench`), never mixed
-  into `--json` stdout.
+- **Live progress (0.3.0, extended on main):** `--progress=auto|always|never` /
+  `--no-progress`; TTY ASCII bar or plain periodic lines on redirected stderr (`a`, `x`,
+  `t`, `bench`), never mixed into `--json` stdout. Filtered containers add
+  `filter osrep read+hash`, OSREP `pass 1/3..3/3`, `unfilter osrep` and `unfilter osrep
+  sha256` stages; Ctrl+C is polled during read/hash and at OSREP safe points and exits
+  128+sig promptly with clean temp removal.
 - **Legacy compatibility:** `loly compat pack|unpack ...` and `argv[0]` aliases
   (`lolz_x64.exe`, `cls-lolz_x64.exe`, `cls-lolz_x86.exe`) accept the original option
   grammar, `CLS.ini` and `arc.ini`/FreeArc command forms. See [`docs/compat.md`](docs/compat.md).
@@ -94,14 +97,14 @@ units + mingw-w64; x86 decoder-only builds need the local i386 toolchain helper
 | Decoder (lolz v22c4b) | **100 %** — 112/112 core fixtures, 17/17 large, 100/100 differential fuzz, 20/20 DXT probes, 2,589 mutations 0 violations; ASan/UBSan clean |
 | Encoder (lolz v22c4b) | **Valid streams**, not byte-identical to lolz; greedy/lazy/optimal parsing, levels 1–5, detection/DXT/raw/o1 models, ldmf, `mtt0`/`mtt1` multithreading; 0.3.0 corpus ratio **0.18524** (quick oracle 0.70851), 0 regressions |
 | Decoder speed (0.3.0) | Hot paths rANS/LZ/ring/output, guarded SSE2 + scalar fallback; byte-identical, ~2.3×–4.4× faster large-stream decode in host measurements |
-| Folders / container / filters | `.llyc` v2 (v1 readable), folder support, embedded OSREP + external SREP; **206** CLI + **279** container + **285** srep checks (326 with local SREP 3.93a), selftest 67 |
+| Folders / container / filters | `.llyc` v2 (v1 readable), folder support, embedded OSREP + external SREP; **206** CLI + **279** container + **294** srep checks (335 with local SREP 3.93a), selftest 67 |
 | Compatibility / platforms | Native compat **277/277**; six targets build; Windows verified under Wine 10 (selftests 67/67, container/OSREP roundtrips); CI green |
 
 Known 0.3.0 limits: containers are per-entry (no solid mode/timestamps/modes/symlinks/split
 volumes yet); OSREP exposes only `-m6`/v7; SREP is external-executable only (no
-`libsrep.so`/`.dll`, no real Windows SREP runtime test yet); filter step has no incremental
-progress; decoder is still single-threaded; older lolz versions (`v21a7`, `v22b8o`, …) are
-out of scope.
+`libsrep.so`/`.dll`, no real Windows SREP runtime test yet; external SREP has no internal
+progress; decoder is still single-threaded; older lolz versions (`v21a7`, `v22b8o`, …)
+are out of scope.
 
 ## Documentation
 

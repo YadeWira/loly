@@ -218,8 +218,11 @@ behavior; last one wins).
 - Containers support `-o`/`--output-dir`, `-f`, `-n/--dry-run`, `--json`,
   `--stats`, `-q`, `--max-output` (on `x`/`t`, limits original bytes),
   `--threads` and encoder options; `--clean-temps` covers stale temp files, not
-  stale staging directories. No solid/whole-container dedup mode, split
-  volumes or incremental progress for the filter step yet.
+  stale staging directories. No solid/whole-container dedup mode or split
+  volumes yet. Progress includes container `read+hash`, OSREP encoder passes
+  (`pass 1/3` filter, `2/3` matches, `3/3` blocks), `unfilter osrep` and
+  `sha256` verification; external SREP exposes no internal progress; Ctrl+C is
+  polled during read/hash and at OSREP safe points.
 
 ### Decoder options (x, t)
 
@@ -366,8 +369,11 @@ The codec progress callback reports the current stage (`input`, `header`,
 input bytes (monotonic per pass), output bytes, and the current pass
 (`pass`/`pass_count`; the encoder's `auto` parser runs greedy and optimal
 passes, plus an optional model-context candidate pass when the tuned candidate
-is applicable, and the CLI weights them into overall progress). Filter input
-preparation for containers emits no incremental progress of its own.
+is applicable, and the CLI weights them into overall progress). Containers
+also show container `read+hash`, OSREP filter passes (`pass 1/3` filter,
+`2/3` matches, `3/3` blocks), `unfilter osrep` and `unfilter osrep sha256`
+progress lines; external SREP shows an indeterminate filter line while its
+child process runs.
 
 - **Where**: progress is written only to **stderr**, so stdout (including
   `--json` lines and summaries) is never polluted. Final per-file lines,

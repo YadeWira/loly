@@ -39,6 +39,8 @@ const
   OsrepHashIdDisabled  = 1;
   OsrepHashSizeVhash   = 16;
   OsrepSeedSizeVhash   = 32;
+  { The cancelled error code used by the embedder hooks (loly WP41). }
+  OsrepErrorCancelled = 7;
 
 type
   EOsrepError = class(Exception)
@@ -88,6 +90,16 @@ type
     Flags: Byte;
   end;
 
+  { Optional per-thread progress/cancel hooks (nil = disabled).  The loly
+    filter wrapper installs them around OsrepM6Encode/OsrepM6Decode; the
+    vendored encoder/decoder call them at safe points so a long OSREP run
+    can display progress and stop promptly on Ctrl+C while staying
+    memory-to-memory.  Progress is per pass: PassIndex 1..PassCount, Done of
+    Total input bytes in that pass. }
+  TOsrepProgressHook = procedure(User: Pointer; PassIndex, PassCount: LongWord;
+    Done, Total: QWord);
+  TOsrepCancelHook = function(User: Pointer): LongInt;
+
 function GetU32LE(const Buf: TBytes; Offset: SizeInt): LongWord;
 function GetU64LE(const Buf: TBytes; Offset: SizeInt): QWord;
 procedure PutU32LE(var Buf: array of Byte; Offset: SizeInt; Value: LongWord);
@@ -96,7 +108,47 @@ procedure ReadExact(Stream: TStream; var Buf; Count: SizeInt; const What: string
 function SeedSizeFor(HashId, HashSize: Byte; out SeedSize: SizeInt): Boolean;
 procedure DataError(const Msg: string);
 
+procedure OsrepSetHooks(AProgress: TOsrepProgressHook; ACancel: TOsrepCancelHook;
+  AUser: Pointer);
+procedure OsrepClearHooks;
+procedure OsrepReportProgress(PassIndex, PassCount: LongWord;
+  Done, Total: QWord);
+procedure OsrepCheckCancel;
+
 implementation
+
+threadvar
+  GHookProgress: TOsrepProgressHook;
+  GHookCancel: TOsrepCancelHook;
+  GHookUser: Pointer;
+
+procedure OsrepSetHooks(AProgress: TOsrepProgressHook; ACancel: TOsrepCancelHook;
+  AUser: Pointer);
+begin
+  GHookProgress := AProgress;
+  GHookCancel := ACancel;
+  GHookUser := AUser;
+end;
+
+procedure OsrepClearHooks;
+begin
+  GHookProgress := nil;
+  GHookCancel := nil;
+  GHookUser := nil;
+end;
+
+procedure OsrepReportProgress(PassIndex, PassCount: LongWord;
+  Done, Total: QWord);
+begin
+  if Assigned(GHookProgress) then
+    GHookProgress(GHookUser, PassIndex, PassCount, Done, Total);
+end;
+
+procedure OsrepCheckCancel;
+begin
+  if Assigned(GHookCancel) and (GHookCancel(GHookUser) <> 0) then
+    raise EOsrepError.Create(OsrepErrorCancelled, 'cancelled');
+end;
 
 constructor EOsrepError.Create(ACode: Integer; const AMsg: string);
 begin

@@ -375,8 +375,12 @@ validation before publishing).
 - `info`/`list` do not decode payload streams or run filters; `t` and `x`
   decode and verify every file entry. `--max-output`, `-n`, `-q`, `--stats`,
   `--json` and `--progress` work for filtered containers as for unfiltered
-  ones; progress lines come from the loly codec stages (the in-memory filter
-  step itself does not emit incremental progress).
+  ones. Progress covers container `read+hash`, OSREP encoder passes (`pass
+  1/3` filter, `2/3` matches, `3/3` blocks), `unfilter osrep` + `sha256`
+  verification, and the loly codec stages. External SREP shows a static filter
+  stage line (the driver exposes no internal progress). Ctrl+C/SIGINT/TERM/HUP
+  is checked while reading/hashing and at OSREP safe points; cancellation exits
+  128+sig promptly and cleans temporaries/staging, publishing nothing.
 
 ### Exit codes, output and temp safety
 

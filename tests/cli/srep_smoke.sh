@@ -363,12 +363,50 @@ expect_absent "$RUN/raw.txt.llyc" "osrep single -o default not created"
 run a --osrep --progress=always -o "$WORK/prog.llyc" "$RUN/text.txt"
 expect_rc 0 "osrep progress a"
 expect_stderr_has "loly: progress" "osrep progress a line"
+expect_stderr_has "filter osrep read+hash" "osrep progress a read+hash detail"
+expect_stderr_has "filter osrep" "osrep progress a filter detail"
+expect_stderr_has "pass 1/3" "osrep progress a pass detail"
 run t --progress=always "$RUN/tree.llyc"
 expect_rc 0 "osrep progress t"
 expect_stderr_has "loly: progress" "osrep progress line"
+expect_stderr_has "unfilter osrep" "osrep progress t unfilter detail"
+expect_stderr_has "unfilter osrep sha256" "osrep progress t sha256 detail"
 if LC_ALL=C grep -q $'\r' "$ERR" || LC_ALL=C grep -q $'\033' "$ERR"; then
   fail "osrep progress: CR/ANSI on redirected stderr"
 else ok; fi
+
+# Cancellation during the --osrep pre-filter read+SHA-256 phase: must exit
+# 130 promptly (SIGINT), leave no output and no temp files.
+python3 -I - "$WORK/cancel-big.bin" <<'PY'
+import sys
+with open(sys.argv[1], 'wb') as f:
+    block = b'0123456789ABCDEF' * 4096
+    for _ in range(128):
+        f.write(block)
+PY
+rm -f "$WORK/cancel-big.llyc" "$WORK/cancel-big.err"
+TMPDIR="$TMPD" "$BIN" a --osrep --progress=always -o "$WORK/cancel-big.llyc" "$WORK/cancel-big.bin" >/dev/null 2>"$WORK/cancel-big.err" &
+OPID=$!
+SAW=0
+for i in $(seq 1 200); do
+  if [ -s "$WORK/cancel-big.err" ] && grep -Fq "filter osrep read+hash" "$WORK/cancel-big.err"; then
+    SAW=1; break
+  fi
+  if ! kill -0 "$OPID" 2>/dev/null; then break; fi
+  sleep 0.02
+done
+if [ "$SAW" -eq 1 ] && kill -0 "$OPID" 2>/dev/null; then
+  kill -INT "$OPID" 2>/dev/null
+  wait "$OPID"; CRC=$?
+  if [ "$CRC" -eq 130 ]; then ok; else fail "osrep cancel read/hash exit $CRC, wanted 130"; fi
+  if grep -Fq "interrupted" "$WORK/cancel-big.err"; then ok; else fail "osrep cancel read/hash stderr lacks interrupted"; fi
+  expect_absent "$WORK/cancel-big.llyc" "osrep cancel read/hash no output"
+  expect_no_temps "osrep cancel read/hash"
+else
+  kill -INT "$OPID" 2>/dev/null
+  wait "$OPID" 2>/dev/null
+  fail "osrep cancel read/hash progress line never appeared"
+fi
 
 # --- raw .lly streams remain unchanged pure v22c4b -------------------------
 in_dir "$RUN" a raw.txt

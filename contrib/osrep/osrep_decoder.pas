@@ -627,6 +627,7 @@ var
   MatchesLeft: Boolean;
   K, Run, LitPos, SrcOff, DstOff, L, Chunk, Off: SizeInt;
   BlockEnds: array of QWord;
+  NextProg: QWord;
 
   { the decode below, without the data: the most bytes it holds at once
     (pages kept for later matches, the block, the page and bucket arrays) }
@@ -689,6 +690,8 @@ var
   end;
 
 begin
+  OsrepCheckCancel;
+  OsrepReportProgress(1, 1, 0, FHeader.OriginalSize);
   Data := nil;
   if (OutStream = nil) and (Target = nil) then
   begin
@@ -706,6 +709,7 @@ begin
   MaxOrig := 0;
   for I := 1 to FHeader.BlockCount do
   begin
+    OsrepCheckCancel;
     if Pos + OsrepBlockHeaderSize > FDataEnd then
       DataError(Format('block %d: header past end of block area', [Int64(I)]));
     FStream.Position := Pos;
@@ -809,6 +813,7 @@ begin
     SetLength(Digest, FHeader.HashSize);
     for I := 1 to FHeader.BlockCount do
     begin
+      OsrepCheckCancel;
       if Pos + OsrepBlockHeaderSize > FDataEnd then
         DataError(Format('block %d: header past end of block area', [I]));
       FStream.Position := Pos;
@@ -847,9 +852,19 @@ begin
         BlkP := nil;
       LitPos := 0;
       K := 0;
+      NextProg := BlockStart;
       while K < SizeInt(BH.OrigSize) do
       begin
         P := BlockStart + QWord(K);
+        if P >= NextProg then
+        begin
+          OsrepCheckCancel;
+          OsrepReportProgress(1, 1, P, FHeader.OriginalSize);
+          if P > High(QWord) - QWord(256 * 1024) then
+            NextProg := High(QWord)
+          else
+            NextProg := P + QWord(256 * 1024);
+        end;
         while It.Valid and (It.Dst + It.Len <= P) do
           It.Next;
         if It.Valid and (It.Dst <= P) then
@@ -963,6 +978,8 @@ begin
               PagePtr[Pg][SizeInt(P and (PageSize - 1))], SizeInt(E - P));
           end;
       end;
+      OsrepCheckCancel;
+      OsrepReportProgress(1, 1, BlockEnd, FHeader.OriginalSize);
       BlockStart := BlockEnd;
       Inc(FSumOrig, QWord(BH.OrigSize));
 
@@ -2146,6 +2163,7 @@ var
   Dummy: TBytes;
   One: Byte;
 begin
+  OsrepCheckCancel;
   LoadHeaderFooter;
   if not FIsV7 then
     raise EOsrepError.Create(2, 'DecodeToMemory: not a v7 stream');
