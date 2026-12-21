@@ -143,7 +143,7 @@ work; `cls_protocol_mock.py` still simulates it in Python against `build/loly x`
 
 ### Native validation results (Wave 10)
 
-- `make check` (modern CLI smoke): **133/133** checks passed.
+- `make check` (modern CLI smoke): **137/137** checks passed.
 - `tests/cli/compat_smoke.sh`: **277/277** checks passed (includes optional Wine oracle
   checks when Wine + reference package are present; the suite covers legacy pack/unpack
   round-trips on committed fixtures, option mapping via `--print-json`, overwrite/paths/
@@ -416,7 +416,7 @@ Reproduce:
 
 ```sh
 make clean && make
-make check                              # 133/133 modern CLI checks
+make check                              # 137/137 modern CLI checks
 tests/cli/compat_smoke.sh               # 277/277 native compat checks (oracle checks optional)
 tests/run_diff.sh -- tests/decoders/loly.sh   # 112/112 decoder fixtures
 ```

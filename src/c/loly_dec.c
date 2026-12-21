@@ -305,7 +305,13 @@ const char *loly_codec_version(void)
 
 loly_u32 loly_codec_capabilities(void)
 {
+#ifdef LOLY_DECODER_ONLY
+    /* Decoder-only build: encoder modules are not linked (see
+       loly_dec_only.c for the loly_encode stub). */
+    return (loly_u32)(LOLY_CAP_DECODE | LOLY_CAP_INSPECT);
+#else
     return (loly_u32)(LOLY_CAP_DECODE | LOLY_CAP_ENCODE | LOLY_CAP_INSPECT);
+#endif
 }
 
 loly_status_t loly_decode(const loly_input_t *input,

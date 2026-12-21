@@ -1844,7 +1844,7 @@ def cli_check_default_naming(ctx, base_dir):
         sha = sha256_file(inp)
         run = run_argv([str(ctx.loly), "a", "-q", "-f", str(inp)], cwd=d,
                        timeout=ctx.timeout)
-        expected = d / (stem + ".lolz")
+        expected = d / (stem + ".lly")
         observed[stem + "_rc"] = run["returncode"]
         if run["returncode"] != 0:
             errors.append(f"{stem}: exit code {run['returncode']}")
@@ -1862,7 +1862,7 @@ def cli_check_default_naming(ctx, base_dir):
     observed["temp_leftovers"] = left
     if not ctx.keep_cases:
         shutil.rmtree(d, ignore_errors=True)
-    return cli_result(cid, "default output naming (incl. .lolz input suffix)", errors, observed)
+    return cli_result(cid, "default output naming (incl. .lolz input suffix -> .lly)", errors, observed)
 
 
 def cli_check_force_and_refusal(ctx, base_dir):

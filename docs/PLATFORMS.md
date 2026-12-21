@@ -1,18 +1,25 @@
-# loly platforms: Linux x86_64 and Windows x64
+# loly platforms: Linux/Windows x64 and decoder-only x86/x64
 
-`loly` builds one native binary per OS/architecture.  The main binary contains
-the modern CLI, the legacy compatibility CLI (`loly compat` / argv0 aliases) and
-the full C codec core (decoder + encoder):
+`loly` follows the lolz binary philosophy: the x64 main binary contains the
+modern CLI, the legacy compatibility CLI (`loly compat` / argv0 aliases) and
+the full C codec core (decoder + encoder); decoder-only binaries only
+decompress.  Explicit x64 decoder-only variants are also built from the same
+sources so releases can ship them alongside the full main binary:
 
-| target | command | output |
-|---|---|---|
-| Linux x86_64 (host) | `make` / `make debug` | `build/loly` |
-| Windows x64 (cross or native toolchain) | `make windows-x64` | `build/windows-x64/loly.exe` |
+| target | command | output | capabilities |
+|---|---|---|---|
+| Linux x86_64 (host) | `make` / `make debug` | `build/loly` | decode + encode + inspect |
+| Windows x64 (cross or native) | `make windows-x64` | `build/windows-x64/loly.exe` | decode + encode + inspect |
+| Linux x86 (32-bit, decoder-only) | `make linux-x86` | `build/linux-x86/loly` (ELF32) | decode + inspect |
+| Windows x86 (32-bit, decoder-only) | `make windows-x86` | `build/windows-x86/loly.exe` (PE32) | decode + inspect |
+| Linux x64 decoder-only | `make linux-x64-decoder` | `build/linux-x64-decoder/loly` | decode + inspect |
+| Windows x64 decoder-only | `make windows-x64-decoder` | `build/windows-x64-decoder/loly.exe` | decode + inspect |
 
-The x86 (32-bit) decoder binaries are separate deliverables for later.  The
-codec stream format and C ABI (`src/c/loly_dec.h`) are identical on both
+The codec stream format and C ABI (`src/c/loly_dec.h`) are identical on all
 platforms; cross-built streams are interchangeable with Linux and with the
-original `lolz v22c4b` Windows binaries.
+original `lolz v22c4b` Windows binaries.  `make clean` removes every target
+including `build/linux-x86`, `build/windows-x86`, `build/linux-x64-decoder`
+and `build/windows-x64-decoder`.
 
 ## Build requirements
 
@@ -66,13 +73,143 @@ The produced PE32+ executable imports only Windows system DLLs (`kernel32`,
 `msvcrt`, `oleaut32`, `user32` from FPC RTL plus the C `kernel32`/`msvcrt`
 import tables).  No mingw DLLs or external runtime are required.
 
+## Decoder-only build mode (`LOLY_DECODER_ONLY`)
+
+The decoder-only targets (`linux-x86`, `windows-x86`, `linux-x64-decoder`,
+`windows-x64-decoder`) build the same FPC CLI/safety layer and C decoder with
+two compile-time defines, in separate build directories:
+
+- **C (`-DLOLY_DECODER_ONLY`)**: only the decoder modules are compiled —
+  `loly_dec.c`, `lolz_common.c`, `lolz_framing.c`, `lolz_lz.c`,
+  `lolz_models.c`, `lolz_ldmf.c`, `lolz_rans.c`, `lolz_tables.c` — plus the
+  tiny stub `src/c/loly_dec_only.c`.  The encoder modules (`loly_enc.c`,
+  `lolz_enc_*.c`) and all thread workers are omitted; no pthread/winpthreads
+  runtime is needed (on Win32 the resulting binary imports only the normal
+  Windows system DLLs).  The full build excludes `loly_dec_only.c` and keeps
+  compiling every other `src/c/*.c` automatically.
+  - `loly_codec_capabilities()` returns `LOLY_CAP_DECODE | LOLY_CAP_INSPECT`
+    (`5`, no `LOLY_CAP_ENCODE`); the full build still returns `7`.
+  - `loly_encode()` is the stub in `loly_dec_only.c`: it zeroes `stats` when
+    the struct is valid and returns `LOLY_ERR_NOT_IMPLEMENTED` (`4`) with the
+    message `encoder is not available in this decoder-only build`.
+- **FPC (`-dLOLY_DECODER_ONLY`)**: commands and behavior:
+  - `x`, `t`, `info`, `list`, `selftest`, `--help`/`-h`, `--version`/`-V`
+    work normally; full-build output is byte-identical when the define is
+    absent.
+  - `a` and `bench` are refused before any input/output work:
+    `ERROR: command "a" requires the encoder, which is not included in this
+    decoder-only build` (or `"bench"`), exit code `1` (same mapping as
+    `LOLY_ERR_NOT_IMPLEMENTED`).  Argument parsing/validation is otherwise
+    unchanged (unknown options and out-of-range values still exit `2`;
+    `a --help` still prints help and exits `0`).  With `--json`, the refusal
+    is the stderr `ERROR:` line only — no JSON object or summary is emitted
+    because no file processing starts.
+  - `compat pack` (including the no-argument banner invocation, explicit
+    `loly compat pack ...`, and `argv[0]` aliases that select pack mode such
+    as `lolz_x64.exe`) is refused with
+    `ERROR: compat pack (compression) is not available in this decoder-only
+    build`, exit code `1`.  `compat --help` and `compat --version` still work
+    (and mention the decoder-only build).  `compat unpack`, CLS.ini parsing,
+    and `cls-lolz_x86.exe` / `cls-lolz_x64.exe` aliases work normally.
+  - `--help` adds a
+    `build: decoder-only (capabilities: decode, inspect; a/bench and compat
+    pack unavailable)` line; `--version` prints
+    `capabilities: decode inspect`, appends `(decoder-only)` to the build
+    line and adds `features: decoder-only (decode + inspect; no encoder)`.
+    `selftest` reports `codec capabilities: 5` and still runs all 40 safety
+    checks.  Compat `--version`/`--help` add the decoder-only notes.
+- **x64 decoder-only variants**: `linux-x64-decoder` uses the host `fpc`/`gcc`
+  and `windows-x64-decoder` reuses the Win64 cross toolchain and flags; both
+  add the two decoder-only defines and get their own
+  `build/linux-x64-decoder/` and `build/windows-x64-decoder/` trees.  They
+  need no i386 toolchain.
+
+## i386 (32-bit) toolchain for `linux-x86` and `windows-x86`
+
+The 32-bit targets use a local toolchain tree (no `sudo`, no system changes,
+no toolchain binaries committed) reproduced by
+`tools/toolchain/setup_i386.sh`; prerequisites and pitfalls are in
+`tools/toolchain/README.md`.  The Makefile defaults to
+
+```
+LOLY_I386_TOOLCHAIN ?= /mnt/IA_LAB/agentes/loly/toolchain/i386
+```
+
+and derives `X86_FPC`, `X86_LINUX_RTL`, `X86_WIN32_RTL`, `X86_CC` and
+`X86_WIN_CC` from it (each can also be overridden directly).
+
+```sh
+tools/toolchain/setup_i386.sh              # fetch pinned debs, build Win32 RTL, smoke test
+VERIFY_WINE=1 tools/toolchain/setup_i386.sh
+TOOLCHAIN_DIR=/some/path tools/toolchain/setup_i386.sh
+make linux-x86 windows-x86                 # uses LOLY_I386_TOOLCHAIN
+LOLY_I386_TOOLCHAIN=/other/tree make linux-x86 windows-x86
+```
+
+Toolchain layout:
+
+```
+$TC/usr/lib/i386-linux-gnu/fpc/3.2.2/ppc386
+$TC/usr/lib/i386-linux-gnu/fpc/3.2.2/units/i386-linux/rtl/
+$TC/units/i386-win32/
+```
+
+Prerequisites on the x86_64 Linux host: `bash`, `curl` (when a pinned `.deb`
+is not cached in `$DL_DIR`), `dpkg-deb`, `sha256sum`, `make`, `fpcmake`
+(host `fpc`), `fpc-source` (`/usr/share/fpcsrc/3.2.2/rtl`),
+`i686-w64-mingw32-gcc`, host `gcc -m32` (`gcc-multilib`/`libc6-dev-i386`),
+and `libc6:i386` so the ELF32 `ppc386` runs; `wine` + `wine32:i386` are
+optional for verification.  The script pins the two Debian i386 packages by
+URL and SHA-256, then builds the `i386-win32` RTL units from the host
+`fpc-source` tree (Debian ships only `x86_64-win64` units and omits
+`rtl/i386/makefile.cpu`, which the script regenerates).
+
+Compiler and link flags used by the Makefile:
+
+- **Linux i386**: C with `gcc -m32 ... -DLOLY_DECODER_ONLY` (repository
+  warning set, `-O3 -g -fno-strict-aliasing -fstack-protector-strong
+  -D_FORTIFY_SOURCE=2`); FPC with
+  `ppc386 -n -Tlinux -Pi386 -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa -Xs
+  -dLOLY_DECODER_ONLY -Fu<RTL_LINUX>` and `-k<obj>` for each C object.  The
+  link needs the 32-bit libgcc directory
+  (`-Fl$(dirname $(gcc -m32 -print-libgcc-file-name)) -k-lgcc`) for 64-bit
+  helper routines and `-k-lpthread` for FPC's `cthreads` unit; the resulting
+  ELF32 executable dynamically links only `libc.so.6` (i386), and is stripped
+  (`-Xs`).
+- **Windows i386**: C with `i686-w64-mingw32-gcc ... -DLOLY_DECODER_ONLY
+  -fno-strict-aliasing -D__USE_MINGW_ANSI_STDIO=0` (`-mcmodel=small` is
+  x86-64-only and is not passed); FPC with
+  `ppc386 -n -Twin32 -Pi386 -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa -Xs
+  -dLOLY_DECODER_ONLY -Fu<RTL_WIN32>`.  `build/windows-x86/loly_win_objs.inc`
+  is regenerated like the Win64 one, with `mingwex`, `msvcrt`, `kernel32` and
+  `gcc` static/import libraries and the decoder C objects (`{$L ...}`).
+  `-Xs` is required because FPC 3.2.2's internal PE linker otherwise crashes
+  with an `EAccessViolation` while writing COFF symbols for the i386 C
+  objects; the output is a stripped PE32 i386 console executable importing
+  only `kernel32.dll`, `msvcrt.dll` plus the FPC RTL's `oleaut32.dll`/
+  `user32.dll` — no mingw or winpthreads DLL.  `ppc386` must be invoked with
+  `-n` (ignore the host x86_64 `/etc/fpc.cfg`) and an explicit `-Fu` RTL path.
+- **Portability of the FPC layer on Win32**: `loly_sys.pas` and
+  `loly_compat.pas` already select their `{$ifdef WINDOWS}` paths for both
+  Win64 and Win32 (wide Win32 file APIs, CRT descriptors via
+  `_open_osfhandle`, `SetConsoleCtrlHandler`, `PATH` semicolon/`.exe`
+  resolution, etc.; no `BaseUnix` on Windows).  The C/FPC ABI struct sizes
+  and offsets were checked on both i386 targets and match the mingw C
+  compiler (`TlolyError` 264, `TlolyInput` 32, `TlolySink` 16,
+  `TlolyProgress` 32, `TlolyCodecStats` 48, `TlolyDecOptions` 48,
+  `TlolyStreamInfo` 312, `TlolyEncOptions` 116 on Linux / 120 on Win32).
+- **Differential test wrapper**: `tests/decoders/loly32.sh` invokes
+  `build/linux-x86/loly x -q -f -o "$2" "$1"` for
+  `tests/run_diff.sh -- tests/decoders/loly32.sh`.
+
 ## FPC Windows OS layer (`src/fpc/loly_sys.pas`)
 
 `loly_sys` keeps the same interface on Unix and Windows; `loly_commands` and
 `loly_compat` use only its portable helpers (`ReadFd`, `CloseFd`,
 `CurrentPid`, `EntryIsRegularFollowing`, `TryMkdirNew`, `RemoveFileQuiet`,
 `RemoveDirQuiet`) plus `loly_sys` path/atomic operations.  FreePascal range,
-overflow, stack and I/O checks (`-Cr -Co -Ct -Ci -Sa`) stay enabled on Win64.
+overflow, stack and I/O checks (`-Cr -Co -Ct -Ci -Sa`) stay enabled on Win64
+and on the Win32 decoder-only build.
 
 - **Clocks**: `MonoUs` uses `QueryPerformanceCounter` /
   `QueryPerformanceFrequency` (monotonic, microsecond result) and falls back
@@ -140,7 +277,7 @@ overflow, stack and I/O checks (`-Cr -Co -Ct -Ci -Sa`) stay enabled on Win64.
   `MoveFileExW` (Unix `rename` only needs directory permission); file
   attributes/ACLs are not copied onto the new output.
 - **argv0 and compatibility**: `RawArgv0` uses `System.argv[0]` when present
-  (Win64 FPC provides it; checked under Wine) and `ParamStr(0)` otherwise.
+  (Win32 and Win64 FPC provide it; checked under Wine) and `ParamStr(0)` otherwise.
   Copying/renaming `loly.exe` to `lolz_x64.exe`, `cls-lolz_x64.exe` etc. (or
   using symlinks) selects the legacy grammar; `CLS.ini` discovery uses the
   alias's directory (Windows `PATH` separator `;` and `.exe` suffix are
@@ -178,19 +315,24 @@ to OS glue:
   `fopen()` (ANSI code page on Windows; the CLI always uses
   `LOLY_IN_FD`).  `LOLY_IN_BUFFER`, `LOLY_IN_FILE`, sink callbacks, progress
   and cancellation are portable C.
+- Decoder-only builds (`-DLOLY_DECODER_ONLY`) compile only the decoder C
+  modules plus `loly_dec_only.c`; the encoder threading modules are omitted,
+  so Win32 decoder-only executables need no winpthreads runtime and only call
+  `lolz_mono_us()` (`clock_gettime` on POSIX / `QueryPerformanceCounter` on
+  Windows).  Full builds and their thread/mutex implementation are unchanged.
 
-## Verification (2026-12-21, Wine 10)
+## Verification: full builds (2026-12-21, Wine 10)
 
 Wine prefix used: `WINEPREFIX=/tmp/loly-wine-wp33` (isolated), `WINEDEBUG=-all`.
 The original-oracle checks used `tools/oracle/oracle.sh` with the same
 `LOLY_WINE_PREFIX` (its `flock` serialization).  No real Windows VM was used
 for this pass; Wine 10 on Linux was the Windows runtime under test.
 
-- Linux: `make clean && make` (zero warnings); `make check` -> **133 checks
+- Linux: `make clean && make` (zero warnings); `make check` -> **137 checks
   passed**; `tests/run_diff.sh -- tests/decoders/loly.sh` -> **112/112**;
   `make debug` builds cleanly.
 - Wine basic: `loly.exe --version`, `--help` exit 0; `--help` byte-identical
-  to Linux; `loly.exe selftest` -> **40 checks passed, 0 failed** (covers
+  to Linux; `loly.exe selftest` -> **42 checks passed, 0 failed** (covers
   atomic begin/write/commit/no-clobber/force/abort, temp naming, JSON, sizes
   in the Windows OS layer).
 - Wine decoder differential:
@@ -214,6 +356,83 @@ for this pass; Wine 10 on Linux was the Windows runtime under test.
   temp and keeps a fresh one, `compat pack`/`unpack` (including overwrite
   semantics), argv0 alias copies and symlinks for `lolz_x64.exe` /
   `cls-lolz_x64.exe`, compat no-arg banner, clean CLS transfer refusal.
+
+## Verification: decoder-only and 32-bit builds (2026-12-21, Wine 10)
+
+Environment: host x86_64 Linux (Debian 13), local i386 toolchain at
+`/mnt/IA_LAB/agentes/loly/toolchain/i386`, Wine 10 with user-owned prefixes
+`/tmp/loly-wine-wp35` (Win32 decode), `/tmp/loly-wine-wp35-x64` (Win64
+decode) and `/tmp/loly-wine-wp35-alias` (Win32 CLI/alias checks), with
+`WINEDEBUG=-all`.  No physical Windows VM was used for this pass; Wine 10 on
+Linux was the Windows runtime under test.
+
+- **Full build regression** (unchanged targets): `make clean && make`
+  succeeded; `make check` -> **137 checks passed**;
+  `tests/cli/compat_smoke.sh` -> **277 checks passed**; `tests/run_diff.sh --
+  tests/decoders/loly.sh` -> **112/112 passed, 0 failed**; `make debug`
+  built cleanly; `make windows-x64` built `build/windows-x64/loly.exe`
+  (824,832 B).  Full-build `--help`/`--version` contain no decoder-only text
+  and still report `capabilities: decode encode inspect`.
+- **Linux x86 decoder-only (`make linux-x86`)**: `build/linux-x86/loly`
+  (1,162,824 B) is `ELF 32-bit LSB executable, Intel i386, stripped`; `ldd`
+  shows only `libc.so.6` (i386).  `--version` reports
+  `capabilities: decode inspect`, `i386-Linux release (decoder-only)` and the
+  decoder-only features line; `--help` includes the decoder-only build line;
+  `selftest` -> **42 checks passed, 0 failed**, codec capabilities **5**
+  (decode + inspect).  `tests/run_diff.sh -- tests/decoders/loly32.sh` ->
+  **112/112 passed, 0 failed** (2.4 s; all exact/safe/fail expectations,
+  including malformed inputs clean with no output).  `t`, `info`, `list`,
+  `info --json` and `compat unpack` verified; `a` (including `-n`), `bench`,
+  `compat pack` and a `lolz_x64.exe` symlink alias refuse with exit **1**
+  and the documented `decoder-only` message; `cls-lolz_x86.exe` symlink alias
+  decodes byte-exact.
+- **Windows x86 decoder-only (`make windows-x86`)**:
+  `build/windows-x86/loly.exe` (543,232 B) is a stripped PE32 i386 console
+  executable; imports are only `kernel32.dll`, `msvcrt.dll`, `oleaut32.dll`,
+  `user32.dll` (no mingw/winpthreads DLLs).  Under Wine32: `--version` and
+  `--help` exit 0 (`--help` byte-identical to the Linux x86 build), `selftest`
+  -> **42/42**, capabilities **5**.  Differential harness over Wine:
+  **112/112 passed, 0 failed** (264.4 s, about 2.3-2.4 s per fixture;
+  byte-exact outputs and clean malformed failures).  `compat unpack` decoded
+  a fixture byte-exact; copied `cls-lolz_x86.exe` and `cls-lolz_x64.exe`
+  aliases decoded byte-exact; `a`, `bench`, `compat pack` and a copied
+  `lolz_x64.exe` alias refuse with exit **1**; `t`, `info`, `list`,
+  `info --json` exit 0; malformed input exits 1 without publishing output.
+- **x64 decoder-only**:
+  - `make linux-x64-decoder` -> `build/linux-x64-decoder/loly` (1,201,744 B,
+    ELF64 x86-64 stripped): `--version` capabilities decode/inspect;
+    `tests/run_diff.sh` -> **112/112 passed, 0 failed** (2.0 s).
+  - `make windows-x64-decoder` -> `build/windows-x64-decoder/loly.exe`
+    (650,752 B, PE32+ x64): under Wine64 `--version`, `selftest` (**42/42**)
+    and a sample fixture decode byte-exact; full differential harness ->
+    **112/112 passed, 0 failed** (286.0 s).
+- **C ABI stub check**: a host C harness linked against the decoder-only C
+  modules plus `loly_dec_only.c` (`-DLOLY_DECODER_ONLY`) observed
+  `loly_codec_capabilities() == 5` (`decode=1`, `encode=0`, `inspect=4`) and
+  `loly_encode(...) == 4` (`LOLY_ERR_NOT_IMPLEMENTED`) with message
+  `encoder is not available in this decoder-only build` and zeroed stats.
+  Linux x86 binary symbols contain only the stub `loly_encode` (no
+  `lolz_enc_*` / encoder worker symbols).
+- **Toolchain script**: `tools/toolchain/setup_i386.sh` was rerun with a
+  scratch `TOOLCHAIN_DIR` and `VERIFY_WINE=1`: both pinned `.deb` SHA-256
+  checks matched, 89 `i386-win32` RTL `.ppu` units were built, and both
+  Linux i386 and Windows i386 hello smoke tests ran successfully (the Win32
+  hello under Wine).
+- **Post-extension regression (`.lly` default, `.loly` alias)**: Linux full build
+  `make check` 137/137, `compat_smoke.sh` 277/277, decoder fixtures 112/112; Linux x86
+  decoder-only 112/112; Linux x64 decoder-only 112/112; all three Windows binaries under
+  Wine 10 passed `--version` and `selftest` (42/42). The Windows 112/112 runs above were
+  recorded on the same decoder/output code before the extension helper change.
+- **Current artifacts** (sizes and SHA-256; reproducible from this tree):
+
+| artifact | bytes | sha256 |
+|---|---:|---|
+| `build/loly` (Linux x64 full) | 1,373,808 | `daaf0c80f5e16e7f960e1f41e4d5ee9a6b2d0bb800b69a9b600750edebe48ce1` |
+| `build/windows-x64/loly.exe` (Win64 full) | 824,832 | `9b04df0012f1009dd541ab707100f593ab90220f878c83b4c0e37c9d1d21a7ac` |
+| `build/linux-x86/loly` (Linux x86 decoder-only) | 1,162,824 | `cd3ee2893eadbb5ef9eb60cf4f65ec5e1dfc9a90ff9f4469e8a152ff3c9ef878` |
+| `build/windows-x86/loly.exe` (Win32 decoder-only) | 543,744 | `65271df70b582af8ed86a271237b40d08754120dc4ceb61387651192df679c08` |
+| `build/linux-x64-decoder/loly` (Linux x64 decoder-only) | 1,201,744 | `eb33f5a714a52f74f3de3d3a1548438eb34e1d7c98ffb19b4f632ddc45a70d28` |
+| `build/windows-x64-decoder/loly.exe` (Win64 decoder-only) | 650,752 | `3b7b0eda7d5fcdca5bbfe219d3ead2565b29056778592284226cb2e5fdd40c89` |
 
 ## Windows limitations / open items
 
@@ -239,3 +458,46 @@ for this pass; Wine 10 on Linux was the Windows runtime under test.
   rejected cleanly; the Windows CLS transfer worker/DLL is future work.
 - Verification was done under Wine 10 on Linux, not in a physical Windows VM;
   Windows 10/7 VMs remain available for a later pass if needed.
+
+## Decoder-only / 32-bit limitations and open items
+
+- The x86 (32-bit) binaries are **decoder-only by design**: encoding is not
+  linked, `loly_codec_capabilities()` omits `LOLY_CAP_ENCODE`, and the C
+  `loly_encode` entry point returns `LOLY_ERR_NOT_IMPLEMENTED`.  Modern
+  `a`/`bench` and compat `pack` are refused with exit 1 and the messages
+  documented above.  The modern help text still lists the encoder commands
+  and encoder options remain accepted by parsing before the refusal; with
+  `--json` the refusal is only the stderr `ERROR:` line (no JSON object or
+  summary is emitted because no file processing begins).  Compat pack
+  `--print-json`/`--print-command` are also refused in decoder-only builds.
+- 32-bit processes have a limited address space (roughly 3 GiB on Linux
+  i386, up to ~4 GiB on Win32 depending on the system).  Decoding loads the
+  input stream and buffers dictionary/model/output state in memory, so very
+  large streams, dictionaries or `--max-output` values may fail cleanly with
+  an out-of-memory error on 32-bit builds.  The 112 core fixtures and the
+  quick tests were verified; the 17 transient large fixtures were not run on
+  the x86 binaries.
+- The Linux i386 binary still links FPC's `cthreads` unit (hence the
+  `-k-lpthread` link flag) even though the decoder-only C core uses no
+  threads; `ldd` shows only `libc.so.6` (i386), and no encoder pthread
+  workers are present.  The Win32 decoder-only binary has no winpthreads
+  dependency (only system DLLs).
+- The FPC 3.2.2 internal PE linker crashes while writing COFF symbol tables
+  for the i386 C objects; `windows-x86` works around it with `-Xs` (strip),
+  so the Win32 decoder-only executable has no debug/symbol table (same
+  stripped external-PDB appearance as the Win64 build).  External GNU ld was
+  not used because FPC's generated link command for win32 needs extra PE
+  options.
+- Windows x86 and x64 decoder-only binaries were verified only under Wine 10
+  on Linux (as was the existing Windows x64 full build); no physical
+  Windows 10/7/XP VM run was included in this pass.  Wine reports success on
+  all fixtures, but real-VM runs remain a follow-up if needed.
+- The i386 toolchain is local-only (`tools/toolchain/setup_i386.sh` pins two
+  Debian i386 `.deb` URLs and SHA-256 hashes and rebuilds the `i386-win32`
+  RTL from the host's `fpc-source` tree).  A different host needs those
+  prerequisites (see `tools/toolchain/README.md`) and, if Debian's package
+  filenames/versions change, updated pins or pre-downloaded files in
+  `$DL_DIR`.  No toolchain binaries or `.deb` files are committed.
+- `loly`'s C stub message and the CLI refusal strings are English like the
+  rest of the CLI; `selftest` reports capabilities as the numeric bitmask
+  (`5`) while `--version` prints the names (`decode inspect`).

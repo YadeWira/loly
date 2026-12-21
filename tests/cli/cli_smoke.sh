@@ -117,7 +117,7 @@ print("" if v is None else v)' "$file" "$idx" "$field" 2>/dev/null
 # Prepare fixtures
 printf 'hello smoke\n' > "$WORK/in.txt"
 printf 'existing input\n' > "$WORK/existing.txt"
-printf 'existing output\n' > "$WORK/existing.txt.lolz"
+printf 'existing output\n' > "$WORK/existing.txt.lly"
 printf 'other content\n' > "$WORK/thing.lolz"
 printf 'not a stream\n' > "$WORK/thing.bin"
 mkdir "$WORK/dir" "$WORK/out"
@@ -254,13 +254,13 @@ run a -n "$WORK/in.txt"
 expect_rc 0 "a dry-run"
 expect_stdout_has "OK (dry run)" "a dry-run"
 expect_stdout_has "1 file(s)  1 ok  0 error(s)  0 warning(s)" "a dry-run summary"
-expect_absent "$WORK/in.txt.lolz" "a dry-run"
+expect_absent "$WORK/in.txt.lly" "a dry-run"
 expect_no_temps "$WORK" "a dry-run"
 
 run a "$WORK/in.txt"
 expect_rc 0 "a encode"
 expect_stdout_has "1 file(s)  1 ok  0 error(s)  0 warning(s)" "a encode summary"
-expect_exists "$WORK/in.txt.lolz" "a encode"
+expect_exists "$WORK/in.txt.lly" "a encode"
 expect_no_temps "$WORK" "a encode"
 
 run a -q -f "$WORK/in.txt"
@@ -282,6 +282,13 @@ expect_stdout_has '"summary":' "x dry-run json summary"
 expect_absent "$WORK/thing" "x dry-run json"
 expect_no_temps "$WORK" "x dry-run json"
 
+printf 'other content\n' > "$WORK/other.loly"
+run x -n --json "$WORK/other.loly"
+expect_rc 1 "x .loly dry-run json"
+expect_stdout_has '"output":"'"$WORK/other"'"' "x .loly output name"
+expect_absent "$WORK/other" "x .loly dry-run json"
+expect_no_temps "$WORK" "x .loly dry-run json"
+
 run x --json "$WORK/thing.bin"
 expect_rc 1 "x non-lolz name"
 expect_stdout_has '"output":"'"$WORK/thing.bin.out"'"' "x non-lolz .out name"
@@ -292,7 +299,7 @@ expect_rc 0 "a json"
 json_check "$OUT" "a json"
 expect_stdout_has '"file":"'"$WORK/in.txt"'"' "a json file field"
 expect_stdout_has '"ok":true' "a json ok field"
-expect_stdout_has '"output":"'"$WORK/in.txt.lolz"'"' "a json output name"
+expect_stdout_has '"output":"'"$WORK/in.txt.lly"'"' "a json output name"
 expect_stdout_has '"out_bytes":' "a json out_bytes field"
 expect_stdout_has '"exit_code":0' "a json summary"
 
@@ -323,11 +330,11 @@ expect_no_temps "$WORK" "bench"
 run a "$WORK/existing.txt"
 expect_rc 1 "a existing output"
 expect_stderr_has "output already exists" "a existing output"
-if grep -Fq "existing output" "$WORK/existing.txt.lolz"; then ok; else fail "existing output changed"; fi
+if grep -Fq "existing output" "$WORK/existing.txt.lly"; then ok; else fail "existing output changed"; fi
 
 run a -f "$WORK/existing.txt"
 expect_rc 0 "a force existing output"
-if grep -Fq "existing output" "$WORK/existing.txt.lolz"; then fail "force did not replace output"; else ok; fi
+if grep -Fq "existing output" "$WORK/existing.txt.lly"; then fail "force did not replace output"; else ok; fi
 
 # Output equal to input is refused even with -f / dry-run.
 run a -f -o "$WORK/in.txt" "$WORK/in.txt"
@@ -337,8 +344,8 @@ expect_stderr_has "overwrite input" "output overwrites input"
 # Output directory mode and -o file mode resolve names.
 run a --json --output-dir "$WORK/out" "$WORK/in.txt"
 expect_rc 0 "output-dir json"
-expect_stdout_has '"output":"'"$WORK/out/in.txt.lolz"'"' "output-dir resolution"
-expect_exists "$WORK/out/in.txt.lolz" "output-dir write"
+expect_stdout_has '"output":"'"$WORK/out/in.txt.lly"'"' "output-dir resolution"
+expect_exists "$WORK/out/in.txt.lly" "output-dir write"
 expect_no_temps "$WORK/out" "output-dir write"
 
 run a --json -o "$WORK/custom.bin" "$WORK/in.txt"
@@ -353,7 +360,7 @@ RC=$?
 # The subshell's stdout/stderr went to the same paths.
 expect_rc 0 "-- terminator"
 expect_stdout_empty "-- terminator"
-expect_absent "$WORK/-dash.txt.lolz" "-- terminator dry run"
+expect_absent "$WORK/-dash.txt.lly" "-- terminator dry run"
 
 # --max-output=0 and 1K are accepted on x/t (then fail as a missing file).
 run x --max-output=0 "$WORK/missing.lolz"

@@ -32,8 +32,24 @@ compatibility.
   0.7090), 71/71 full corpus (ratio 0.1855; 0.1854 with ldmf off), 167/167 encoder fuzz
   (deterministic, 24/24 oracle), 277/277 compat smoke checks, 49/49 benchmark streams
   accepted by the original decoder; benchmarks in `docs/BENCHMARKS.md`.
-* **Version / CLI**: `--threads=0` accepted as auto; release metadata and docs refreshed;
-  `docs/BENCHMARKS.md`, `docs/compat.md`, `tools/bench/`, `tools/compat/`, `tests/extra/`.
+* **Cross-platform binaries** (native Windows support + decoder-only x86/x64): Linux
+  x86_64 full (`loly`), Windows x64 full (`loly.exe`), Linux x64 decoder-only, Windows x64
+  decoder-only, Linux x86 decoder-only, Windows x86 decoder-only — all built from the same
+  sources (`make`, `make windows-x64`, `make linux-x86`, `make windows-x86`,
+  `make linux-x64-decoder`, `make windows-x64-decoder`). Decoder-only builds return
+  codec capabilities 5 (decode + inspect) and cleanly refuse `a`/`bench`/`compat pack`.
+  Windows builds verified under Wine 10 (full x64 112/112 fixtures, encoder matrix 22/22,
+  decoder-only x86/x64 112/112 each); 32-bit toolchain helper in `tools/toolchain/` and
+  build notes in `docs/PLATFORMS.md`. Release staging in `tools/release/make_release.sh`.
+* **Output extension policy**: newly compressed files default to **`.lly`**
+  (`loly a file` -> `file.lly`); `.loly` is accepted as an alias and original `.lolz`
+  streams remain accepted; `x` strips `.lly`/`.loly`/`.lolz` case-insensitively.
+  Original lolz acceptance of loly output remains best-effort (raw v22c4b stream is
+  checked against the original decoder), not an eternal promise.
+* **Version / CLI**: `--threads=0` accepted as auto; `selftest` 42 checks, CLI smoke
+  137 checks; release metadata/docs refreshed; `docs/BENCHMARKS.md`, `docs/compat.md`,
+  `docs/CLI.md`, `docs/ROADMAP.md`, `tools/bench/`, `tools/compat/`, `tools/release/`,
+  `tests/extra/`.
 
 0.1.0 (2026-12-20) — decoder milestone
 -------------------------------------

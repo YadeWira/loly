@@ -21,6 +21,12 @@ Decisions (Wira, 2026-12-20):
   are cleanly rejected.
 - Future ideas/backlog (after 0.2.0): see `docs/ROADMAP.md` (split volumes, multi-file
   container, encoder/decoder tuning, CLS Windows, optional non-v22c4b extensions).
+- File extension policy (Wira, 2026-12-21): loly's default compressed-output extension
+  is **`.lly`**; **`.loly`** is also accepted as an alias/input suffix; original **`.lolz`**
+  streams remain accepted for decompression/test/inspection. loly does not promise forever
+  that the original lolz binary will open everything loly produces; streams currently stay
+  valid v22c4b and are checked with the original decoder as best-effort, while loly keeps
+  supporting original `.lolz` streams.
 
 ## Fidelity and improvement policy
 
@@ -41,9 +47,11 @@ limitations must **not** be reproduced, and improvements are welcome.
 - **CLI/messages/exit codes**: follow the project's clean design and safety conventions;
   keeping the original's switches accepted is useful for drop-in use, but its exact console
   text, bugs and quirks are not a goal.
-- **Compatibility direction**: an original-encoded stream must decode with loly, and a
-  loly-encoded stream should be validated against the original decoder as an oracle so
-  the format stays interchangeable within v22c4b.
+- **Compatibility direction**: an original-encoded stream must always decode with loly, and
+  a loly-encoded stream should be validated against the original decoder as an oracle so
+  the raw stream format stays compatible within v22c4b. This is best-effort for output
+  (loly's own `.lly`/`.loly` naming does not promise eternal acceptance by the abandoned
+  original binary); it is permanent for input (`.lolz` streams remain supported).
 - The original binaries are useful as an **oracle**: for decode output correctness, for
   probing the format, and for checking that our encoder output is accepted by the original.
   They are not a specification of intended defects.

@@ -73,8 +73,8 @@ use LF on both platforms.
 ## Commands
 
 ```
-loly a [options] FILE...       compress: FILE -> FILE.lolz
-loly x [options] FILE...       decompress: FILE.lolz -> FILE (else FILE.out)
+loly a [options] FILE...       compress: FILE -> FILE.lly
+loly x [options] FILE...       decompress: FILE.lly/.loly/.lolz -> FILE (else FILE.out)
 loly t [options] FILE...       test: decode and verify, write nothing
 loly info FILE...              inspect each stream header (human detail)
 loly list FILE...              one-line summary of each stream header
@@ -99,13 +99,15 @@ loly --help, -h                help text
 
 ## Names and outputs
 
-- **Compress (`a`)**: `NAME` -> `NAME.lolz` in the input's directory (the
+- **Compress (`a`)**: `NAME` -> `NAME.lly` in the input's directory (the
   base name is kept and the directory comes from the input path unless
-  `-o`/`--output-dir` says otherwise).
-- **Decompress (`x`)**: `NAME.lolz` -> `NAME`; the `.lolz` suffix is stripped
-  case-insensitively (only when the base name is longer than `.lolz`). A name
-  that does not end in `.lolz` gets `.out` appended (`thing.bin` ->
-  `thing.bin.out`).
+  `-o`/`--output-dir` says otherwise). `.lly` is loly's own default extension;
+  the current encoder still emits a v22c4b raw stream.
+- **Decompress (`x`)**: strips a case-insensitive `.lly`, `.loly` or `.lolz`
+  suffix from the base name -> `NAME` (only when the basename is longer than
+  the suffix; `.lolz` remains accepted for original lolz streams and `.loly`
+  as an alias). A name with any other suffix gets `.out` appended (`thing.bin`
+  -> `thing.bin.out`).
 - **`-o PATH` / `--output=PATH`**: with one input, `PATH` is the exact output
   file unless it is an existing directory or ends in `/`, in which case the
   default base name is placed inside it. With several inputs, `PATH` must name
@@ -343,15 +345,15 @@ signal exit when a signal set the stop flag).
 ## Examples
 
 ```sh
-loly a data.bin                    # data.bin -> data.bin.lolz
+loly a data.bin                    # data.bin -> data.bin.lly
 loly a --level=4 data.bin          # preset 4, explicit options may override
 loly a --dict=64M --block-size=32M --ldmf=on --threads=4 data.bin
-loly x data.bin.lolz               # data.bin.lolz -> data.bin (no clobber)
-loly x -f --max-output=256M pack.lolz
-loly x --output-dir=out pack.lolz  # out/pack
-loly t *.lolz                      # verify all, write nothing
-loly info stream.lolz              # header/parameters
-loly list --json *.lolz
+loly x data.bin.lly                # data.bin.lly -> data.bin (no clobber)
+loly x -f --max-output=256M pack.lly
+loly x --output-dir=out pack.lly   # out/pack
+loly t *.lly *.loly *.lolz         # verify all, write nothing
+loly info stream.lly               # header/parameters
+loly list --json *.lly
 loly a -n --stats --json in.bin    # dry run, structured result
 loly a --clean-temps -o out/ a.bin b.bin
 loly bench -r 5 data.bin

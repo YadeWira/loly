@@ -51,8 +51,8 @@ function FormatMsFixed(us: QWord): string;
 function JsonEscape(const s: string): string;
 function BoolJson(b: Boolean): string;
 
-{ Default names for a/x: a NAME -> NAME.lolz; x NAME.lolz -> NAME (case-
-  insensitive suffix), anything else -> NAME.out. }
+{ Default names for a/x: a NAME -> NAME.lly; x strips a case-insensitive
+  .lly, .loly or .lolz suffix -> NAME, anything else -> NAME.out. }
 function XOutputName(const filename: string): string;
 function AOutputName(const filename: string): string;
 
@@ -244,18 +244,24 @@ end;
 
 function XOutputName(const filename: string): string;
 var
-  name: string;
+  name, low: string;
+  n: Integer;
 begin
   name := BaseNameOf(filename);
-  if (Length(name) > 5) and (LowerCase(Copy(name, Length(name) - 4, 5)) = '.lolz') then
-    Result := Copy(name, 1, Length(name) - 5)
+  low := LowerCase(name);
+  n := Length(name);
+  if (n > 4) and (Copy(low, n - 3, 4) = '.lly') then
+    Result := Copy(name, 1, n - 4)
+  else if (n > 5) and ((Copy(low, n - 4, 5) = '.loly') or
+                       (Copy(low, n - 4, 5) = '.lolz')) then
+    Result := Copy(name, 1, n - 5)
   else
     Result := name + '.out';
 end;
 
 function AOutputName(const filename: string): string;
 begin
-  Result := BaseNameOf(filename) + '.lolz';
+  Result := BaseNameOf(filename) + '.lly';
 end;
 
 function EndsWithSeparator(const s: string): Boolean;

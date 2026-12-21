@@ -15,9 +15,13 @@ jobs:
         run: make
       - name: CLI checks
         run: make check
+      - name: Native legacy compatibility checks
+        run: tests/cli/compat_smoke.sh
       - name: Debug build selftest
         run: make debug && ./build/loly selftest
       - name: Decoder differential fixtures
         run: tests/run_diff.sh -- tests/decoders/loly.sh
+      - name: Linux x64 decoder-only build
+        run: make linux-x64-decoder && ./build/linux-x64-decoder/loly selftest
       - name: Rebuild release for consistency
         run: make

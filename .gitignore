@@ -14,3 +14,5 @@ __pycache__/
 !tools/compat/cls-lolz_x64.exe
 !tools/compat/cls-lolz_x86.exe
 *.dll
+
+/dist/

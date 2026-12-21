@@ -28,9 +28,12 @@ const
 procedure PrintHelp(code: Integer);
 begin
   WriteLn('loly ', LOLY_VERSION, ' - ', LOLY_FORMAT_NOTE, ' codec');
+  {$ifdef LOLY_DECODER_ONLY}
+  WriteLn('build: decoder-only (capabilities: decode, inspect; a/bench and compat pack unavailable)');
+  {$endif}
   WriteLn;
-  WriteLn('usage: loly a [options] FILE...      compress: FILE -> FILE.lolz');
-  WriteLn('       loly x [options] FILE...      decompress: FILE.lolz -> FILE (else FILE.out)');
+  WriteLn('usage: loly a [options] FILE...      compress: FILE -> FILE.lly');
+  WriteLn('       loly x [options] FILE...      decompress: FILE.lly/.loly/.lolz -> FILE (else FILE.out)');
   WriteLn('       loly t [options] FILE...      test: decode and verify, write nothing');
   WriteLn('       loly info FILE...             inspect each stream header');
   WriteLn('       loly list FILE...             one-line summary of each stream');
@@ -110,6 +113,9 @@ begin
   {$else}
   modeText := 'release';
   {$endif}
+  {$ifdef LOLY_DECODER_ONLY}
+  modeText := modeText + ' (decoder-only)';
+  {$endif}
   caps := loly_codec_capabilities;
   capText := '';
   if (caps and LOLY_CAP_DECODE) <> 0 then capText := capText + 'decode ';
@@ -121,6 +127,9 @@ begin
   WriteLn(LOLY_NAME, ' ', LOLY_VERSION, ' (', LOLY_FORMAT_NOTE, ')');
   WriteLn('codec core: ', cv, ' (capabilities: ', Trim(capText), ')');
   WriteLn('build: FreePascal ', BuiltFPC, ', ', BuiltCPU, '-', BuiltOS, ' ', modeText);
+  {$ifdef LOLY_DECODER_ONLY}
+  WriteLn('features: decoder-only (decode + inspect; no encoder)');
+  {$endif}
   WriteLn('compat: native legacy lolz_x64.exe / cls-lolz_*.exe CLI (loly compat pack|unpack)');
   Flush(Output);
 end;

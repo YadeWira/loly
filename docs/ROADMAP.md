@@ -1,27 +1,28 @@
 # loly roadmap / future ideas
 
-Status: ideas and work items **after** the 0.2.0 encoder milestone, unless marked
-in progress. Nothing here is a compatibility promise; item order/scope can change with
-Wira's priorities. Only lolz **v22c4b** is in scope (older lolz versions are discarded).
+Status: ideas and work items **after** the 0.2.0 encoder milestone. Nothing here is a
+compatibility promise; item order/scope can change with Wira's priorities. Only lolz
+**v22c4b** is in scope (older lolz versions are discarded).
 
-## In progress for 0.2.0 (Wave 12)
+## Completed in 0.2.0 (Wave 12)
 
 - Cross-platform binaries following the lolz philosophy: x64 main binary (encode +
-  decode) for Linux and Windows; x86 decoder-only binaries for Linux and Windows
-  (plus x64 decoder-only builds if cheap).
-- Release packaging: archive names, `SHA256SUMS`, tarballs/zips; CI updates;
-  verification under Wine (and Windows VMs where feasible).
+  decode) for Linux and Windows; x86 and x64 decoder-only binaries for Linux and Windows.
+- Release staging (`tools/release/make_release.sh`): six binaries, Linux/Windows
+  archives with docs, `SHA256SUMS`; extension default `.lly` (`.loly` alias, `.lolz`
+  input supported); verification under Wine (and CI updated).
 
 ## After 0.2.0
 
 ### CLI / container features
 
 - **Split streams (volumes)**: `loly a --split=SIZE` writing
-  `name.lolz.001`, `.002`, … and `x`/`t` auto-reading contiguous parts; concatenated
+  `name.lly.001`, `.002`, … and `x`/`t` auto-reading contiguous parts; concatenated
   parts are still one valid v22c4b stream (original decoder can read the concatenation).
   No codec/format change; atomic per-part writes and clean gaps/errors.
-- **Multi-file container**: a separate loly container format (e.g. `.loly`, distinct
-  from raw `.lolz` streams) with magic/version, manifest (normalized names, sizes,
+- **Multi-file container**: a separate loly container format (distinct magic/signature,
+  not a raw v22c4b stream; extension to be decided — `.lly`/`.loly`/`.lolz` names are
+  reserved here for raw streams) with magic/version, manifest (normalized names, sizes,
   BLAKE3/SHA-256, method), safe extraction (path traversal/symlink/limits/overwrite
   rules). Start with per-entry independent streams (parallel, random access, per-entry
   verification); optional `--solid` mode later for better ratio across similar files.

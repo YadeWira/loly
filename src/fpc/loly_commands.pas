@@ -1361,13 +1361,15 @@ begin
   Check('size rejects spaces', SizeRejected(' 1M') and SizeRejected('1M '), 'spaces');
   Check('size rejects overflow', SizeRejected('18446744073709551615G'), 'overflow');
 
-  Check('name a plain', AOutputName('file') = 'file.lolz', AOutputName('file'));
-  Check('name a path', AOutputName('dir/file.bin') = 'file.bin.lolz', AOutputName('dir/file.bin'));
-  Check('name x strip', XOutputName('file.lolz') = 'file', XOutputName('file.lolz'));
-  Check('name x upper', XOutputName('dir/file.LOLZ') = 'file', XOutputName('dir/file.LOLZ'));
+  Check('name a plain', AOutputName('file') = 'file.lly', AOutputName('file'));
+  Check('name a path', AOutputName('dir/file.bin') = 'file.bin.lly', AOutputName('dir/file.bin'));
+  Check('name x strip lly', XOutputName('file.lly') = 'file', XOutputName('file.lly'));
+  Check('name x strip loly', XOutputName('file.loly') = 'file', XOutputName('file.loly'));
+  Check('name x strip lolz', XOutputName('file.lolz') = 'file', XOutputName('file.lolz'));
+  Check('name x upper', XOutputName('dir/file.LOLY') = 'file', XOutputName('dir/file.LOLY'));
   Check('name x other', XOutputName('file.bin') = 'file.bin.out', XOutputName('file.bin'));
-  Check('name x dot', XOutputName('.lolz') = '.lolz.out', XOutputName('.lolz'));
-  Check('name x double', XOutputName('a.lolz.lolz') = 'a.lolz', XOutputName('a.lolz.lolz'));
+  Check('name x dot', XOutputName('.lly') = '.lly.out', XOutputName('.lly'));
+  Check('name x double', XOutputName('a.lly.lly') = 'a.lly', XOutputName('a.lly.lly'));
 
   Check('json quote/backslash', JsonEscape('a"b\c') = 'a\"b\\c', JsonEscape('a"b\c'));
   Check('json newline', JsonEscape('a'#10'b') = 'a\nb', JsonEscape('a'#10'b'));
@@ -1406,6 +1408,15 @@ end;
 { ------------------------------------------------------------------------- }
 function RunCommand(const opts: TOptions): Integer;
 begin
+  {$ifdef LOLY_DECODER_ONLY}
+  if opts.Command in [cmdAdd, cmdBench] then
+  begin
+    ErrorLine('command "' + CommandName(opts.Command) +
+      '" requires the encoder, which is not included in this decoder-only build');
+    Result := EXIT_FILE_ERROR;
+    Exit;
+  end;
+  {$endif}
   if opts.Command = cmdSelftest then
   begin
     Result := RunSelftest(opts);

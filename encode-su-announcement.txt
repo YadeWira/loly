@@ -1,0 +1,19 @@
+loly — open-source reconstruction of lolz v22c4b (decoder + encoder)
+
+I've reverse-engineered lolz, the closed-source compressor by ProFrager whose creator apparently abandoned the project (we don't know for certain; last public build v22c4b, 2018-12-30). loly is an MIT-licensed reconstruction in FreePascal + C, with a CLI and reusable codec core:
+
+https://github.com/YadeWira/loly
+wiki: https://github.com/YadeWira/loly/wiki
+release 0.2.0: https://github.com/YadeWira/loly/releases/tag/v0.2.0
+
+Version 0.2.0 ships prebuilt binaries: Linux and Windows x86_64 (encode + decode) plus decoder-only binaries for Linux/Windows x86 and x86_64. loly writes compressed files with the default .lly extension (.loly is also accepted as an alias), while original .lolz streams remain accepted for extraction, testing and inspection. The extension does not control format detection: any file with a valid v22c4b stream can be read/tested regardless of its name; only the default output name depends on the suffix (unknown suffixes get .out unless -o is given).
+
+It works on raw lolz v22c4b streams (the format FreeArc uses with header=0): adaptive byte-renormalised rANS (not a range coder), LZ grammar with 16 match classes and cm0/cm1, detection/special models (DXT1/3/5, raw 8/16/24/32, o1 contexts), ldmf, and mtt0/mtt1 framing. The reverse-engineering specs, extracted tables, Python reference decoder/encoder and test corpus are in the repo.
+
+What "100%" means here (and what it doesn't):
+
+- Decoding is complete for v22c4b: byte-exact on all valid streams exercised (112 core fixtures, 17 large fixtures, differential fuzz and mutation tests; 0 violations). Original crash/hang bugs are deliberately not reproduced: -lm1..4/-rt1 streams are cleanly rejected and -dt0 streams decode exact even though the original decoder crashes on them.
+- Encoding is feature-complete for v22c4b but NOT a byte-identical clone: it produces valid streams accepted by both loly and the original v22c4b decoder (checked against the original binary; this compatibility is best-effort, not promised forever, while loly keeps reading original .lolz streams). Output bytes and ratios differ from lolz; depending on data loly is smaller (raw/DXT/structured) or still a few % larger (some text cases). It has greedy/lazy/optimal parsing, levels 1-5, detection models, ldmf and --threads multithreading, plus a native legacy CLI/CLS.ini/arc.ini layer.
+- Only v22c4b: lolz versions are mutually incompatible; older versions are out of scope (not planned).
+
+Reference binaries are not redistributed. Benchmarks and caveats: docs/BENCHMARKS.md. Feedback and tricky test streams welcome.

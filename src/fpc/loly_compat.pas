@@ -1806,12 +1806,18 @@ procedure PrintCompatVersion;
 begin
   WriteLn('loly-compat ', LOLY_VERSION, ' (lolz ', LOLY_FORMAT_TAG,
     ' legacy CLI native; modern loly ', LOLY_VERSION, ')');
+  {$ifdef LOLY_DECODER_ONLY}
+  WriteLn('build: decoder-only (capabilities: decode, inspect; encoder unavailable)');
+  {$endif}
   Flush(System.Output);
 end;
 
 procedure PrintCompatHelp;
 begin
   WriteLn('loly legacy compatibility layer (native, built into loly)');
+  {$ifdef LOLY_DECODER_ONLY}
+  WriteLn('build: decoder-only (compat unpack works; compat pack is unavailable)');
+  {$endif}
   WriteLn('usage:');
   WriteLn('  loly compat pack [legacy options...] INPUT OUTPUT');
   WriteLn('  loly compat unpack [CLS.ini overrides...] INPUT OUTPUT');
@@ -2689,6 +2695,10 @@ var
   input, output, lolyBin: string;
   cmd: TStrArray;
 begin
+  {$ifdef LOLY_DECODER_ONLY}
+  raise ECompatFile.Create(
+    'compat pack (compression) is not available in this decoder-only build');
+  {$endif}
   ParseLegacyPackArgs(rest, cfg, positionals);
   if (Length(rest) = 0) and (not opts.PrintCommand) and (not opts.PrintJson) then
   begin
