@@ -109,7 +109,7 @@ for plat in linux windows; do
   stage="$DIST/stage/$plat/loly-$VERSION"
   cp README.md NEWS LICENSE "$stage/"
   mkdir -p "$stage/docs" "$stage/licenses"
-  cp docs/CLI.md docs/CONTAINER.md docs/SREP.md docs/PLATFORMS.md "$stage/docs/"
+  cp docs/CLI.md docs/CONTAINER.md docs/SREP.md docs/API.md docs/PLATFORMS.md "$stage/docs/"
   cp contrib/osrep/LICENSE "$stage/licenses/OSREP-LICENSE"
   cp contrib/osrep/README.md "$stage/licenses/OSREP-README.md"
 done

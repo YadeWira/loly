@@ -8,7 +8,7 @@ directory selected with `--dist DIR`):
 - Windows x86_64 full binary (decode + encode), Windows x86/x64 decoder-only;
 - `loly-<version>-linux.tar.gz` and `loly-<version>-windows.zip` with
   `README.md`, `NEWS`, `LICENSE`, `docs/CLI.md`, `docs/CONTAINER.md`,
-  `docs/SREP.md`, `docs/PLATFORMS.md`, bundled OSREP license/attribution
+  `docs/SREP.md`, `docs/API.md`, `docs/PLATFORMS.md`, bundled OSREP license/attribution
   (`licenses/OSREP-*`) and the platform binaries.
 
 Usage:
