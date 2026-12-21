@@ -45,7 +45,7 @@ begin
   WriteLn('  --output=PATH          same as -o PATH');
   WriteLn('  --output-dir=DIR       output directory (created outputs keep their base name)');
   WriteLn('  -f, --force            replace an existing output (a, x)');
-  WriteLn('  -th N, --threads=N     worker threads, 1..', MAX_THREADS, ' (default: auto)');
+  WriteLn('  -th N, --threads=N     worker threads, 0 (auto) or 1..', MAX_THREADS, ' (default: auto)');
   WriteLn('  -n, --dry-run          do everything except write or publish (a, x)');
   WriteLn('  -q, --quiet            only errors');
   WriteLn('  --stats                per-file timing (a, x, t)');
@@ -221,9 +221,9 @@ var
   var
     x: Integer;
   begin
-    if (not StrictInt(val, x)) or (x < 1) or (x > MAX_THREADS) then
-      UsageError(optName + ': a number from 1 to ' + IntToStr(MAX_THREADS) +
-        ', not "' + val + '"');
+    if (not StrictInt(val, x)) or (x < 0) or (x > MAX_THREADS) then
+      UsageError(optName + ': 0 (auto) or a number from 1 to ' +
+        IntToStr(MAX_THREADS) + ', not "' + val + '"');
     opts.Threads := x;
     opts.ThreadsGiven := True;
   end;

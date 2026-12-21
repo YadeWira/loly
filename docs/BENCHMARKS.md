@@ -25,8 +25,9 @@ layer).  Raw results are saved in the WP31 scratch work directory:
   `/mnt/IA_LAB/agentes/loly/work/wp31/loly-snapshot` (never rebuilt during
   the run, so a concurrent audit rebuild could not change it).
   - sha256: `97cea8f5b9f161dd7884c247fcf303c72991fba0ad516f79f39a07c15c7601de`
-  - version: `loly 0.1.0 (lolz v22c4b stream format)`, codec core
-    `0.1.0 (capabilities: decode encode inspect)`, FreePascal 3.2.2 release.
+  - version at measurement time: `loly 0.1.0 (lolz v22c4b stream format)`, codec core
+    `0.1.0 (capabilities: decode encode inspect)`; released as 0.2.0 (same codec, only
+    the version strings changed), FreePascal 3.2.2 release.
   - git HEAD: `d3d19d8565495da984268985e78993a3f433ba9d`.
   - Behavior of this snapshot: `--threads 1` gives the deterministic
     single-stream baseline; `--threads 4` (`mtt0`) splits into up to 4

@@ -135,12 +135,12 @@ expect_stdout_has "usage: loly a" "-h"
 
 run --version
 expect_rc 0 "--version"
-expect_stdout_has "loly 0.1.0" "--version"
+expect_stdout_has "loly 0.2.0" "--version"
 expect_stdout_has "lolz v22c4b" "--version"
 
 run -V
 expect_rc 0 "-V"
-expect_stdout_has "loly 0.1.0" "-V"
+expect_stdout_has "loly 0.2.0" "-V"
 
 # --- no args / usage errors ----------------------------------------------
 run
@@ -167,8 +167,8 @@ run a -oFILE "$WORK/in.txt"
 expect_rc 2 "glued -o"
 expect_stderr_has "-o PATH" "glued -o"
 
-run a --threads=0 "$WORK/in.txt"
-expect_rc 2 "threads 0"
+run a -n --threads=0 "$WORK/in.txt"
+expect_rc 0 "threads 0 auto"
 
 run a --threads=257 "$WORK/in.txt"
 expect_rc 2 "threads 257"

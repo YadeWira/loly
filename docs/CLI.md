@@ -83,8 +83,8 @@ loly --help, -h                help text
 - `selftest` takes no input files and no `--json`; it checks size parsing,
   output naming, JSON escaping, temporary-name validation and atomic
   create/commit/no-clobber/force/abort behavior in a private temp directory.
-  It also reports the linked codec core/capabilities and skips codec checks
-  when the stub is linked.
+  It also reports the linked codec core/capabilities (and skips codec checks
+  only if a build reports capabilities 0).
 - No arguments prints the help text to stdout and exits 2 (family usage
   error). `--help`/`-h` and `--version`/`-V` exit 0.
 - Inputs must be existing regular files; directories and special files are
@@ -130,7 +130,7 @@ modern CLI (they belong to the legacy compatibility layer).
 | `-o PATH`, `--output=PATH` | a, x | output path (one input) or directory |
 | `--output-dir=DIR` | a, x | output directory |
 | `-f`, `--force` | a, x | replace an existing output (see rules above) |
-| `-th N`, `--threads=N` | a, x, t, bench | worker threads, 1..256 (default: auto, passed as 0 to the codec) |
+| `-th N`, `--threads=N` | a, x, t, bench | worker threads: 0 (auto) or 1..256 (default: auto) |
 | `--max-output=SIZE` | x, t | cap decoded output; binary K/M/G suffix (`256M` default, `0` = no limit); checked by the decoder both against declared sizes and bytes emitted |
 | `--no-verify` | a | skip decoding the encoded temp stream and byte-comparing it with the input before publishing |
 | `--no-sync` | a, x | skip `fsync` of the temporary and the destination directory before/after publishing (faster, less durable) |
@@ -345,8 +345,7 @@ loly x --output-dir=out pack.lolz  # out/pack
 loly t *.lolz                      # verify all, write nothing
 loly info stream.lolz              # header/parameters
 loly list --json *.lolz
-loly a -n --stats --json in.bin    # dry run, structured result (codec stub
-                                   # currently reports not implemented)
+loly a -n --stats --json in.bin    # dry run, structured result
 loly a --clean-temps -o out/ a.bin b.bin
 loly bench -r 5 data.bin
 loly selftest

@@ -3,7 +3,7 @@
  *
  * loly is an open-source reconstruction of the lolz v22c4b stream format.
  * FreePascal owns argument parsing, paths, bounds, atomic I/O and the CLI.
- * C owns the speed-critical codec (decoder and, later, encoder).
+ * C owns the speed-critical codec (decoder and encoder).
  *
  * Design rules for this ABI:
  *   - Header-only declarations, no dependencies beyond the C standard library's
@@ -15,8 +15,10 @@
  *     call returns and keeps no mutable global state, so calls are thread-safe.
  *   - Status codes map to the loly CLI exit codes (see loly_status_t).
  *
- * The temporary bootstrap implementation lives in loly_dec_stub.c and returns
- * LOLY_ERR_NOT_IMPLEMENTED.  Real codec modules implement these entry points.
+ * Codec modules implement these entry points (decoder and encoder in
+ * src/c/lolz_*.c and loly_dec.c/loly_enc.c).  A decoder-only build may return
+ * LOLY_ERR_NOT_IMPLEMENTED from the encoder entry points and omit
+ * LOLY_CAP_ENCODE from capabilities.
  */
 
 #ifndef LOLY_DEC_H
@@ -332,7 +334,7 @@ loly_status_t loly_encode(const loly_input_t *input,
 /* Short version string of the linked codec core (static storage). */
 const char *loly_codec_version(void);
 
-/* Bitmask of LOLY_CAP_* actually implemented in this build (0 = stub). */
+/* Bitmask of LOLY_CAP_* implemented in this build. */
 loly_u32 loly_codec_capabilities(void);
 
 #ifdef __cplusplus

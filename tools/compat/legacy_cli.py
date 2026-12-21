@@ -39,7 +39,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 # Constants and small helpers
 # --------------------------------------------------------------------------
 
-LOLY_VERSION = "0.1.0"
+LOLY_VERSION = "0.2.0"
 EXIT_OK = 0
 EXIT_FILE_ERROR = 1
 EXIT_USAGE_ERROR = 2
@@ -1200,7 +1200,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(HELP_TEXT, end="")
             return EXIT_OK
         if opts["version"]:
-            print(f"loly-compat {LOLY_VERSION} (lolz v22c4b legacy CLI prototype; modern loly 0.1.0)")
+            print(f"loly-compat {LOLY_VERSION} (lolz v22c4b legacy CLI prototype; modern loly {LOLY_VERSION})")
             return EXIT_OK
         exe_path = opts["exe_path"] or sys.argv[0]
         mode = infer_mode(opts, exe_path)

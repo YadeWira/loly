@@ -1385,7 +1385,7 @@ begin
   begin
     WriteLn('codec core: ', cv);
     if caps = 0 then
-      WriteLn('codec checks: skipped (bootstrap stub; no codec implemented yet)')
+      WriteLn('codec checks: skipped (no codec capabilities in this build)')
     else
       WriteLn('codec capabilities: ', caps);
     WriteLn('selftest: ', passed, ' checks passed, ', failed, ' failed');

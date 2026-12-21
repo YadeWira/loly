@@ -148,7 +148,7 @@ type
   end;
   PlolyEncOptions = ^TlolyEncOptions;
 
-{ Exported from the C codec core (currently src/c/loly_dec_stub.c). }
+{ Exported from the C codec core (src/c/loly_dec.c and encoder modules). }
 function loly_codec_version: PAnsiChar; cdecl; external;
 function loly_codec_capabilities: cuint; cdecl; external;
 function loly_decode(input: PlolyInput; sink: PlolySink; options: PlolyDecOptions;

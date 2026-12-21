@@ -1,6 +1,40 @@
 loly NEWS
 =========
 
+0.2.0 (2026-12-21) — encoder milestone
+--------------------------------------
+
+Second release. Decoder + encoder for lolz v22c4b streams, plus native legacy CLI
+compatibility.
+
+* **Compressing encoder** (`loly a`): C codec porting the validated reference encoder —
+  type-0 chunks with literals + LZ (greedy/lazy/optimal DP with an exact pre-update price
+  model, `auto` selection, `--level 1..5` presets, `--parser-paths/--oh/--os/--fba/--fbb`),
+  `cm=0`/`cm=1`, chunk-header rANS encoding, raw `0x3F` fallback with model rollback,
+  multi-block/multi-chunk, `mtt0`/`mtt1` framing.
+* **Detection and special models in C**: per-chunk automatic detection of DXT1/DXT3/DXT5,
+  raw 8/16/24/32-bit graphics (`gm`), o1 position contexts (types 12..15), conservative
+  auto-selection against the type-0/raw baseline, `--detect=on/off`.
+* **ldmf encoder in C**: inverse ldmf blob encoder (no-match blobs byte-identical to the
+  original), active long-distance match spans, `--ldmf=on/off`, `--ldmf-min-len/memory/
+  parser`; `mtt1` forces it off; 21 MiB repeat 1.064 MB at L3 vs 2.112 MB ldmf off
+  (L1 detect-off 1.054.104 B, 423 B below the original oracle).
+* **Multithreading**: `--threads=N` (0 auto): `mtt0` per-thread streams with independent
+  models/ring/H/ldmf blob and round-major records; `mtt1` parallel independent blocks;
+  deterministic for fixed options; progress/cancel shared; ASan/UBSan/TSan clean.
+* **Legacy compatibility layer (native FPC)**: `loly compat pack|unpack`, argv0 aliases
+  (`lolz_x64.exe`, `cls-lolz_x64.exe`, `cls-lolz_x86.exe`, `loly-compat`), original option
+  grammar, `CLS.ini` discovery/overrides, `arc.ini`/FreeArc command forms, atomic overwrite
+  rules; CLS transfer (`-idx`) detected and cleanly rejected on Linux pending a Windows
+  worker/DLL.
+* **Verification**: decoder 112/112 core fixtures + 17/17 large + 100/100 differential fuzz
+  + 2,589 mutation cases (0 violations); encoder 20/20 quick with original oracle (ratio
+  0.7090), 71/71 full corpus (ratio 0.1855; 0.1854 with ldmf off), 167/167 encoder fuzz
+  (deterministic, 24/24 oracle), 277/277 compat smoke checks, 49/49 benchmark streams
+  accepted by the original decoder; benchmarks in `docs/BENCHMARKS.md`.
+* **Version / CLI**: `--threads=0` accepted as auto; release metadata and docs refreshed;
+  `docs/BENCHMARKS.md`, `docs/compat.md`, `tools/bench/`, `tools/compat/`, `tests/extra/`.
+
 0.1.0 (2026-12-20) — decoder milestone
 -------------------------------------
 

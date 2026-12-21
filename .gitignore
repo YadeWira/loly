@@ -10,4 +10,7 @@ __pycache__/
 *.o
 *.ppu
 *.exe
+!tools/compat/lolz_x64.exe
+!tools/compat/cls-lolz_x64.exe
+!tools/compat/cls-lolz_x86.exe
 *.dll

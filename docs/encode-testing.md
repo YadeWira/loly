@@ -59,13 +59,12 @@ decodes a valid empty-input stream to a 0-byte file with exit 0.
   timeout, `--no-oracle`, `--keep`, `--filter`, `--fail-fast`,
   `--level`/`--threads`/`--encoder-opt` rendering, and all generated sizes
   exercised.
-* `build/loly a` at time of writing still reports
-  `ERROR: ... encoder not implemented yet` (exit 1, WP16 pending).  Running
-  `tests/encode/run_encode_diff.sh --quick` against the default template
-  therefore reports 20/20 FAIL `encoder_exit` cleanly (exit 1, 0.07 s) and a
-  valid JSON report; the harness is ready for WP16's raw/store encoder and
-  for E1+ compression levels.  When `loly a` lands, run `--quick` (and then
-  the oracle-enabled default full set) and expect PASS once streams roundtrip.
+* Current `main` implements `loly a` (C compressing encoder with optimal parser,
+  detection models, ldmf and multithreading): `--quick` passes 20/20 with the
+  original oracle and the full corpus passes 71/71 (`--no-oracle`, and 71/71
+  with oracle spot checks); see `docs/BENCHMARKS.md` and `tests/encode/README.md`
+  for current ratios and commands.  The harness also supports custom encoder
+  commands and `--threads`/`--level`/`--encoder-opt`.
 
 ## Commands
 

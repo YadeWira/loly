@@ -178,7 +178,7 @@ are open (WP3).
   `-pc[0..4]` (2, ignored with detect), `-dmXY` (34: X 0..3, Y 0..4), `-gmXY` (00: X 0..2,
   Y 0..1).
 
-## Reverse-engineering status (2026-12-20)
+## Reverse-engineering status (2026-12-20; historical wave log — see NEWS/wiki for release state)
 
 - **Wave 1 complete**: `docs/re/decoder-map.md` (decoder structure, header bitfields,
   routines), `docs/re/x86-and-cls.md` (x86 check + CLS v0.10 protocol), `docs/re/stream-format.md`

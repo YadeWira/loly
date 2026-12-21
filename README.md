@@ -4,25 +4,27 @@ Open-source reverse-engineering reconstruction of **lolz** v22c4b, the closed-so
 universal compressor by ProFrager (2016-2018), last published on 2018-12-30.
 
 The original binaries are lost-in-time Windows executables and the author abandoned the
-project. `loly` aims to keep lolz streams readable (and, later, writable) on current systems
-with an independent implementation in **FreePascal + C**, using FreePascal as the
-safety-critical layer and C for the speed-critical codec/assembly pieces.
+project. `loly` keeps lolz streams readable **and writable** on current systems with an
+independent implementation in **FreePascal + C**, using FreePascal as the safety-critical
+layer and C for the speed-critical codec pieces.
 
 License: MIT (see `LICENSE`). Reference binaries are **not** part of this repository.
 
-Status: **0.1.0 (decoder milestone)**. The FreePascal CLI + C codec core can decompress
-and test lolz v22c4b streams (`loly x`, `loly t`) and inspect their headers
-(`loly info`/`list`). In the released 0.1.0, compression (`loly a`) is not implemented;
-on `main`, `loly a` writes valid raw/store streams and the compressing encoder is in
-development. See [NEWS](NEWS), the **[wiki](https://github.com/YadeWira/loly/wiki)**,
-`docs/CLI.md`, `docs/PROJECT.md` and the reverse-engineering reports in `docs/re/`.
+Status: **0.2.0 (decoder + encoder milestone)**. The FreePascal CLI + C codec core can
+decompress, test and **compress** lolz v22c4b streams (`loly x`, `t`, `a`, `info`/`list`)
+and includes the native legacy compatibility layer (`loly compat`, argv0 aliases,
+`CLS.ini`/`arc.ini`). Cross-platform release binaries (Linux/Windows, x64 + x86 decoder)
+are prepared separately; see [NEWS](NEWS), the
+**[wiki](https://github.com/YadeWira/loly/wiki)**, `docs/CLI.md`, `docs/PROJECT.md`,
+`docs/BENCHMARKS.md` and the reverse-engineering reports in `docs/re/`.
 
 ## Progress
 
 | Part | Progress |
 |---|---:|
 | **Decoding (lolz v22c4b)** | **100 %** |
-| Encoding (compression) | in progress |
+| Encoding (lolz v22c4b core) | **100 %** (0.2.0) |
+| Cross-platform release binaries | in progress |
 
 Decoding breakdown (all 100 %): settings header + `mtt0`/`mtt1` framing · adaptive rANS
 entropy layer · LZ core (literals, 16 match classes, `cm=0`/`cm=1`) · detection/special
@@ -51,8 +53,8 @@ ratio/speed vs the original. The **native FPC legacy compatibility layer**
 (`src/fpc/loly_compat.pas`: `loly compat pack/unpack`, argv0 aliases for
 `lolz_x64.exe`/`cls-lolz_x64.exe`, `CLS.ini`/`arc.ini`, direct ABI calls) passes
 `tests/cli/compat_smoke.sh` 277/277 checks; Python prototype + CLS protocol mock remain as
-reference. Remaining: Windows CLS transfer worker/DLL, minor encoder tuning gaps, final
-benchmarks/audit and the encoder release. Details: [[Progress|wiki Progress]].
+reference. Remaining after 0.2.0: Windows CLS transfer worker/DLL, minor encoder tuning
+gaps and optional older lolz versions. Details: [[Progress|wiki Progress]].
 
 ```sh
 make                        # build/loly (FreePascal + C, no external libraries)

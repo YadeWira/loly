@@ -17,7 +17,7 @@ it into the link.
   extend only with a new `struct_size`/reserved fields and bump
   `LOLY_ABI_VERSION` when layout changes.
 - Decoder modules (WP13) implement `loly_decode`, `loly_inspect`,
-  `loly_codec_version` ("0.1.0") and `loly_codec_capabilities`
+  `loly_codec_version` ("0.2.0") and `loly_codec_capabilities`
   (`LOLY_CAP_DECODE | LOLY_CAP_ENCODE | LOLY_CAP_INSPECT`), porting
   `tools/ref/lolz_refdec.py`:
   - `lolz_common.c/.h` — decode context, error filling, input loading for all
@@ -435,7 +435,9 @@ Python refdec and original Wine oracle):
    fields (`-bm/-bc/-bll/-blr/-blo`) exposed only as fixed defaults, and
    further optimal-DP improvements (within-slice price updates, exact
    fba/fbb big-match rollback, special-model DP prices).
-5. Legacy compatibility CLI/CLS bridge (separate layer, not started).
+5. Legacy compatibility CLI/CLS bridge: the file-mode/`CLS.ini`/`arc.ini` layer is
+   implemented natively in FreePascal (`src/fpc/loly_compat.pas`); a Windows CLS
+   transfer worker/DLL remains future work.
 
 ## Proposed module split (original plan, for reference)
 

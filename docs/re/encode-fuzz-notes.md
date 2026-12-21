@@ -1,5 +1,8 @@
 # WP23 — encoder differential/robustness fuzz notes
 
+> Historical note: measurements in this report were taken on the Wave 7 snapshot
+> (version string `0.1.0` before the 0.2.0 release bump); the tool remains current.
+
 Scope: Wave 7 bounded differential/robustness fuzz campaign against the new C
 compressing encoder (`build/loly a`, Wave 6) and reusable tooling for future
 encoder versions.  No `src/c/` file, existing `tests/extra/*`, `tests/encode/*`,
