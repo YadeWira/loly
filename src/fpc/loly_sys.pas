@@ -1524,7 +1524,11 @@ begin
   info.Uid := LongWord(st.st_uid);
   info.Gid := LongWord(st.st_gid);
   info.MtimeSec := Int64(st.st_mtime);
+  {$ifdef DARWIN}
+  nsec := 0; { FPC's Darwin Stat record has no nanosecond field }
+  {$else}
   nsec := QWord(st.st_mtime_nsec);
+  {$endif}
   if nsec > 999999999 then nsec := nsec mod 1000000000;
   info.MtimeNsec := LongWord(nsec);
   Result := True;

@@ -299,7 +299,9 @@ Creation and extraction rules for metadata:
   with the base metadata), safe relative symlinks (unsafe/absolute/too-long
   targets are skipped with a `WARNING:` and warning count; include globs do
   not match symlinks, matching the existing selection rule) and `user.*`
-  xattrs. Timestamps outside the valid range are clamped on creation.
+  xattrs. Timestamps outside the valid range are clamped on creation. On
+  macOS (FPC Darwin `Stat` lacks nanosecond fields), creation stores mtime
+  seconds with nanoseconds 0.
 - Extraction stages all entries first: directories, file streams, hardlink
   paths (hardlink to the base path inside staging, verifying size and
   SHA-256 for each path; if the host cannot create a hardlink the content is

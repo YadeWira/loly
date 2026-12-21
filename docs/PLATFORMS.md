@@ -60,7 +60,10 @@ macOS host build (Homebrew; CI job `macos` in `.github/workflows/ci.yml`):
   release/selftest is covered (no Windows/i386/static/repro jobs).  Unix code
   that uses Linux-only `renameat2` is guarded with `{$ifdef linux}` and falls
   back to `link()`+`unlink()` / `rename()` on other Unix targets (see
-  `loly_sys.pas`).
+  `loly_sys.pas`).  Darwin builds request `_DARWIN_C_SOURCE`, use
+  `sysctlbyname("hw.ncpu")` for CPU count, and store container mtime seconds
+  with nanoseconds 0 because FPC's Darwin `Stat` record has no nanosecond
+  field.
 
 Windows x64 cross build on Linux:
 
