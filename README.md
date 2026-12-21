@@ -10,5 +10,7 @@ safety-critical layer and C for the speed-critical codec/assembly pieces.
 
 License: MIT (see `LICENSE`). Reference binaries are **not** part of this repository.
 
-Status: **bootstrap / reverse engineering**. See `docs/PROJECT.md` for context, artifacts,
-work packages and agent coordination rules.
+Status: **decoder complete, encoder in progress**. The FreePascal CLI + C codec core can
+decompress and test lolz v22c4b streams (`loly x`, `loly t`) and inspect their headers
+(`loly info`/`list`); compression (`loly a`) is not implemented yet. See `docs/PROJECT.md`
+for context, specs (`docs/re/`), artifacts and work packages.

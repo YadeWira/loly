@@ -9,12 +9,13 @@ family exit codes. The original `lolz_x64.exe` / `cls-lolz_x64.exe` command
 line is **not** reproduced here; a separate legacy compatibility layer is
 planned (§ Legacy compatibility).
 
-Status note: in the bootstrap tree the C codec core is a stub. `a`, `x`, `t`,
-`info`, `list` and `bench` parse and validate everything, open inputs and
-check output policy, then fail cleanly with an `ERROR:` line saying the codec
-is not implemented yet (exit 1); `selftest` checks the FreePascal safety
-layer and passes. Codec modules (`src/c/`, `src/c/README.md`) fill in the
-behavior without changing this CLI.
+Status note: the **decoder** core is implemented (`loly_decode` and
+`loly_inspect` in `src/c/`), so `x`, `t`, `info` and `list` work on lolz
+v22c4b streams; the **encoder** is not implemented yet, so `a` and `bench`
+validate arguments/inputs/output policy and then fail cleanly with an
+`ERROR:` line saying the codec is not implemented (exit 1). `selftest` checks
+the FreePascal safety layer and passes. Codec modules (`src/c/`,
+`src/c/README.md`) fill in behavior without changing this CLI.
 
 ## Build and run
 

@@ -1,0 +1,68 @@
+/* lolz_lz.h -- decoder templates, per-thread state and LZ core API. */
+#ifndef LOLZ_LZ_H
+#define LOLZ_LZ_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "lolz_common.h"
+#include "lolz_framing.h"
+#include "lolz_ldmf.h"
+#include "lolz_rans.h"
+
+typedef struct lolz_templates {
+    uint16_t *b50;
+    uint16_t *b58;
+    uint16_t *b70;
+    uint16_t *b78;
+    uint16_t *b90;
+    uint16_t *ldmf;
+    int built;
+} lolz_templates;
+
+int lolz_templates_build(lolz_templates *t, lolz_ctx *c);
+void lolz_templates_free(lolz_templates *t);
+
+typedef struct lolz_dec_state {
+    const lolz_params *p;
+    uint64_t dict_bytes;
+    uint32_t block_count;
+    lolz_ring ring;
+    const lolz_templates *tpl;
+    uint16_t *b50;
+    uint16_t *b58;
+    uint16_t *b70;
+    uint16_t *b78;
+    uint16_t *b90;
+    lolz_rans hdr_r;
+    int hdr_flagctx;
+    int hdr_prev_type;
+    lolz_ldmf_state *ldmf;
+    uint64_t hist[22];
+    uint64_t abs_pos;
+    uint64_t ppos;
+    int lit_state;
+    uint8_t last_byte;
+    uint64_t produced_total;
+    uint32_t ctx_mask;
+    uint32_t predictor_state[3];
+    uint64_t raw_last[4];
+    uint32_t sh_bm;
+    uint32_t sh_bc;
+    uint32_t sh_bll;
+    uint32_t sh_blo;
+    uint32_t sh_blr;
+    lolz_ctx *ctx;
+} lolz_dec_state;
+
+int lolz_state_init(lolz_dec_state *st, const lolz_params *p,
+                    const lolz_templates *tpl, lolz_ctx *c);
+void lolz_state_free(lolz_dec_state *st);
+int lolz_state_start_hdr(lolz_dec_state *st, const uint8_t *h, size_t hlen,
+                         lolz_ctx *c);
+int lolz_state_init_ldmf(lolz_dec_state *st, const uint8_t *blob, size_t len,
+                         lolz_ctx *c);
+int lolz_decode_block(lolz_dec_state *st, const uint8_t *record,
+                      size_t record_len, uint64_t block_size, lolz_ctx *c);
+
+#endif /* LOLZ_LZ_H */

@@ -209,11 +209,21 @@ are open (WP3).
   - `tools/tables/extract_tables.py` + `src/c/lolz_tables.{c,h}` + manifest/verify: 77 static
     tables (25,898 bytes) generated deterministically and verified byte-for-byte against the
     reference decoder binary.
-- **Next (Wave 4)**: port the validated reference decoder into the C codec core behind
-  `loly_dec.h`, integrate with the FPC CLI, and pass `tests/run_diff.sh build/loly d` over
-  the full corpus (`exact` fixtures byte-identical, malformed inputs cleanly rejected).
-  After the decoder: encoder/recompressor, legacy CLI wrapper for FreeArc/CLS, and other
-  lolz versions if desired.
+- **Wave 4 complete (2026-12-20)**:
+  - `src/c/loly_dec.c`, `lolz_common`, `lolz_rans`, `lolz_framing`, `lolz_lz`,
+    `lolz_models`, `lolz_ldmf`: complete C decoder behind `loly_dec.h` (all four input
+    kinds, sink, test-only, `max_output`, progress/cancel, stats, `loly_inspect`);
+    stub removed. `tests/decoders/loly.sh` wrapper for the differential harness.
+    Verified: 112/112 core fixtures, 17/17 large fixtures, 26/26 quick, `make check`
+    130/130, ASan+UBSan clean on fixtures, ABI contract and ~5,500 malformed mutations;
+    `-dt0` type 0x3e row 0x0f correction included. `loly a`/`bench` still not implemented.
+  - `docs/re/encoder-core.md`: reverse engineering of the packer core (pipeline,
+    matchfinder/parser, rANS encoder, detection classifiers, ldmf encoder, threading) as
+    blueprint for the future encoder.
+  - `docs/re/fuzz-notes.md` + `tests/extra/`: differential fuzz tools, mutation fuzz,
+    88 feature probes; found and fixed the type-0x3e `pc>=3` row bug in the refdec.
+  - `WP14` follow-up and encoder implementation are the next work items; then legacy
+    CLI/CLS compatibility and older lolz versions if desired.
 
 ## References
 

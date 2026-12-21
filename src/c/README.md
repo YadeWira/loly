@@ -10,17 +10,33 @@ The build (`Makefile`) compiles every `src/c/*.c` into `build/obj/*.o` and
 links all of them into `build/loly`. Adding a `.c` file here is enough to pull
 it into the link.
 
-## Current state (bootstrap)
+## Current state (decoder implemented)
 
 - `loly_dec.h` — the ABI: status codes, input/sink/progress/stats/error
   structs, decoder/encoder/inspect options and entry points. Stable contract;
   extend only with a new `struct_size`/reserved fields and bump
   `LOLY_ABI_VERSION` when layout changes.
-- `loly_dec_stub.c` — temporary implementation of every entry point returning
-  `LOLY_ERR_NOT_IMPLEMENTED` and capabilities `0`. **Replace it** when the real
-  codec lands: either rewrite it as `loly_dec.c`/`loly_enc.c` (delete the stub
-  file) or keep the file and fill the functions. Do not define the same ABI
-  symbols twice.
+- Decoder modules (WP13) implement `loly_decode`, `loly_inspect`,
+  `loly_codec_version` ("0.1.0") and `loly_codec_capabilities`
+  (`LOLY_CAP_DECODE | LOLY_CAP_INSPECT`), porting `tools/ref/lolz_refdec.py`:
+  - `lolz_common.c/.h` — decode context, error filling, input loading for all
+    four `loly_input_t` kinds, buffered sink with `max_output` cap, progress
+    and cancellation, lazy-page dictionary ring, endian/bit helpers.
+  - `lolz_rans.c/.h` — adaptive rANS primitives (7/8/9/16/32-symbol and mixed
+    models), model updates, price/cost helpers, raw residual code tables.
+  - `lolz_framing.c/.h` — 9-byte settings block parse/validation, block size.
+  - `lolz_lz.c/.h` — model template builders, per-thread state, chunk-header
+    decoder, LZ token/match/rep decoder, chunk payload and block decode.
+  - `lolz_models.c/.h` — detection special models: DXT1/3/5 colour/alpha
+    (states 0..4), raw 8/16/24/32 (states 5..8), adaptive selectors and
+    `gm` catch-up wrapper.
+  - `lolz_ldmf.c/.h` — ldmf blob rANS decoder, descriptor state machine,
+    in-memory paged VM and match copy.
+- `loly_dec.c` — ABI orchestration: `mtt0`/`mtt1` framing, round-robin record
+  order, inspect header fields, `LOLY_DEC_F_TEST_ONLY`, stats and errors.
+  `loly_encode` still returns `LOLY_ERR_NOT_IMPLEMENTED` (encoder is a later
+  work package). The old `loly_dec_stub.c` was removed.
+- `lolz_tables.c/.h` — generated static tables (WP12; do not edit).
 
 ## Proposed module split
 
