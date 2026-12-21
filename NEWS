@@ -1,0 +1,27 @@
+loly NEWS
+=========
+
+0.1.0 (2026-12-20) — decoder milestone
+-------------------------------------
+
+First release. Decoder only: `loly x`, `loly t`, `loly info`/`list` work on
+lolz v22c4b streams; compression (`loly a`) and `loly bench` are not
+implemented yet.
+
+* Complete decoder for the closed-source lolz v22c4b format, reconstructed by
+  reverse engineering and implemented in FreePascal (safety, CLI, I/O) + C
+  (codec core) behind the C ABI in `src/c/loly_dec.h`.
+* Covers the 9-byte settings header, mtt0/mtt1 framing and round-robin record
+  ordering, adaptive byte-renormalised rANS (14/15/16-bit models and threshold
+  models), the full LZ token grammar (16 match classes, literals, reps,
+  cm=0/cm=1), DXT1/3/5/BC5 and raw 8/16/24/32 special models, o1/position
+  contexts, ldmf blobs/state machine/VM, and the `-dt0` type 0x3e row fix.
+* Safe handling: atomic output writes, no overwrite without `-f`, `--max-output`
+  limit, clean errors on malformed streams (no crashes), progress/cancel and
+  `--stats`/`--json` output.
+* Verified against the original decoder: 112/112 committed core fixtures,
+  17/17 large fixtures, 100/100 random differential fuzz cases, 20/20 DXT
+  feature probes, ~5,500 malformed mutations with ASan/UBSan clean runs.
+* Reference material: `tools/ref/lolz_refdec.py` (Python reference decoder),
+  `tools/tables/` table extractor, `tests/` differential harness, and
+  reverse-engineering reports in `docs/re/`.
