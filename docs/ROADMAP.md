@@ -16,6 +16,14 @@ compatibility promise; item order/scope can change with Wira's priorities. Only 
 
 ### CLI / container features
 
+- **Folder / directory support (requested by Wira, 2026-12-21)**: let `loly a` compress
+  a directory tree and `loly x`/`t`/`list` extract, verify and list it, recreating the
+  folder structure and file names. This is the main user-facing scenario for the
+  multi-file container below: paths in a manifest, per-file streams first (parallel,
+  random access, per-file verification), optional solid mode; define safe path handling
+  (no absolute paths/`..`/symlink escapes), empty directories, filters/excludes,
+  overwrite/merge/`-f` rules, duplicate/case-only name collisions on Windows, and
+  progress/stats per entry. Single-file raw `.lly`/`.lolz` behavior stays unchanged.
 - **Split streams (volumes)**: `loly a --split=SIZE` writing
   `name.lly.001`, `.002`, … and `x`/`t` auto-reading contiguous parts; concatenated
   parts are still one valid v22c4b stream (original decoder can read the concatenation).
@@ -24,9 +32,10 @@ compatibility promise; item order/scope can change with Wira's priorities. Only 
   not a raw v22c4b stream; extension to be decided — `.lly`/`.loly`/`.lolz` names are
   reserved here for raw streams) with magic/version, manifest (normalized names, sizes,
   BLAKE3/SHA-256, method), safe extraction (path traversal/symlink/limits/overwrite
-  rules). Start with per-entry independent streams (parallel, random access, per-entry
-  verification); optional `--solid` mode later for better ratio across similar files.
-  Original lolz reads only the raw streams, not the container.
+  rules). This is the natural basis for the **folder/directory support** above. Start
+  with per-entry independent streams (parallel, random access, per-entry verification);
+  optional `--solid` mode later for better ratio across similar files. Original lolz
+  reads only the raw streams, not the container.
 - **Streaming stdin/stdout** and pipes for the modern CLI.
 - **Public library/API** beyond the C ABI: documented C/Pascal library package, examples;
   later optional codec plugins/integration (FreeArc-ex / zpaq-std / 7-Zip) if wanted.
