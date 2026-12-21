@@ -1,11 +1,14 @@
-# Legacy compatibility layer (WP28)
+# Legacy compatibility layer (WP28 prototype -> Wave 10 native)
 
-Status: **prototype implemented and validated for file mode; CLS transfer mode analysed and
-simulated on Linux (not Windows-implemented yet).**
+Status: **native production layer implemented inside the FPC `loly` binary for Linux file
+mode (`loly compat ...` and `argv[0]` aliases; direct C ABI, no subprocess/Python); CLS
+transfer mode is recognised and rejected cleanly on Linux and still awaits a Windows
+implementation. The WP28 Python prototype remains in `tools/compat/` unchanged as a
+reference/validator.**
 
 The modern `loly` CLI deliberately does not reproduce the original `lolz_x64.exe` /
-`cls-lolz_x64.exe` grammar. This layer lets existing FreeArc/unarc/Inno Setup scripts and
-`CLS.ini` / `arc.ini` setups keep their commands:
+`cls-lolz_x64.exe` grammar. The compatibility layer lets existing FreeArc/unarc/Inno Setup
+scripts and `CLS.ini` / `arc.ini` setups keep their commands:
 
 ```sh
 lolz_x64.exe [options...] INPUT OUTPUT          # packer, positional files
@@ -13,14 +16,29 @@ cls-lolz_x64.exe [CLS overrides] INPUT OUTPUT   # decoder, positional files
 cls-lolz_x64.exe d|e - - -idx=NN                # CLS bridge transfer mode (Windows)
 ```
 
-Prototype deliverables (no existing sources/docs/tests were modified):
+Native implementation (Wave 10, Linux first):
+
+```sh
+loly compat pack [legacy options...] INPUT OUTPUT
+loly compat unpack [CLS.ini overrides...] INPUT OUTPUT
+loly compat cls [d|e - - -idx=NN]              # recognised, Windows-only transfer mode
+```
+
+| path | role |
+|---|---|
+| `src/fpc/loly_compat.pas` | native legacy parser/config layer -> direct `loly_encode` / `loly_decode` ABI calls, atomic I/O, CLS.ini, JSON/verbose/print-command diagnostics, argv[0] dispatch |
+| `src/fpc/loly.lpr` | dispatches compat on `argv[0]` aliases and `loly compat ...` before the modern parser |
+| `src/fpc/loly_cli.pas` | modern `--help` compat usage section and `--version` compat capability line (modern parser otherwise untouched) |
+| `tests/cli/compat_smoke.sh` | native compat test suite (translation matrix, file round-trips, CLS.ini/aliases, errors/overwrite, simulated FreeArc, optional oracle) |
+
+WP28 prototype deliverables (kept unchanged, used for cross-validation):
 
 | path | role |
 |---|---|
 | `tools/compat/legacy_cli.py` | stdlib-only translator: legacy argv/config -> `build/loly a`/`x` |
 | `tools/compat/lolz_x64.exe`, `cls-lolz_x64.exe`, `cls-lolz_x86.exe`, `loly-compat` | executable wrappers selecting mode by name |
 | `tools/compat/cls_protocol_mock.py` | Linux simulation of the full CLS v0.10 DLL/worker wire protocol; drives real `loly x` |
-| `tools/compat/test_compat.py` | self-tests (translation matrix, file mode, oracle, CLS.ini/arc.ini, mock) |
+| `tools/compat/test_compat.py` | prototype self-tests (translation matrix, file mode, oracle, CLS.ini/arc.ini, mock) |
 
 Scratch/logs: `/mnt/IA_LAB/agentes/loly/work/wp28/` (`test_compat.log` has the full run).
 Reference package: `/mnt/IA_LAB/agentes/loly/ref` (read-only; only `tools/oracle/oracle.sh`
@@ -32,33 +50,150 @@ Sources used: `docs/re/encoder-options.md` (packer CLI parsing/options), `docs/r
 
 ---
 
+## 0. Native implementation (Wave 10)
+
+`src/fpc/loly_compat.pas` is compiled into `build/loly`. The modern CLI parser
+(`loly_cli.pas` / `loly_commands.pas`) is unchanged for `a`/`x`/`t`/`info`/`list`/`bench`/
+`selftest`; `loly.lpr` checks `RawArgv0` (the raw `argv[0]`) for alias names before modern
+parsing, and routes `loly compat ...` to the compat unit.
+
+### Entry points and argv[0]
+
+- `loly compat pack [legacy opts...] IN OUT`, `loly compat unpack [CLS.ini overrides...]
+  IN OUT`, `loly compat cls ...` (`cls-transfer` accepted too), `loly compat --help`,
+  `loly compat --version`; `loly compat` with no arguments prints compat help.
+- Alias basenames (case-insensitive): `lolz_x64.exe`/`lolz_*.exe` -> pack,
+  `cls-<method>_x64.exe`/`cls-<method>_x86.exe` (with or without `.exe`, general
+  `cls-*_x64|_x86`) -> unpack, `loly-compat[.exe]` -> generic. Install on Linux by
+  symlinking (or copying) `build/loly` to those names; the raw `argv[0]` is read from the
+  FPC `System.argv` array, because `ParamStr(0)` resolves `/proc/self/exe` on Linux and
+  would lose the alias name. `CLS.ini` and the section derivation use the invoked path
+  (`--exe-path` overrides it). For print diagnostics (`--print-json` `loly` field and
+  `--print-command`), `/proc/self/exe` (or `LOLY_BIN`/`LOLY_COMPAT_BIN`) is used as the
+  modern binary path.
+- A subcommand token at the start of the compat arguments (`pack`/`unpack`/`cls`) is
+  stripped; `--mode=pack|unpack|cls` overrides it. Compat extension options are consumed
+  before legacy parsing; `--` after the compat layer is passed through to the legacy
+  parser so dash-leading file names work. `--help` is recognized before `--` anywhere
+  (extension over the prototype's "only before other tokens"); `--version` likewise.
+
+### Direct codec ABI and safety
+
+- Packer: legacy option tokens -> `TPackConfig` (same parser/clamps as §2) ->
+  `TlolyEncOptions` fields directly: `dictGiven` -> `dict_size = dict_mb * MiB`,
+  `blockGiven` -> `block_size`, `lmode`, `threads` (`-mt`, or compat `--threads` override),
+  `parser_paths`, `ldmf` (effective; `-mtt1` forces off), `ldmf_min_len`,
+  `ldmf_memory`, `ldmf_parser`, `detect` (effective; all `dto/dta/dtm/dtf/dtd=0`
+  disables), `oh`, `os` (clamped to effective `oh`), `fba`/`fbb` (last one wins; the other
+  is passed as AUTO so the codec resolves it to 0). `--level=N` sets `level`. Unmapped
+  model pins (`-pc`, `-cm`, `-dmXY`, `-gmXY`, `-al`, `-x`, `-ac`, `-mc`, `-bc`, `-bm`,
+  `-blo/-bll/-blr`, `-lm`, `-rt`, `-rd`, `-rmc`) are accepted and recorded but have no
+  C option field (unchanged policy). Input is opened with `OpenInputFile` (regular-file
+  check), encoded through the FPC atomic temporary sink, optionally round-trip verified
+  with `loly_decode` (unless `--no-verify`), then fsync/rename published. Default is
+  legacy overwrite (`force=True`); `--no-overwrite` disables it. Output == input is
+  refused safely, directories/special files are refused, and signals abort/clean the
+  temp (`HaltIfStopped`).
+- Decoder: positional `IN OUT` -> opens input with `OpenInputFile`, checks output policy,
+  writes through the atomic sink with `TlolyDecOptions` (`flags=0`,
+  `max_output` from compat `--max-output`, default `0` = unlimited, `threads` from compat
+  `--threads` else 0 auto, progress callback stops on signals), then fsync/rename
+  publishes. Default overwrite replaces an existing regular file/symlink atomically; the
+  original `-1` exit is mapped to family exit `1` (no silent failure).
+- Errors/exit codes: `0` ok, `1` file/codec/CLS-transfer failure, `2` usage error, `3`
+  internal bug; file-processing errors print `ERROR: INPUT: ...` and a modern-style
+  single-file summary unless `--quiet`. Early argument/output-path errors print `ERROR:
+  ...` only. No modern CLI behavior/messages were changed.
+- `--print-json` emits the WP28 translation record shape (`mode`, `loly`, `argv`,
+  `legacy_argv`, `input`, `output`, `pack_config`/`cls_ini`, `overrides`, `ignored`,
+  `warnings`, CLS fields). Native translation output was compared field-for-field against
+  `tools/compat/legacy_cli.py --print-json` on 39 pack and 8 unpack cases (identical after
+  host-memory override `LOLY_COMPAT_MEM_AVAIL=104857600`). `--print-command` prints the
+  equivalent modern command (diagnostic only; native execution never spawns it).
+  `--verbose` prints mapped config / CLS values / ignored tokens / notes to stderr.
+
+### CLS.ini parsing (native)
+
+Path order: `--cls-ini`, `$LOLY_COMPAT_CLS_INI`, `<dir of exe-path/argv[0]>/CLS.ini`
+(with invoked-arg `PATH` search for bare names), then `<cwd>/CLS.ini` (convenience
+fallback; original checks only exe dir). Section: `--section`, else derived from
+`cls-<method>_<arch>` stem (`stem[4:-4]`), else `lolz`. Section/key lookup is
+case-insensitive; `;`/`#` comments, `[section]`, `key=value` splitting; defaults from the
+table in §3; numeric parser supports signs/whitespace, `k/K`, `m/M`, `g/G`, `%`/`p`
+percentages (0..100 clamped, integer arithmetic) and floors; Bufsize capped at 256 MiB;
+`ldmfDeleteTmp` missing defaults to 1 (true); `ldmfTempPath` gets a trailing separator
+when non-empty. Attached overrides `-Key=value`/`-Keyvalue` are accepted case-insensitively
+(including the capital-`S` help spelling, a documented improvement over the original's
+case-sensitive CLI matcher). Native file mode parses, validates and reports all keys via
+`--print-json`/`--verbose`; they do not change the decoder (`loly_decode` is in-memory
+and has no ldmf temp spill, and current decoder threading is stream-driven/auto; Bufsize
+and transfer sizes belong to the CLS mapping protocol). `--max-output` defaults to 0 for
+legacy file mode. Missing/unreadable/empty explicit INI falls back to defaults without a
+file error (matches prototype behavior).
+
+### CLS transfer mode
+
+`cls-lolz_x64/x86.exe e|d - - -idx=NN`, `loly compat unpack ...`, `loly compat cls ...`
+and `--mode=cls` are recognised. `--print-json` reports `mode: "cls-transfer"`,
+`base`/`section`/`suffix`/`direction`/`placeholders`/`positionals`/`overrides`/`cls_ini`;
+`--print-command` prints the worker description. Normal execution is refused cleanly
+with `ERROR: CLS transfer mapping mode (-idx=...) requires Win32 named events and file
+mappings; ...` and exit 1 on Linux. The Windows worker/DLL protocol in §4 remains future
+work; `cls_protocol_mock.py` still simulates it in Python against `build/loly x`.
+
+### Native validation results (Wave 10)
+
+- `make check` (modern CLI smoke): **133/133** checks passed.
+- `tests/cli/compat_smoke.sh`: **277/277** checks passed (includes optional Wine oracle
+  checks when Wine + reference package are present; the suite covers legacy pack/unpack
+  round-trips on committed fixtures, option mapping via `--print-json`, overwrite/paths/
+  `--`/errors, CLS.ini discovery/floors/overrides/section derivation, symlink aliases,
+  CLS-transfer refusal/JSON/print-command, and a simulated FreeArc invocation).
+- `tests/run_diff.sh -- tests/decoders/loly.sh`: **112/112** decoder fixtures passed.
+- Encoder regression (current C snapshot, `--no-oracle`, loly + refdec):
+  `tests/encode/run_encode_diff.sh --quick --no-oracle` **20/20 PASS** (0 WARN/FAIL);
+  `tests/encode/run_encode_diff.sh --no-oracle` **71/71 PASS** (0 WARN/FAIL).
+- `make clean && make`: clean rebuild with **0 warnings** (FPC informational notes only).
+- Native vs prototype translation matrix: 39 pack + 8 unpack cases compared JSON
+  field-for-field; all matched (with `LOLY_COMPAT_MEM_AVAIL` fixed for host memory
+  percentages).
+- Real fixture checks: 7 legacy option profiles packed via native compat decode
+  byte-exact with modern `loly x` and `loly compat unpack`; representative profiles decode
+  byte-exact with the original decoder under Wine when available (`compat_smoke.sh`
+  optional oracle blocks; manually confirmed too). Prototype `test_compat.py` remains
+  untouched and passing.
+
+---
+
 ## 1. Requirement matrix (original behavior vs loly compat)
 
-| requirement | original (`lolz_x64.exe` / `cls-lolz_*.exe`) | loly compat prototype | production plan / gap |
+| requirement | original (`lolz_x64.exe` / `cls-lolz_*.exe`) | native `loly` compat (Wave 10) | remaining / notes |
 |---|---|---|---|
-| positional CLI | `lolz_x64.exe [options] in out`; `cls-lolz_x64.exe in out` | implemented (wrappers, `--mode pack|unpack`) | FPC native entry point (`loly-compat` / alias binaries) calling the codec ABI directly |
-| option tokens | separate `-...` argv tokens, values glued (`-d16m`, `-mtt0`); no `:`/`=` syntax; `-mtt0:mt3:d64m` truncates at `atoi` | implemented; same truncation + verbose note | same |
-| FreeArc `-m=lolz:...` | handled by `arc.exe`, never passed to packer; `{options}` arrives as separate `-mtt0 -mt3 -d64m` | documented; helper `expand_freearc_method_options`; if passed directly ignored with note | same |
-| unknown/legacy options | ignores letters outside `a..x` and no-op letters `e,h,i,j,k,n,q,s,u,v,w`; `-trace` ignored; rejects options shorter than 3 chars; `-rt2` crashes | unknown tokens tolerated/ignored (short single-dash options rejected, as original); `-rt2` safely ignored | production should accept/ignore the same set; never reproduce crash |
-| option validation | clamps ranges, some depend on input size / `mtt1` (16 MB units, even MB, etc.) | parses/clamps CLI-level legacy encoding (see §2); input-size clamps delegated to codec | document unavoidable stream-size differences; format stays valid |
-| options with no modern switch | `-pc`, `-cm`, `-dmXY`, `-gmXY`, `-al`, `-x`, `-ac`, `-mc`, `-bc`, `-bm`, `-blo`, `-bll`, `-blr`, `-lm`, `-rt`, `-rd`, `-rmc` change original stream/model | accepted/ignored (no modern CLI switch); streams valid but do not honor the override | extend codec/ABI later or reject explicitly; see §7 gaps |
-| packer outputs | writes `out.tmp` staging, truncates output (`"wb"`), prints banner/settings, errors often exit 255 | atomic temp + `-f` overwrite semantics by default (legacy overwrite path), exact output path, family exit codes 0/1/2/3, summary output | keep atomic safety; legacy entry is the explicit overwrite path; add `--no-overwrite` extension |
-| decoder file CLI | `cls-lolz_x*.exe input output`; x86 parser ignores `/`/`\` tokens; file errors silently return -1 | implemented; accepts POSIX relative/absolute paths, spaces; `-f` overwrite, `--max-output=0` (no 256 MiB cap), atomic writes; clean errors | production keeps modern safety + legacy exit convention documented |
-| CLS.ini | worker reads `<exe dir>\CLS.ini`, section derived from name (`basename[4:-4]`), keys below | parsed with defaults/floors/caps; CLI overrides accepted (`-Key=val` / `-Keyval`); file-mode unpack parses/validates and ignores runtime-only keys | in production mapping worker uses `Bufsize`/transfer buffers; future ldmf spill/threads use the others |
-| `arc.ini` | external compressor entries `packcmd`/`unpackcmd` with `{options}`, `$$arcdatafile$$.tmp`, `$$arcpackedfile$$.tmp` | parser + template expansion helpers; exact FreeArc command line simulated and validated | no FreeArc executable was available in PATH/tools; real `arc.exe` test remains |
-| CLS transfer mode | `cls-lolz.dll` launches `cls-lolz_x64.exe d - - -idx=NN`, shared named events/mappings, cmd 1/2/3 | fully analysed; invocation recognised; protocol simulated and tested on Linux with real `loly x`; no Win32 object implementation | real Windows worker/DLL needed; see §4/§5; test in Windows VMs later |
-| console text / exit codes | banner + settings dump; `-1` failures; silent decoder errors | intentionally not byte-identical (per `docs/PROJECT.md`/`CLI.md`); prints translated loly output; clean stderr errors + family exits | documented compatibility promise is "command/config works", not exact text |
+| positional CLI | `lolz_x64.exe [options] in out`; `cls-lolz_x64.exe in out` | implemented in FPC (`loly compat pack|unpack`, argv[0] aliases), direct C ABI, no subprocess/Python | Windows build/alias copies once OS layer is ported |
+| option tokens | separate `-...` argv tokens, values glued (`-d16m`, `-mtt0`); no `:`/`=` syntax; `-mtt0:mt3:d64m` truncates at `atoi` | implemented; same truncation + verbose note; legacy flags mapped into `TlolyEncOptions` | same legacy quirks accepted; model pins still ignored |
+| FreeArc `-m=lolz:...` | handled by `arc.exe`, never passed to packer; `{options}` arrives as separate `-mtt0 -mt3 -d64m` | implemented; `-m=` ignored with note; simulated `packcmd` run validated | no real `arc.exe` available in repo/host |
+| unknown/legacy options | ignores letters outside `a..x` and no-op letters `e,h,i,j,k,n,q,s,u,v,w`; `-trace` ignored; rejects options shorter than 3 chars; `-rt2` crashes | same tolerance inside native parser; short token -> usage exit 2; `-rt2` safely ignored | never reproduces original crash |
+| option validation | clamps ranges, some depend on input size / `mtt1` (16 MB units, even MB, etc.) | original CLI-level clamps kept (dict 16..2032, block 2..512, threads wrap/clamp, os<=oh, ldl wrap, lde/ldc, detect aggregation, fba/fbb mutual clear); input-size clamps delegated to codec | stream bytes/size may differ from original (allowed policy); stream valid |
+| options with no modern switch | `-pc`, `-cm`, `-dmXY`, `-gmXY`, `-al`, `-x`, `-ac`, `-mc`, `-bc`, `-bm`, `-blo`, `-bll`, `-blr`, `-lm`, `-rt`, `-rd`, `-rmc` change original stream/model | accepted/ignored/recorded; mapped fields set directly on `TlolyEncOptions` | no C option fields for those model pins; explicit non-default model choices not honored |
+| packer outputs | writes `out.tmp` staging, truncates output (`"wb"`), prints banner/settings, errors often exit 255 | atomic temp + verify + fsync/rename publish; legacy overwrite default (safe: output==input refused); family exits 0/1/2/3; summary output; `--no-overwrite` opt-out | console text not byte-identical |
+| decoder file CLI | `cls-lolz_x*.exe input output`; x86 parser ignores `/`/`\` tokens; file errors silently return -1 | POSIX relative/absolute/space paths, `--` dash names; atomic overwrite default; `--max-output=0` default; clean `ERROR: ...` and exit 1 | `/`/`\` POSIX acceptance is an improvement; Windows test pending platform port |
+| CLS.ini | worker reads `<exe dir>\CLS.ini`, section derived from name (`basename[4:-4]`), keys below | native parser: explicit/env/exe-dir/cwd lookup, section derivation/override, case-insensitive keys, defaults/floors/caps, attached CLI overrides; reported via JSON/verbose | file-mode runtime keys parsed/validated/reported; no ldmf temp spill/thread mapping in current decoder |
+| `arc.ini` | external compressor entries `packcmd`/`unpackcmd` with `{options}`, `$$arcdatafile$$.tmp`, `$$arcpackedfile$$.tmp` | simulated FreeArc invocation via `lolz_x64.exe -mtt0 -mt3 -d64m ...` alias validated byte-exact | real `arc.exe`/`unarc.exe` still not installed |
+| CLS transfer mode | `cls-lolz.dll` launches `cls-lolz_x64.exe d - - -idx=NN`, shared named events/mappings, cmd 1/2/3 | invocation detected; `--print-json`/`--print-command` describe it; Linux execution refused cleanly exit 1 | Windows named-object worker/DLL implementation remains future work (§4/§6) |
+| console text / exit codes | banner + settings dump; `-1` failures; silent decoder errors | not byte-identical (project policy); banners on no-arg pack/unpack exit 0; clean errors/family exits | documented compatibility promise is "command/config works" |
 
 ---
 
 ## 2. Packer option mapping
 
-`tools/compat/legacy_cli.py` parses each single-dash token as the original does (`atoi`-style
-decimal prefix, trailing unit/colon text ignored), applies the original CLI-level clamps, then
-emits modern `loly a` switches. Modern defaults (`--level=3`, dict 64M, block 32M,
-parser-paths 4, ldmf on, ldmf-parser 0, detect on, oh 12, os 8, fba 256, fbb 0, lmode 0) match
+`src/fpc/loly_compat.pas` parses each single-dash token with the same rules as
+`tools/compat/legacy_cli.py` (`atoi`-style decimal prefix, trailing unit/colon text ignored),
+applies the original CLI-level clamps, and maps the result directly into `TlolyEncOptions`
+fields (the equivalent modern `loly a` command line shown in the table is still produced for
+`--print-command`/`--print-json` diagnostics; modern defaults `--level=3`, dict 64M, block 32M,
+parser-paths 4, ldmf on, ldmf-parser 0, detect on, oh 12, os 8, fba 256, fbb 0, lmode 0 match
 the original defaults for the mappable fields, so no `--level` is passed unless requested via
-compat `--level=N`.
+compat `--level=N`).
 
 | legacy token | original parse/meaning (default) | modern switch emitted | notes / gaps |
 |---|---|---|---|
@@ -120,11 +255,13 @@ executable was found in PATH or the project; real `arc.exe`/`unarc.exe` testing 
 
 Original invocation: `cls-lolz_x86/x64.exe <input_file> <output_file>` (file mode when the
 worker parser does not see the literal `-` placeholders plus `-idx=NN`). The x86 filename
-state machine ignored tokens starting `/` or `\`; the compat layer deliberately fixes this so
-POSIX relative and absolute paths work. Unknown `-...` tokens are tolerated like the original;
-recognised CLS keys override `CLS.ini`.
+state machine ignored tokens starting `/` or `\`; the native compat layer deliberately fixes
+this so POSIX relative and absolute paths work. Unknown `-...` tokens are tolerated like the
+original; recognised CLS keys override `CLS.ini`. The native implementation calls
+`loly_decode` directly through `TlolyDecOptions`; the modern command line below is the
+diagnostic `--print-command`/`--print-json` equivalent (also what the WP28 prototype spawned):
 
-Prototype translation:
+Equivalent modern command:
 
 ```text
 loly x [-q] -f --max-output=0 [--threads=N] --output OUTPUT -- INPUT
@@ -271,7 +408,29 @@ machine, so exact DLL ring timing is not proven.
 
 ---
 
-## 5. Prototype results
+## 5. Validation results
+
+### Native results (Wave 10)
+
+Reproduce:
+
+```sh
+make clean && make
+make check                              # 133/133 modern CLI checks
+tests/cli/compat_smoke.sh               # 277/277 native compat checks (oracle checks optional)
+tests/run_diff.sh -- tests/decoders/loly.sh   # 112/112 decoder fixtures
+```
+
+- Native translation vs WP28 prototype: 39 pack + 8 unpack `--print-json` cases identical
+  after fixing `LOLY_COMPAT_MEM_AVAIL=104857600` (host-memory percentages).
+- Native file mode: 7 legacy profiles over committed fixtures decode byte-exact with
+  modern `loly x` and native `compat unpack`; all overwrite/path/error cases pass; CLS.ini
+  discovery/section/overrides/floors/caps verified; symlink alias dispatch verified;
+  CLS transfer refusal/JSON/print-command verified; simulated FreeArc packcmd round-trip
+  byte-exact; optional Wine oracle checks passed when Wine/reference present.
+- Scratch logs: `/mnt/IA_LAB/agentes/loly/work/wp30/`.
+
+### WP28 prototype results (historical, unchanged)
 
 Reproduce:
 
@@ -312,7 +471,12 @@ Validated:
 
 ---
 
-## 6. Recommended production design
+## 6. Recommended production design (status)
+
+Items 1, 2, 3 and the file-mode fixture/test parts of item 6 are implemented natively in
+`src/fpc/loly_compat.pas` + `tests/cli/compat_smoke.sh`. Items 4 and 5 (Windows CLS
+transfer worker and optional own CLS DLL) remain future Windows work; the analysis below is
+retained as the implementation blueprint.
 
 1. **Entry points and naming.** Ship a native `loly-compat` binary (FPC safety layer + C codec,
    same build as `loly`) with `pack`/`unpack` modes, plus alias names or small launchers:
@@ -362,9 +526,13 @@ Validated:
 
 ## 7. Honest gaps / open items
 
-- The Python prototype is a translator spawning `build/loly`, not a native Windows drop-in
-  binary and not a byte-identical clone of original console text, banners, settings dump or
-  exit `-1` (255) conventions; scripts must rely on nonzero failure rather than exact text.
+- The native layer lives inside `build/loly` on Linux (validated) and is not yet a Windows
+  drop-in binary: the FPC OS layer (`loly_sys.pas`), Win32 named-object CLS worker/DLL, and
+  Windows alias copies remain future work. Console text/banners/settings and exit `-1`
+  (255) conventions are intentionally not byte-identical; scripts must rely on nonzero
+  failure rather than exact text.
+- The WP28 Python prototype remains in `tools/compat/` unchanged as a reference; native
+  code does not spawn Python or `build/loly a`/`x`.
 - `--threads` is still accepted/no-op in the C encoder (single worker; `mtt0 mt>1` not yet
   implemented); legacy `-mt` parallelism is therefore not reproduced yet. `-mtt1` is
   implemented and tested, and forces `ldmf=off` as in the original.

@@ -12,19 +12,36 @@ program loly;
 
 uses
   {$ifdef UNIX} cthreads, {$endif}
-  SysUtils, loly_defs, loly_util, loly_cli, loly_commands, loly_sys;
+  SysUtils, loly_defs, loly_util, loly_cli, loly_commands, loly_sys, loly_compat;
 
 var
   opts: TOptions;
   code: Integer;
+  argv0: string;
 begin
   code := EXIT_OK;
   try
-    InitOptions(opts);
-    ParseArgs(opts);
-    InstallSignalHandlers;
-    code := RunCommand(opts);
-    CleanupAllTemps;
+    argv0 := RawArgv0;
+    if IsCompatAlias(argv0) then
+    begin
+      InstallSignalHandlers;
+      code := RunCompatEntry(argv0, False);
+      CleanupAllTemps;
+    end
+    else if (ParamCount >= 1) and (ParamStr(1) = 'compat') then
+    begin
+      InstallSignalHandlers;
+      code := RunCompatEntry(argv0, True);
+      CleanupAllTemps;
+    end
+    else
+    begin
+      InitOptions(opts);
+      ParseArgs(opts);
+      InstallSignalHandlers;
+      code := RunCommand(opts);
+      CleanupAllTemps;
+    end;
   except
     on E: Exception do
     begin

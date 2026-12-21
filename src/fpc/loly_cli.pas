@@ -36,6 +36,7 @@ begin
   WriteLn('       loly list FILE...             one-line summary of each stream');
   WriteLn('       loly bench [options] FILE...  time encode and decode');
   WriteLn('       loly selftest                 internal checks of this build');
+  WriteLn('       loly compat pack|unpack ...   legacy lolz_x64.exe / cls-lolz_*.exe grammar');
   WriteLn('       loly --version, -V            version and codec details');
   WriteLn('       loly --help, -h               this text');
   WriteLn;
@@ -82,6 +83,13 @@ begin
   WriteLn('bench option:');
   WriteLn('  -r N, --runs=N         measured runs, 1..', MAX_BENCH_RUNS, ' (default 3; best used)');
   WriteLn;
+  WriteLn('legacy compatibility (native, separate from the modern parser):');
+  WriteLn('  loly compat pack [legacy opts...] IN OUT     original lolz_x64.exe CLI');
+  WriteLn('  loly compat unpack [CLS.ini opts] IN OUT     original cls-lolz_x64/x86.exe');
+  WriteLn('  loly compat cls ...                          CLS transfer invocation (Windows)');
+  WriteLn('  loly compat --help                           legacy switches, mapping, CLS.ini');
+  WriteLn('  argv[0] aliases lolz_x64.exe, cls-lolz_x64.exe, cls-lolz_x86.exe (symlinks/copies)');
+  WriteLn;
   WriteLn('exit status: 0 ok, 1 file error, 2 usage error, 3 internal bug');
   WriteLn('             (128+sig when stopped by SIGINT/SIGTERM/SIGHUP)');
   WriteLn('errors go to stderr as "ERROR: FILE: ..."; a final summary line is');
@@ -113,6 +121,7 @@ begin
   WriteLn(LOLY_NAME, ' ', LOLY_VERSION, ' (', LOLY_FORMAT_NOTE, ')');
   WriteLn('codec core: ', cv, ' (capabilities: ', Trim(capText), ')');
   WriteLn('build: FreePascal ', BuiltFPC, ', ', BuiltCPU, '-', BuiltOS, ' ', modeText);
+  WriteLn('compat: native legacy lolz_x64.exe / cls-lolz_*.exe CLI (loly compat pack|unpack)');
   Flush(Output);
 end;
 
