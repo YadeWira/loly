@@ -599,6 +599,292 @@ run x --include='*.txt' "$SELV/f.txt"
 expect_rc 2 "selection on x is usage error"
 expect_stderr_has "--include/--exclude are for a" "selection on x message"
 
+# --- streaming stdin/stdout and pipes ------------------------------------
+PIPETMP="$WORK/pipe-tmp"
+mkdir "$PIPETMP"
+printf 'alpha\r\n\000beta\r\ngamma 1234567890\n' > "$WORK/pipe.bin"
+PIPE_BYTES=$(wc -c < "$WORK/pipe.bin" | tr -d ' ')
+
+# raw encode: stdin -> stdout stream; binary exact; no stdout text/temps.
+TMPDIR="$PIPETMP" "$BIN" a --level=1 --json -o - "$WORK/pipe.bin" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 2 "pipe json conflict a"
+expect_stderr_has "--json" "pipe json conflict a"
+expect_stderr_has "stdout" "pipe json conflict a stdout"
+expect_stdout_empty "pipe json conflict a stdout"
+expect_no_temps "$PIPETMP" "pipe json conflict a"
+
+TMPDIR="$PIPETMP" "$BIN" a --level=1 -q - -o - < "$WORK/pipe.bin" > "$WORK/pipe.lly" 2>"$ERR"
+RC=$?
+expect_rc 0 "pipe encode"
+if [ -s "$WORK/pipe.lly" ]; then ok; else fail "pipe encode produced empty stream"; fi
+expect_stderr_empty "pipe encode quiet stderr"
+expect_no_temps "$PIPETMP" "pipe encode"
+
+# decode: stdin stream -> stdout exact bytes; human status/summary on stderr.
+TMPDIR="$PIPETMP" "$BIN" x -o - - < "$WORK/pipe.lly" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "pipe decode"
+if cmp -s "$WORK/pipe.bin" "$OUT"; then ok; else fail "pipe decode bytes differ"; fi
+expect_stderr_has "- -> -: OK" "pipe decode status on stderr"
+expect_stderr_has "1 file(s)  1 ok  0 error(s)  0 warning(s)" "pipe decode summary stderr"
+expect_no_temps "$PIPETMP" "pipe decode"
+
+# named input -> stdout and stdin -> named output paths.
+TMPDIR="$PIPETMP" "$BIN" a --level=1 -q -o - "$WORK/pipe.bin" >"$WORK/pipe2.lly" 2>"$ERR"
+RC=$?
+expect_rc 0 "named input stdout encode"
+if cmp -s "$WORK/pipe.lly" "$WORK/pipe2.lly"; then ok; else fail "named input stdout stream differs"; fi
+TMPDIR="$PIPETMP" "$BIN" x -q -o - "$WORK/pipe2.lly" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "named input stdout decode"
+if cmp -s "$WORK/pipe.bin" "$OUT"; then ok; else fail "named input stdout decode differs"; fi
+
+TMPDIR="$PIPETMP" "$BIN" a --level=1 -q - -o "$WORK/fromstdin.lly" < "$WORK/pipe.bin" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "stdin to file encode"
+expect_exists "$WORK/fromstdin.lly" "stdin to file encode"
+expect_stdout_empty "stdin to file encode stdout"
+if cmp -s "$WORK/pipe.lly" "$WORK/fromstdin.lly"; then ok; else fail "stdin to file stream differs"; fi
+TMPDIR="$PIPETMP" "$BIN" x -q - -o "$WORK/fromstdin.out" < "$WORK/fromstdin.lly" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "stdin to file decode"
+if cmp -s "$WORK/pipe.bin" "$WORK/fromstdin.out"; then ok; else fail "stdin to file decode differs"; fi
+expect_no_temps "$PIPETMP" "stdin named outputs"
+
+# stdin + --output-dir base names (stdin.lly / stdin.out).
+mkdir "$WORK/pipeout"
+TMPDIR="$PIPETMP" "$BIN" a --level=1 -q - --output-dir "$WORK/pipeout" < "$WORK/pipe.bin" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "stdin output-dir encode"
+expect_exists "$WORK/pipeout/stdin.lly" "stdin output-dir name a"
+TMPDIR="$PIPETMP" "$BIN" x -q - --output-dir "$WORK/pipeout" < "$WORK/pipeout/stdin.lly" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "stdin output-dir decode"
+if cmp -s "$WORK/pipe.bin" "$WORK/pipeout/stdin.out"; then ok; else fail "stdin output-dir raw name x"; fi
+expect_no_temps "$PIPETMP" "stdin output-dir"
+
+# --stats with -o - goes to stderr; stdout stays the exact stream.
+TMPDIR="$PIPETMP" "$BIN" a --level=1 --stats -q - -o - < "$WORK/pipe.bin" >"$WORK/pipe_stats.lly" 2>"$ERR"
+RC=$?
+expect_rc 0 "pipe encode stats quiet"
+if cmp -s "$WORK/pipe.lly" "$WORK/pipe_stats.lly"; then ok; else fail "pipe encode stats stream differs"; fi
+expect_stderr_empty "pipe encode quiet stats stderr"
+TMPDIR="$PIPETMP" "$BIN" a --level=1 --stats - -o - < "$WORK/pipe.bin" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "pipe encode status stats"
+expect_stderr_has "- -> -: OK" "pipe encode status on stderr"
+expect_stderr_has "stats: codec" "pipe encode stats nonquiet stderr"
+expect_stdout_lacks "file(s)" "pipe encode stdout binary clean"
+if cmp -s "$WORK/pipe.lly" "$OUT"; then ok; else fail "pipe encode nonquiet stdout differs"; fi
+TMPDIR="$PIPETMP" "$BIN" x --stats -o - - < "$WORK/pipe.lly" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "pipe decode stats"
+if cmp -s "$WORK/pipe.bin" "$OUT"; then ok; else fail "pipe decode stats bytes differ"; fi
+expect_stderr_has "stats: codec" "pipe decode stats on stderr"
+expect_stderr_has "- -> -: OK" "pipe decode status stderr"
+
+# progress always on stderr stays clean on binary stdout.
+TMPDIR="$PIPETMP" "$BIN" a --progress=always --level=1 - -o - < "$WORK/pipe.bin" >"$WORK/pipe_prog.lly" 2>"$ERR"
+RC=$?
+expect_rc 0 "pipe encode progress"
+if cmp -s "$WORK/pipe.lly" "$WORK/pipe_prog.lly"; then ok; else fail "pipe encode progress stream differs"; fi
+expect_stderr_has "loly: progress" "pipe encode progress stderr"
+expect_stderr_no_cr_ansi "pipe encode progress plain"
+TMPDIR="$PIPETMP" "$BIN" x --progress=always -o - - < "$WORK/pipe.lly" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "pipe decode progress"
+if cmp -s "$WORK/pipe.bin" "$OUT"; then ok; else fail "pipe decode progress bytes differ"; fi
+expect_stderr_has "loly: progress" "pipe decode progress stderr"
+expect_stderr_no_cr_ansi "pipe decode progress plain"
+
+# t / info / list read streams from stdin (raw and --json).
+TMPDIR="$PIPETMP" "$BIN" t --stats - < "$WORK/pipe.lly" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "pipe test"
+expect_stdout_has "-: OK  $PIPE_BYTES B decoded" "pipe test output"
+expect_stdout_has "  stats: codec " "pipe test stats"
+expect_stderr_empty "pipe test stderr"
+TMPDIR="$PIPETMP" "$BIN" info - < "$WORK/pipe.lly" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "pipe info"
+expect_stdout_has "format: lolz v22c4b (version 22)" "pipe info header"
+expect_stdout_has "stored_bytes:" "pipe info stored"
+TMPDIR="$PIPETMP" "$BIN" list - < "$WORK/pipe.lly" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "pipe list"
+expect_stdout_has "-  original 0 B, stored" "pipe list line"
+TMPDIR="$PIPETMP" "$BIN" info --json - < "$WORK/pipe.lly" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "pipe info json"
+json_check "$OUT" "pipe info json"
+expect_stdout_has '"file":"-"' "pipe info json file"
+expect_stdout_has '"command":"info"' "pipe info json command"
+TMPDIR="$PIPETMP" "$BIN" list --json - < "$WORK/pipe.lly" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "pipe list json"
+json_check "$OUT" "pipe list json"
+expect_stdout_has '"command":"list"' "pipe list json command"
+TMPDIR="$PIPETMP" "$BIN" bench -r 1 - < "$WORK/pipe.bin" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "pipe bench"
+expect_stdout_has "-: encode best" "pipe bench output"
+expect_no_temps "$PIPETMP" "pipe t/info/list/bench"
+
+# dry-run: stdin read/spooled, no output temp, stdout empty, status stderr.
+TMPDIR="$PIPETMP" "$BIN" a -n --level=1 - -o - < "$WORK/pipe.bin" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "pipe add dry-run"
+expect_stdout_empty "pipe add dry-run stdout"
+expect_stderr_has "- -> -: OK (dry run)" "pipe add dry-run stderr"
+expect_stderr_has "1 file(s)  1 ok  0 error(s)  0 warning(s)" "pipe add dry-run summary"
+expect_no_temps "$PIPETMP" "pipe add dry-run"
+TMPDIR="$PIPETMP" "$BIN" x -n -o - - < "$WORK/pipe.lly" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "pipe x dry-run"
+expect_stdout_empty "pipe x dry-run stdout"
+expect_stderr_has "- -> -: OK (dry run)" "pipe x dry-run stderr"
+expect_no_temps "$PIPETMP" "pipe x dry-run"
+
+# corrupt/truncated streams: nonzero clean failure, no temps.
+head -c 10 "$WORK/pipe.lly" > "$WORK/trunc.lly"
+TMPDIR="$PIPETMP" "$BIN" t - < "$WORK/trunc.lly" >"$OUT" 2>"$ERR"
+RC=$?
+if [ "$RC" -ne 0 ] && [ "$RC" -ne 2 ]; then ok; else fail "pipe test truncated nonzero"; fi
+expect_stderr_has "ERROR: -:" "pipe test truncated error"
+expect_no_temps "$PIPETMP" "pipe test truncated"
+TMPDIR="$PIPETMP" "$BIN" x -o - - < "$WORK/trunc.lly" >"$OUT" 2>"$ERR"
+RC=$?
+if [ "$RC" -ne 0 ] && [ "$RC" -ne 2 ]; then ok; else fail "pipe decode truncated nonzero"; fi
+expect_stderr_has "ERROR: -:" "pipe decode truncated error"
+expect_no_temps "$PIPETMP" "pipe decode truncated"
+printf 'not a lolz stream\n' > "$WORK/garbage.lolz"
+TMPDIR="$PIPETMP" "$BIN" t - < "$WORK/garbage.lolz" >"$OUT" 2>"$ERR"
+RC=$?
+if [ "$RC" -ne 0 ] && [ "$RC" -ne 2 ]; then ok; else fail "pipe test garbage nonzero"; fi
+expect_stderr_has "ERROR: -:" "pipe test garbage error"
+expect_no_temps "$PIPETMP" "pipe test garbage"
+
+# --max-output cap on stdout decode fails cleanly (partial prefix allowed).
+TMPDIR="$PIPETMP" "$BIN" x --max-output=4 -o - - < "$WORK/pipe.lly" >"$OUT" 2>"$ERR"
+RC=$?
+if [ "$RC" -eq 1 ]; then ok; else fail "pipe decode max-output rc"; fi
+expect_stderr_has "max_output" "pipe decode max-output message"
+expect_no_temps "$PIPETMP" "pipe decode max-output"
+
+# usage errors for stdin/stdout rules (exit 2).
+run a - < "$WORK/pipe.bin"
+expect_rc 2 "stdin a requires -o"
+expect_stderr_has "requires -o" "stdin a requires -o message"
+TMPDIR="$PIPETMP" "$BIN" x - < "$WORK/pipe.lly" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 2 "stdin x requires -o"
+run a - "$WORK/pipe.bin"
+expect_rc 2 "stdin plus file"
+expect_stderr_has "cannot be combined" "stdin plus file message"
+run t - -
+expect_rc 2 "stdin repeated"
+run t - "$WORK/pipe.lly"
+expect_rc 2 "stdin t plus file"
+run a -o - "$WORK/pipe.bin" "$WORK/in.txt"
+expect_rc 2 "stdout with several inputs"
+expect_stderr_has "single input" "stdout with several inputs message"
+run a --output-dir=- "$WORK/pipe.bin"
+expect_rc 2 "output-dir dash"
+expect_stderr_has "output-dir" "output-dir dash message"
+run x --json -o - - < /dev/null
+expect_rc 2 "pipe json conflict x"
+expect_stderr_has "--json" "pipe json conflict x"
+run info -o - "$WORK/pipe.lly"
+expect_rc 2 "info -o usage"
+run list -o - "$WORK/pipe.lly"
+expect_rc 2 "list -o usage"
+
+# container/filter stream policy: reject container stdout (exit 2), support
+# container stdin via spool.
+run a --osrep -o - "$WORK/pipe.bin"
+expect_rc 2 "osrep stdout rejected"
+expect_stderr_has "stdout" "osrep stdout rejected message"
+expect_stdout_empty "osrep stdout rejected empty"
+TMPDIR="$PIPETMP" "$BIN" a --osrep -o "$WORK/osrep.llyc" "$WORK/pipe.bin" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "make osrep container"
+mkdir "$WORK/ctree"
+printf 'container file\n' > "$WORK/ctree/a.txt"
+TMPDIR="$PIPETMP" "$BIN" a -q -o "$WORK/tree.llyc" "$WORK/ctree" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "make tree container"
+run x -o - "$WORK/tree.llyc"
+expect_rc 2 "container x stdout rejected"
+expect_stderr_has "container extraction cannot be written to stdout" "container x stdout message"
+run a -o - "$WORK/ctree"
+expect_rc 2 "container a dir stdout rejected"
+expect_stderr_has "container output cannot be written to stdout" "container a dir stdout message"
+printf 'stdin filter\n' | TMPDIR="$PIPETMP" "$BIN" a --osrep -o - - >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 2 "stdin filter stdout rejected"
+# container stdin: test/info/list/x work through the spool.
+TMPDIR="$PIPETMP" "$BIN" t - < "$WORK/tree.llyc" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "container stdin test"
+expect_stdout_has "-: OK  " "container stdin test output"
+expect_stdout_has "container: 1 entries" "container stdin test container note"
+TMPDIR="$PIPETMP" "$BIN" info - < "$WORK/tree.llyc" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "container stdin info"
+expect_stdout_has "format: loly container" "container stdin info output"
+TMPDIR="$PIPETMP" "$BIN" list - < "$WORK/tree.llyc" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "container stdin list"
+expect_stdout_has "f  15 B" "container stdin list entry"
+TMPDIR="$PIPETMP" "$BIN" x - -o "$WORK/cext" < "$WORK/tree.llyc" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "container stdin extract"
+expect_exists "$WORK/cext/a.txt" "container stdin extract file"
+TMPDIR="$PIPETMP" "$BIN" x -o - - < "$WORK/tree.llyc" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 2 "container stdin x stdout rejected"
+expect_stderr_has "container extraction cannot be written to stdout" "container stdin x stdout message"
+expect_no_temps "$PIPETMP" "container stream policy"
+
+# --clean-temps sweeps the system temp dir used for stdin/stdout spooling.
+printf 'old\n' > "$PIPETMP/.loly-tmp-999999-0"
+touch -d '2 hours ago' "$PIPETMP/.loly-tmp-999999-0"
+TMPDIR="$PIPETMP" "$BIN" a --clean-temps --level=1 -q - -o - < "$WORK/pipe.bin" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "pipe clean-temps"
+expect_absent "$PIPETMP/.loly-tmp-999999-0" "pipe clean-temps stale removed"
+expect_no_temps "$PIPETMP" "pipe clean-temps no leftovers"
+printf 'old\n' > "$PIPETMP/.loly-tmp-999999-0"
+touch -d '2 hours ago' "$PIPETMP/.loly-tmp-999999-0"
+TMPDIR="$PIPETMP" "$BIN" a --clean-temps --level=1 - -o - < "$WORK/pipe.bin" >"$WORK/pclean.lly" 2>"$ERR"
+RC=$?
+expect_rc 0 "pipe clean-temps report"
+expect_stderr_has "removed 1 stale temporary file(s) in $PIPETMP" "pipe clean-temps report stderr"
+expect_absent "$PIPETMP/.loly-tmp-999999-0" "pipe clean-temps report removed"
+if cmp -s "$WORK/pipe.lly" "$WORK/pclean.lly"; then ok; else fail "pipe clean-temps stream differs"; fi
+
+# SIGINT while blocked spooling stdin: exit 130 and no temp remains.
+SIGTMP="$WORK/sigtmp"
+mkdir "$SIGTMP" "$WORK/sigout"
+mkfifo "$WORK/sigfifo"
+TMPDIR="$SIGTMP" "$BIN" a --level=1 -q - -o - < "$WORK/sigfifo" >"$WORK/sigstream" 2>"$WORK/sigerr" &
+SIGPID=$!
+exec 9>"$WORK/sigfifo"
+for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  if find "$SIGTMP" -maxdepth 1 -name '.loly-tmp-*' -print 2>/dev/null | grep -q .; then break; fi
+  sleep 0.05
+done
+kill -INT "$SIGPID" 2>/dev/null
+wait "$SIGPID"
+RC=$?
+exec 9>&-
+expect_rc 130 "pipe spool SIGINT exit"
+if grep -Fq "interrupted" "$WORK/sigerr"; then ok; else fail "pipe spool SIGINT message"; fi
+expect_no_temps "$SIGTMP" "pipe spool SIGINT temps"
+if [ ! -s "$WORK/sigstream" ]; then ok; else fail "pipe spool SIGINT wrote stdout"; fi
+rm -f "$WORK/sigfifo"
+
 # --- final report ---------------------------------------------------------
 if [ "$FAILS" -ne 0 ]; then
   echo "cli_smoke: $FAILS of $CHECKS checks failed" >&2

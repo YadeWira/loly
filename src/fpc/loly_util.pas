@@ -53,7 +53,9 @@ function BoolJson(b: Boolean): string;
 
 { Default names for a/x: a NAME -> NAME.lly; a DIR -> DIR.llyc;
   x strips a case-insensitive .llyc (container root -> NAME) or .lly, .loly,
-  .lolz -> NAME, anything else -> NAME.out. }
+  .lolz -> NAME, anything else -> NAME.out.  The stdin name "-" maps to
+  stdin.lly / stdin.out / stdin.llyc when an -o directory or --output-dir asks
+  for a base name. }
 function XOutputName(const filename: string): string;
 function AOutputName(const filename: string): string;
 function ContainerOutputName(const input: string): string;
@@ -250,6 +252,11 @@ var
   name, low: string;
   n: Integer;
 begin
+  if filename = '-' then
+  begin
+    Result := 'stdin.out';
+    Exit;
+  end;
   name := BaseNameOf(filename);
   low := LowerCase(name);
   n := Length(name);
@@ -266,6 +273,11 @@ end;
 
 function AOutputName(const filename: string): string;
 begin
+  if filename = '-' then
+  begin
+    Result := 'stdin.lly';
+    Exit;
+  end;
   Result := BaseNameOf(filename) + '.lly';
 end;
 
@@ -280,6 +292,11 @@ function ContainerOutputName(const input: string): string;
 var
   s, base, expanded: string;
 begin
+  if input = '-' then
+  begin
+    Result := 'stdin.llyc';
+    Exit;
+  end;
   s := TrimTrailingSeparators(input);
   base := BaseNameOf(s);
   if (base = '') or (base = '.') or (base = '..') or

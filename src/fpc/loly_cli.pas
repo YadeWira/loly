@@ -47,6 +47,8 @@ begin
   WriteLn('common options:');
   WriteLn('  -o PATH                output path with one input, or a directory');
   WriteLn('  --output=PATH          same as -o PATH');
+  WriteLn('  -o -                   write the raw stream to stdout (a, x; not with --json/containers)');
+  WriteLn('  -                      read input from stdin (a/x need -o; no mixing with files)');
   WriteLn('  --output-dir=DIR       output directory (created outputs keep their base name)');
   WriteLn('  -f, --force            replace an existing output (a, x)');
   WriteLn('  -th N, --threads=N     worker threads, 0 (auto) or 1..', MAX_THREADS, ' (default: auto)');
@@ -180,6 +182,7 @@ var
   sv: QWord;
   effOH: Integer;
   osrepGiven, srepGiven: Boolean;
+  stdinUsed: Boolean;
   fTmp: TFilterInfo;
   errTmp: string;
 
@@ -614,6 +617,47 @@ begin
     if effOH < 0 then effOH := DEFAULT_OH;
     if opts.Codec.OS_ > effOH then
       UsageError('--os must be 0..' + IntToStr(effOH) + ' (--oh=' + IntToStr(effOH) + ')');
+  end;
+
+  { Streaming paths: "-" input means stdin, "-o -" means stdout.  Keep the
+    policy strict: stdin cannot be mixed with file inputs (or repeated), and
+    a/x require an explicit output for stdin.  Raw streams only reach stdout;
+    container/filter output and --json cannot share the binary stdout. }
+  if opts.OutputDirGiven and (opts.OutputDir = '-') then
+    UsageError('--output-dir cannot be "-"; use -o - for stdout');
+  stdinUsed := False;
+  for i := 0 to opts.InputCount - 1 do
+    if opts.Inputs[i] = '-' then
+    begin
+      if stdinUsed or (opts.InputCount > 1) then
+        UsageError('"-" (stdin) cannot be combined with other inputs');
+      stdinUsed := True;
+    end;
+  if stdinUsed then
+  begin
+    if (opts.Command in [cmdAdd, cmdExtract]) and
+       not (opts.OutputGiven or opts.OutputDirGiven) then
+      UsageError('stdin input "-" requires -o PATH, -o -, or --output-dir');
+    if (opts.Command = cmdAdd) and
+       (opts.FilterSet or (opts.Filter.Kind <> FILTER_NONE) or
+        (opts.IncludeCount > 0) or (opts.ExcludeCount > 0)) then
+      UsageError('stdin input "-" cannot be used with container filters or --include/--exclude');
+  end;
+  if opts.OutputGiven and (opts.OutputArg = '-') then
+  begin
+    if opts.InputCount > 1 then
+      UsageError('-o - (stdout) requires a single input');
+    if opts.JsonOut then
+      UsageError('--json cannot be combined with stdout output (-o -)');
+    if opts.Command = cmdAdd then
+    begin
+      if opts.FilterSet or (opts.Filter.Kind <> FILTER_NONE) or
+         (opts.IncludeCount > 0) or (opts.ExcludeCount > 0) then
+        UsageError('container output cannot be written to stdout (-o -)');
+      for i := 0 to opts.InputCount - 1 do
+        if (opts.Inputs[i] <> '-') and EntryIsDirectory(opts.Inputs[i]) then
+          UsageError('container output cannot be written to stdout (-o -): input is a directory');
+    end;
   end;
 
   if opts.OutputGiven and (opts.InputCount > 1) then

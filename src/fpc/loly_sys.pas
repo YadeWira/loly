@@ -66,6 +66,13 @@ function OpenInputFile(const path: string; out fd: cint; out size: QWord;
   reason in errMsg; n = 0 means end of file. }
 function ReadFd(fd: cint; var buf; len: csize_t; out n: csize_t;
   out errMsg: string): Boolean;
+{ Binary stdin/stdout helpers for streaming pipes (the CLI spools stdin to a
+  temp file and emits raw output bytes through the OS handles directly, so no
+  CRLF/text translation happens on any platform).  Return False with errMsg on
+  I/O errors; n = 0 means EOF. }
+function ReadStdinChunk(var buf; len: csize_t; out n: csize_t;
+  out errMsg: string): Boolean;
+function WriteStdoutAll(const buf; len: csize_t; out errMsg: string): Boolean;
 function SeekFd(fd: cint; offset: QWord; out errMsg: string): Boolean;
 procedure CloseFd(fd: cint);
 function CurrentPid: QWord;
@@ -314,6 +321,10 @@ begin
   fpSignal(SIGINT, @OnSignal);
   fpSignal(SIGTERM, @OnSignal);
   fpSignal(SIGHUP, @OnSignal);
+  { Let a closed stdout pipe surface as EPIPE in our checked writes so the
+    streaming path reports a clean nonzero error and cleans temporaries
+    instead of dying silently on SIGPIPE. }
+  fpSignal(SIGPIPE, SignalHandler(SIG_IGN));
 end;
 {$endif}
 
@@ -677,6 +688,167 @@ begin
   Result := True;
   {$endif}
 end;
+
+function ReadStdinChunk(var buf; len: csize_t; out n: csize_t;
+  out errMsg: string): Boolean;
+{$ifdef UNIX}
+var
+  r: TSsize;
+begin
+  Result := False;
+  errMsg := '';
+  n := 0;
+  if len = 0 then
+  begin
+    Result := True;
+    Exit;
+  end;
+  repeat
+    r := fpRead(0, buf, TSize(len));
+    if (r < 0) and (fpgeterrno = ESysEINTR) and (GStopSignal <> 0) then
+    begin
+      { A stop signal interrupted a blocked pipe read: report EOF so the
+        caller can observe StopRequested and abort/clean its spool. }
+      n := 0;
+      Exit(True);
+    end;
+  until (r >= 0) or (fpgeterrno <> ESysEINTR);
+  if r < 0 then
+  begin
+    errMsg := 'read stdin failed: ' + SysErrorMessage(fpgeterrno);
+    Exit(False);
+  end;
+  n := csize_t(r);
+  Result := True;
+end;
+{$endif}
+{$ifdef WINDOWS}
+var
+  h: THandle;
+  got: DWORD;
+  req: DWORD;
+  code: DWORD;
+begin
+  Result := False;
+  errMsg := '';
+  n := 0;
+  if len = 0 then
+  begin
+    Result := True;
+    Exit;
+  end;
+  h := GetStdHandle(STD_INPUT_HANDLE);
+  if (h = 0) or (h = INVALID_HANDLE_VALUE) then
+  begin
+    errMsg := 'stdin is not available';
+    Exit(False);
+  end;
+  if len > csize_t($7FFFFFFF) then
+    req := $7FFFFFFF
+  else
+    req := DWORD(len);
+  got := 0;
+  if not ReadFile(h, buf, req, got, nil) then
+  begin
+    code := GetLastError;
+    if (code = ERROR_BROKEN_PIPE) or (code = 995) or (GStopSignal <> 0) then
+    begin
+      n := 0;
+      Result := True;
+      Exit;
+    end;
+    errMsg := 'read stdin failed: ' + SysErrorMessage(code);
+    Exit(False);
+  end;
+  n := csize_t(got);
+  Result := True;
+end;
+{$endif}
+
+function WriteStdoutAll(const buf; len: csize_t; out errMsg: string): Boolean;
+{$ifdef UNIX}
+var
+  p: PByte;
+  done: csize_t;
+  w: TSsize;
+  err: cint;
+begin
+  Result := False;
+  errMsg := '';
+  if len = 0 then
+  begin
+    Result := True;
+    Exit;
+  end;
+  p := @buf;
+  done := 0;
+  while done < len do
+  begin
+    w := fpWrite(1, p^, TSize(len - done));
+    if w < 0 then
+    begin
+      err := fpgeterrno;
+      if err = ESysEINTR then Continue;
+      errMsg := 'write stdout failed: ' + SysErrorMessage(err);
+      Exit(False);
+    end;
+    if w = 0 then
+    begin
+      errMsg := 'write stdout failed: write returned 0';
+      Exit(False);
+    end;
+    Inc(p, w);
+    Inc(done, csize_t(w));
+  end;
+  Result := True;
+end;
+{$endif}
+{$ifdef WINDOWS}
+var
+  h: THandle;
+  p: PByte;
+  done: csize_t;
+  chunk: DWORD;
+  written: DWORD;
+  code: DWORD;
+begin
+  Result := False;
+  errMsg := '';
+  if len = 0 then
+  begin
+    Result := True;
+    Exit;
+  end;
+  h := GetStdHandle(STD_OUTPUT_HANDLE);
+  if (h = 0) or (h = INVALID_HANDLE_VALUE) then
+  begin
+    errMsg := 'stdout is not available';
+    Exit(False);
+  end;
+  p := @buf;
+  done := 0;
+  while done < len do
+  begin
+    chunk := DWORD(len - done);
+    if chunk > $40000000 then chunk := $40000000;
+    written := 0;
+    if not WriteFile(h, p^, chunk, written, nil) then
+    begin
+      code := GetLastError;
+      errMsg := 'write stdout failed: ' + SysErrorMessage(code);
+      Exit(False);
+    end;
+    if written = 0 then
+    begin
+      errMsg := 'write stdout failed: write returned 0';
+      Exit(False);
+    end;
+    Inc(p, written);
+    Inc(done, csize_t(written));
+  end;
+  Result := True;
+end;
+{$endif}
 
 procedure CloseFd(fd: cint);
 begin

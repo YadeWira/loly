@@ -74,7 +74,7 @@ type
     DirCount: Integer;
   end;
 
-  TSinkMode = (smDiscard, smAtomic, smCompare, smMemory);
+  TSinkMode = (smDiscard, smAtomic, smCompare, smMemory, smStdout);
 
   PSinkState = ^TSinkState;
   TAtomicOutPtr = ^TAtomicOut;
@@ -122,6 +122,38 @@ var
   GFilterTag: string = '';
   GFilterEntryName: string = '';
   GFilterEntryIndex: Integer = 0;
+  GBinaryStdout: Boolean = False;
+  GStdinSpoolPath: string = '';
+
+function OutputIsStdout(const opts: TOptions): Boolean;
+begin
+  Result := (opts.Command in [cmdAdd, cmdExtract]) and
+            opts.OutputGiven and (opts.OutputArg = '-');
+end;
+
+function ActualInputPath(const input: string): string;
+begin
+  if (input = '-') and (GStdinSpoolPath <> '') then
+    Result := GStdinSpoolPath
+  else
+    Result := input;
+end;
+
+procedure OutWriteLn(const s: string = '');
+begin
+  if GBinaryStdout then
+    WriteLn(StdErr, s)
+  else
+    WriteLn(Output, s);
+end;
+
+procedure OutFlush;
+begin
+  if GBinaryStdout then
+    Flush(StdErr)
+  else
+    Flush(Output);
+end;
 
 function ProgressStageLabel(const p: PlolyProgress): string;
 begin
@@ -574,6 +606,18 @@ begin
           Sha256Update(st^.HashCtx, data, QWord(len));
         Result := cint(LOLY_OK);
       end;
+    smStdout:
+      begin
+        if not WriteStdoutAll(data^, len, errMsg) then
+        begin
+          st^.ErrMsg := errMsg;
+          Exit(cint(LOLY_ERR_FILE));
+        end;
+        Inc(st^.OutCount, QWord(len));
+        if st^.HashEnabled then
+          Sha256Update(st^.HashCtx, data, QWord(len));
+        Result := cint(LOLY_OK);
+      end;
   else
     Result := cint(LOLY_ERR_INTERNAL);
   end;
@@ -728,11 +772,14 @@ begin
     Exit;
   end;
   for i := 0 to opts.InputCount - 1 do
+  begin
+    if opts.Inputs[i] = '-' then Continue;
     if SameFilePath(dest, opts.Inputs[i]) then
     begin
       errMsg := 'output would overwrite input ' + opts.Inputs[i] + ': ' + dest;
       Exit;
     end;
+  end;
   key := PathKey(dest);
   k := KeyIndex(state.OutputKeys, key);
   if k >= 0 then
@@ -821,7 +868,9 @@ begin
   end
   else if opts.OutputGiven then
   begin
-    if (opts.InputCount = 1) and
+    if OutputIsStdout(opts) then
+      AddDir(SystemTempDir)
+    else if (opts.InputCount = 1) and
        not (EndsWithSeparator(opts.OutputArg) or EntryIsDirectory(opts.OutputArg)) then
       AddDestDir(opts.OutputArg)
     else
@@ -831,10 +880,18 @@ begin
   begin
     for i := 0 to opts.InputCount - 1 do
     begin
-      dest := ResolveDest(opts, opts.Inputs[i]);
-      AddDestDir(dest);
+      if opts.Inputs[i] = '-' then
+        AddDir(SystemTempDir)
+      else
+      begin
+        dest := ResolveDest(opts, opts.Inputs[i]);
+        AddDestDir(dest);
+      end;
     end;
   end;
+  for i := 0 to opts.InputCount - 1 do
+    if opts.Inputs[i] = '-' then
+      AddDir(SystemTempDir);
   total := 0;
   for k := 0 to Length(dirs) - 1 do
   begin
@@ -1428,7 +1485,10 @@ function ResolveContainerDest(const opts: TOptions; const input: string): string
 var
   base, dir: string;
 begin
-  base := XOutputName(input);
+  if input = '-' then
+    base := 'stdin'
+  else
+    base := XOutputName(input);
   if opts.OutputDirGiven then
     Result := JoinPath(opts.OutputDir, base)
   else if opts.OutputGiven then
@@ -1468,11 +1528,14 @@ begin
     Exit;
   end;
   for i := 0 to opts.InputCount - 1 do
+  begin
+    if opts.Inputs[i] = '-' then Continue;
     if SameFilePath(dest, opts.Inputs[i]) then
     begin
       errMsg := 'output would overwrite input ' + opts.Inputs[i] + ': ' + dest;
       Exit;
     end;
+  end;
   key := PathKey(dest);
   k := KeyIndex(state.OutputKeys, key);
   if k >= 0 then
@@ -2581,6 +2644,97 @@ begin
   res.Ok := True;
 end;
 
+function EmitFileToStdout(const path: string; out errMsg: string): Boolean;
+var
+  fd: cint;
+  size: QWord;
+  buf: array[0..IO_CHUNK_SIZE - 1] of Byte;
+  got: csize_t;
+begin
+  Result := False;
+  errMsg := '';
+  fd := -1;
+  if not OpenInputFile(path, fd, size, errMsg) then Exit;
+  try
+    repeat
+      if StopRequested then HaltIfStopped;
+      if not ReadFd(fd, buf[0], csize_t(SizeOf(buf)), got, errMsg) then
+      begin
+        errMsg := 'read spool failed: ' + errMsg;
+        Exit;
+      end;
+      if got = 0 then Break;
+      if not WriteStdoutAll(buf[0], got, errMsg) then Exit;
+    until False;
+    Result := True;
+  finally
+    if fd >= 0 then CloseFd(fd);
+  end;
+end;
+
+function FileIsContainerPath(const path: string): Boolean;
+var
+  fd: cint;
+  size: QWord;
+  errMsg: string;
+begin
+  Result := False;
+  if not EntryIsRegularFollowing(path) then Exit;
+  fd := -1;
+  size := 0;
+  if not OpenInputFile(path, fd, size, errMsg) then Exit;
+  try
+    Result := FileIsContainer(fd, size);
+  finally
+    if fd >= 0 then CloseFd(fd);
+  end;
+end;
+
+function SpoolStdin(out a: TAtomicOut; out spoolPath: string;
+  out errMsg: string): Boolean;
+var
+  buf: array[0..IO_CHUNK_SIZE - 1] of Byte;
+  got: csize_t;
+begin
+  Result := False;
+  spoolPath := '';
+  errMsg := '';
+  FillChar(a, SizeOf(a), 0);
+  a.Fd := -1;
+  if not AtomicBegin(a, JoinPath(SystemTempDir, 'loly-stdin'), errMsg) then
+    Exit;
+  repeat
+    if StopRequested then
+    begin
+      AtomicAbort(a);
+      HaltIfStopped;
+    end;
+    if not ReadStdinChunk(buf[0], csize_t(SizeOf(buf)), got, errMsg) then
+    begin
+      AtomicAbort(a);
+      Exit;
+    end;
+    if StopRequested then
+    begin
+      AtomicAbort(a);
+      HaltIfStopped;
+    end;
+    if got = 0 then Break;
+    if StopRequested then
+    begin
+      AtomicAbort(a);
+      HaltIfStopped;
+    end;
+    if not AtomicWrite(a, buf[0], got, errMsg) then
+    begin
+      AtomicAbort(a);
+      Exit;
+    end;
+  until False;
+  spoolPath := a.TmpPath;
+  Result := True;
+end;
+
 { ------------------------------------------------------------------------- }{ Per-command file processing                                                }
 { ------------------------------------------------------------------------- }
 procedure InitResult(out res: TFileResult; cmd: TCommand; const filename: string;
@@ -2598,8 +2752,8 @@ procedure ProcessAdd(const opts: TOptions; var state: TRunState;
 var
   inFd: cint;
   inSize: QWord;
-  errMsg, dest: string;
-  a: TAtomicOut;
+  errMsg, dest, actualInput: string;
+  a, outSpool: TAtomicOut;
   sink: TlolySink;
   sinkState: TSinkState;
   inp: TlolyInput;
@@ -2608,10 +2762,14 @@ var
   cerr: TlolyError;
   st: cint;
   t0: QWord;
+  stdoutMode: Boolean;
 begin
   inFd := -1;
   FillChar(a, SizeOf(a), 0);
   a.Fd := -1;
+  FillChar(outSpool, SizeOf(outSpool), 0);
+  outSpool.Fd := -1;
+  stdoutMode := OutputIsStdout(opts);
   if EntryIsSymlinkNoFollow(input) and EntryIsDirectory(input) then
   begin
     res.ErrorMsg := 'symlinked directories are not supported';
@@ -2619,27 +2777,46 @@ begin
   end;
   if EntryIsDirectory(input) then
   begin
+    if stdoutMode then
+    begin
+      res.ErrorMsg := 'container output cannot be written to stdout (-o -)';
+      Exit;
+    end;
     ProcessAddContainer(opts, state, input, res);
     Exit;
   end;
   if opts.Filter.Kind <> FILTER_NONE then
   begin
+    if stdoutMode then
+    begin
+      res.ErrorMsg := 'container output cannot be written to stdout (-o -)';
+      Exit;
+    end;
     ProcessAddContainer(opts, state, input, res);
     Exit;
   end;
-  if not OpenInputFile(input, inFd, inSize, errMsg) then
+  actualInput := ActualInputPath(input);
+  if not OpenInputFile(actualInput, inFd, inSize, errMsg) then
   begin
     res.ErrorMsg := errMsg;
     Exit;
   end;
   res.InBytes := inSize;
   try
-    dest := ResolveDest(opts, input);
-    res.OutputName := dest;
-    if not ClaimOutput(state, opts, input, dest, errMsg) then
+    if stdoutMode then
     begin
-      res.ErrorMsg := errMsg;
-      Exit;
+      dest := '-';
+      res.OutputName := '-';
+    end
+    else
+    begin
+      dest := ResolveDest(opts, input);
+      res.OutputName := dest;
+      if not ClaimOutput(state, opts, input, dest, errMsg) then
+      begin
+        res.ErrorMsg := errMsg;
+        Exit;
+      end;
     end;
 
     if opts.DryRun then
@@ -2663,6 +2840,78 @@ begin
       res.OutBytes := sinkState.OutCount;
       res.Ok := True;
       Exit;
+    end;
+
+    if stdoutMode then
+    begin
+      { Encode into a registered temporary spool, verify it, then copy the
+        finished stream to stdout.  A failure/cancel before the copy leaves
+        stdout empty and the temporary is removed in every exit path. }
+      if not AtomicBegin(outSpool, JoinPath(SystemTempDir, 'loly-stdout'),
+        errMsg) then
+      begin
+        res.ErrorMsg := errMsg;
+        Exit;
+      end;
+      try
+        SetupSink(sink, sinkState, smAtomic, @outSpool);
+        InitInput(inp);
+        inp.kind := LOLY_IN_FD;
+        inp.fd := inFd;
+        inp.size := inSize;
+        FillEncOptions(opts, encOpts);
+        InitStats(stats);
+        InitError(cerr);
+        t0 := MonoUs;
+        st := loly_encode(@inp, @sink, @encOpts, @stats, @cerr);
+        Inc(res.CodecUs, MonoUs - t0);
+        if st <> LOLY_OK then
+        begin
+          errMsg := CErrorText(cerr, st, sinkState.ErrMsg);
+          AtomicAbort(outSpool);
+          SetCodecFailure(res, st, errMsg);
+          Exit;
+        end;
+        if StopRequested then
+        begin
+          AtomicAbort(outSpool);
+          StopNow;
+        end;
+        res.OutBytes := sinkState.OutCount;
+
+        if not opts.NoVerify then
+        begin
+          t0 := MonoUs;
+          if not VerifyEncoded(outSpool.TmpPath, actualInput, inSize,
+            opts.Threads, errMsg) then
+          begin
+            AtomicAbort(outSpool);
+            res.ErrorMsg := 'verification failed: ' + errMsg;
+            Exit;
+          end;
+          Inc(res.VerifyUs, MonoUs - t0);
+        end;
+        if StopRequested then
+        begin
+          AtomicAbort(outSpool);
+          StopNow;
+        end;
+
+        t0 := MonoUs;
+        if not EmitFileToStdout(outSpool.TmpPath, errMsg) then
+        begin
+          AtomicAbort(outSpool);
+          res.ErrorMsg := errMsg;
+          Exit;
+        end;
+        Inc(res.WriteUs, MonoUs - t0);
+        AtomicAbort(outSpool);
+        res.Ok := True;
+        Exit;
+      finally
+        if outSpool.Active then
+          AtomicAbort(outSpool);
+      end;
     end;
 
     if not AtomicBegin(a, dest, errMsg) then
@@ -2698,7 +2947,7 @@ begin
     if not opts.NoVerify then
     begin
       t0 := MonoUs;
-      if not VerifyEncoded(a.TmpPath, input, inSize, opts.Threads, errMsg) then
+      if not VerifyEncoded(a.TmpPath, actualInput, inSize, opts.Threads, errMsg) then
       begin
         AtomicAbort(a);
         res.ErrorMsg := 'verification failed: ' + errMsg;
@@ -2733,7 +2982,7 @@ procedure ProcessExtract(const opts: TOptions; var state: TRunState;
 var
   inFd: cint;
   inSize: QWord;
-  errMsg, dest: string;
+  errMsg, dest, actualInput: string;
   a: TAtomicOut;
   sink: TlolySink;
   sinkState: TSinkState;
@@ -2743,11 +2992,14 @@ var
   cerr: TlolyError;
   st: cint;
   t0: QWord;
+  stdoutMode: Boolean;
 begin
   inFd := -1;
   FillChar(a, SizeOf(a), 0);
   a.Fd := -1;
-  if not OpenInputFile(input, inFd, inSize, errMsg) then
+  stdoutMode := OutputIsStdout(opts);
+  actualInput := ActualInputPath(input);
+  if not OpenInputFile(actualInput, inFd, inSize, errMsg) then
   begin
     res.ErrorMsg := errMsg;
     Exit;
@@ -2756,15 +3008,28 @@ begin
   try
     if FileIsContainer(inFd, inSize) then
     begin
+      if stdoutMode then
+      begin
+        res.ErrorMsg := 'container extraction cannot be written to stdout (-o -)';
+        Exit;
+      end;
       ProcessExtractContainer(opts, state, input, inFd, inSize, res);
       Exit;
     end;
-    dest := ResolveDest(opts, input);
-    res.OutputName := dest;
-    if not ClaimOutput(state, opts, input, dest, errMsg) then
+    if stdoutMode then
     begin
-      res.ErrorMsg := errMsg;
-      Exit;
+      dest := '-';
+      res.OutputName := '-';
+    end
+    else
+    begin
+      dest := ResolveDest(opts, input);
+      res.OutputName := dest;
+      if not ClaimOutput(state, opts, input, dest, errMsg) then
+      begin
+        res.ErrorMsg := errMsg;
+        Exit;
+      end;
     end;
     InitInput(inp);
     inp.kind := LOLY_IN_FD;
@@ -2785,6 +3050,27 @@ begin
         Exit;
       end;
       res.OutBytes := stats.output_bytes;
+      res.Ok := True;
+      Exit;
+    end;
+
+    if stdoutMode then
+    begin
+      { Decode directly to stdout.  Late errors/cancellation can leave a
+        partial decoded prefix on stdout; no output temp is involved. }
+      SetupSink(sink, sinkState, smStdout, nil);
+      FillDecOptions(opts.Threads, False, opts.MaxOutput, decOpts);
+      t0 := MonoUs;
+      st := loly_decode(@inp, @sink, @decOpts, @stats, @cerr);
+      Inc(res.CodecUs, MonoUs - t0);
+      res.OutBytes := sinkState.OutCount;
+      if st <> LOLY_OK then
+      begin
+        errMsg := CErrorText(cerr, st, sinkState.ErrMsg);
+        SetCodecFailure(res, st, errMsg);
+        Exit;
+      end;
+      if StopRequested then StopNow;
       res.Ok := True;
       Exit;
     end;
@@ -2841,7 +3127,7 @@ var
   t0: QWord;
 begin
   inFd := -1;
-  if not OpenInputFile(input, inFd, inSize, errMsg) then
+  if not OpenInputFile(ActualInputPath(input), inFd, inSize, errMsg) then
   begin
     res.ErrorMsg := errMsg;
     Exit;
@@ -2887,7 +3173,7 @@ var
   t0: QWord;
 begin
   inFd := -1;
-  if not OpenInputFile(input, inFd, inSize, errMsg) then
+  if not OpenInputFile(ActualInputPath(input), inFd, inSize, errMsg) then
   begin
     res.ErrorMsg := errMsg;
     Exit;
@@ -2952,7 +3238,7 @@ begin
   begin
     if StopRequested then StopNow;
     inFd := -1;
-    if not OpenInputFile(input, inFd, inSize, errMsg) then
+    if not OpenInputFile(ActualInputPath(input), inFd, inSize, errMsg) then
     begin
       res.ErrorMsg := errMsg;
       Exit;
@@ -3123,82 +3409,88 @@ end;
 
 procedure PrintContainerInfoHuman(const res: TFileResult);
 begin
-  WriteLn(res.FileName);
-  WriteLn('  format: loly container (version ', res.Cont.Version, ')');
-  WriteLn('  entries: ', res.EntryCount, ' (', res.FileCount, ' files, ',
-    res.DirCount, ' directories)');
-  WriteLn('  original_size: ', res.OriginalSize, ' B (',
-    FormatSize(res.OriginalSize), ')');
-  WriteLn('  stored_bytes: ', res.Cont.FileSize, ' B (',
-    FormatSize(res.Cont.FileSize), ')');
-  WriteLn('  manifest_bytes: ', res.Cont.ManifestSize, ' B');
-  WriteLn('  method: per-entry ', LOLY_FORMAT_NAME, ' ', LOLY_FORMAT_TAG, ' stream');
-  WriteLn('  filter: ', FilterName(res.Cont.FilterKind));
+  OutWriteLn(res.FileName);
+  OutWriteLn('  format: loly container (version ' + IntToStr(res.Cont.Version) + ')');
+  OutWriteLn('  entries: ' + IntToStr(res.EntryCount) + ' (' +
+    IntToStr(res.FileCount) + ' files, ' + IntToStr(res.DirCount) + ' directories)');
+  OutWriteLn('  original_size: ' + IntToStr(res.OriginalSize) + ' B (' +
+    FormatSize(res.OriginalSize) + ')');
+  OutWriteLn('  stored_bytes: ' + IntToStr(res.Cont.FileSize) + ' B (' +
+    FormatSize(res.Cont.FileSize) + ')');
+  OutWriteLn('  manifest_bytes: ' + IntToStr(res.Cont.ManifestSize) + ' B');
+  OutWriteLn('  method: per-entry ' + LOLY_FORMAT_NAME + ' ' + LOLY_FORMAT_TAG + ' stream');
+  OutWriteLn('  filter: ' + FilterName(res.Cont.FilterKind));
   if res.Cont.FilterKind <> FILTER_NONE then
   begin
-    WriteLn('  filter_params: ', res.Cont.FilterParams);
-    WriteLn('  filter_version: ', res.Cont.FilterVersion);
+    OutWriteLn('  filter_params: ' + res.Cont.FilterParams);
+    OutWriteLn('  filter_version: ' + res.Cont.FilterVersion);
   end;
-  WriteLn('  options: level ', OptIntText(res.Cont.Opt.Level),
-    ', threads ', res.Cont.Opt.Threads,
-    ', lmode ', OptIntText(res.Cont.Opt.LMode),
-    ', parser-paths ', OptIntText(res.Cont.Opt.ParserPaths),
-    ', ldmf ', OptIntText(res.Cont.Opt.LDMF),
-    ', detect ', OptIntText(res.Cont.Opt.Detect));
+  OutWriteLn('  options: level ' + OptIntText(res.Cont.Opt.Level) +
+    ', threads ' + IntToStr(res.Cont.Opt.Threads) +
+    ', lmode ' + OptIntText(res.Cont.Opt.LMode) +
+    ', parser-paths ' + OptIntText(res.Cont.Opt.ParserPaths) +
+    ', ldmf ' + OptIntText(res.Cont.Opt.LDMF) +
+    ', detect ' + OptIntText(res.Cont.Opt.Detect));
 end;
 
 procedure PrintContainerListHuman(const res: TFileResult);
 var
   i: Integer;
   e: TContainerEntry;
+  line: string;
 begin
-  WriteLn(res.FileName, ': loly container, ', res.EntryCount, ' entries (',
-    res.FileCount, ' files, ', res.DirCount, ' directories), filter ',
+  OutWriteLn(res.FileName + ': loly container, ' + IntToStr(res.EntryCount) +
+    ' entries (' + IntToStr(res.FileCount) + ' files, ' +
+    IntToStr(res.DirCount) + ' directories), filter ' +
     FilterName(res.Cont.FilterKind));
   for i := 0 to Length(res.Cont.Entries) - 1 do
   begin
     e := res.Cont.Entries[i];
     if e.Kind = CONTAINER_KIND_DIR then
-      WriteLn('  d  ', e.Name, '/')
+      OutWriteLn('  d  ' + e.Name + '/')
     else
     begin
-      Write('  f  ', e.Size, ' B  stored ', e.StoredSize, ' B  ', e.Name);
+      line := '  f  ' + IntToStr(e.Size) + ' B  stored ' +
+        IntToStr(e.StoredSize) + ' B  ' + e.Name;
       if e.FilterKind <> FILTER_NONE then
-        Write('  [', FilterName(e.FilterKind), ']');
-      WriteLn;
+        line := line + '  [' + FilterName(e.FilterKind) + ']';
+      OutWriteLn(line);
     end;
   end;
 end;
 
 procedure PrintInfoHuman(const res: TFileResult);
 begin
-  WriteLn(res.FileName);
-  WriteLn('  format: ', LOLY_FORMAT_NAME, ' ', LOLY_FORMAT_TAG, ' (version ',
-    res.Info.format_version, ')');
-  WriteLn('  original_size: ', res.Info.original_size, ' B (', FormatSize(res.Info.original_size), ')');
-  WriteLn('  stored_bytes: ', res.Info.stored_bytes, ' B (', FormatSize(res.Info.stored_bytes), ')');
-  WriteLn('  block_size: ', res.Info.block_size, ' B');
-  WriteLn('  dict_size: ', res.Info.dict_size, ' B');
-  WriteLn('  ldmf: ', LdmfText(res.Info.ldmf));
-  WriteLn('  lmode: ', LmodeText(res.Info.lmode));
+  OutWriteLn(res.FileName);
+  OutWriteLn('  format: ' + LOLY_FORMAT_NAME + ' ' + LOLY_FORMAT_TAG + ' (version ' +
+    IntToStr(res.Info.format_version) + ')');
+  OutWriteLn('  original_size: ' + IntToStr(res.Info.original_size) + ' B (' +
+    FormatSize(res.Info.original_size) + ')');
+  OutWriteLn('  stored_bytes: ' + IntToStr(res.Info.stored_bytes) + ' B (' +
+    FormatSize(res.Info.stored_bytes) + ')');
+  OutWriteLn('  block_size: ' + IntToStr(res.Info.block_size) + ' B');
+  OutWriteLn('  dict_size: ' + IntToStr(res.Info.dict_size) + ' B');
+  OutWriteLn('  ldmf: ' + LdmfText(res.Info.ldmf));
+  OutWriteLn('  lmode: ' + LmodeText(res.Info.lmode));
   if res.Info.threads > 0 then
-    WriteLn('  threads: ', res.Info.threads);
+    OutWriteLn('  threads: ' + IntToStr(res.Info.threads));
   if StreamInfoPreview(res.Info) <> '' then
-    WriteLn('  ', StreamInfoPreview(res.Info));
+    OutWriteLn('  ' + StreamInfoPreview(res.Info));
 end;
 
 procedure PrintListHuman(const res: TFileResult);
 begin
-  WriteLn(res.FileName, '  original ', res.Info.original_size, ' B, stored ',
-    res.Info.stored_bytes, ' B, ldmf ', LdmfText(res.Info.ldmf), ', mode ',
-    LmodeText(res.Info.lmode));
+  OutWriteLn(res.FileName + '  original ' + IntToStr(res.Info.original_size) +
+    ' B, stored ' + IntToStr(res.Info.stored_bytes) + ' B, ldmf ' +
+    LdmfText(res.Info.ldmf) + ', mode ' + LmodeText(res.Info.lmode));
 end;
 
 procedure PrintBenchHuman(const res: TFileResult);
 begin
-  WriteLn(res.FileName, ': encode best ', FormatMsFixed(res.BestEncUs),
-    ', decode best ', FormatMsFixed(res.BestDecUs), ' (',
-    res.BenchRuns, ' run(s), ', IntToStr(res.OutBytes), ' B encoded)');
+  OutWriteLn(res.FileName + ': encode best ' + FormatMsFixed(res.BestEncUs) +
+    ', decode best ' + FormatMsFixed(res.BestDecUs) + ' (' +
+    IntToStr(res.BenchRuns) + ' run(s), ' + IntToStr(res.OutBytes) +
+    ' B encoded)');
 end;
 
 procedure EmitJsonResult(const opts: TOptions; const res: TFileResult);
@@ -3275,13 +3567,14 @@ begin
     JsonAddRaw(so, 'total_ms', FormatMs(total));
     JsonAddRaw(o, 'stats', JsonLine(so));
   end;
-  WriteLn(JsonLine(o));
-  Flush(Output);
+  OutWriteLn(JsonLine(o));
+  OutFlush;
 end;
 
 procedure EmitResult(const opts: TOptions; const res: TFileResult);
 var
   total: QWord;
+  line: string;
 begin
   if not res.Ok then
   begin
@@ -3303,18 +3596,18 @@ begin
     case res.Command of
       cmdAdd, cmdExtract:
         begin
-          Write(res.FileName, ' -> ', res.OutputName, ': OK');
-          if res.DryRun then Write(' (dry run)');
+          line := res.FileName + ' -> ' + res.OutputName + ': OK';
+          if res.DryRun then line := line + ' (dry run)';
           if res.IsContainer then
-            Write('  (container: ', res.EntryCount, ' entries)');
-          WriteLn;
+            line := line + '  (container: ' + IntToStr(res.EntryCount) + ' entries)';
+          OutWriteLn(line);
         end;
       cmdTest:
         begin
-          Write(res.FileName, ': OK  ', res.OutBytes, ' B decoded');
+          line := res.FileName + ': OK  ' + IntToStr(res.OutBytes) + ' B decoded';
           if res.IsContainer then
-            Write('  (container: ', res.EntryCount, ' entries)');
-          WriteLn;
+            line := line + '  (container: ' + IntToStr(res.EntryCount) + ' entries)';
+          OutWriteLn(line);
         end;
       cmdInfo:
         if res.HasCont then
@@ -3333,11 +3626,11 @@ begin
     begin
       total := res.TotalUs;
       if total = 0 then total := MonoUs - res.StartUs;
-      WriteLn('  stats: codec ', FormatMsFixed(res.CodecUs), ', verify ',
-        FormatMsFixed(res.VerifyUs), ', write ', FormatMsFixed(res.WriteUs),
-        '; total ', FormatMsFixed(total));
+      OutWriteLn('  stats: codec ' + FormatMsFixed(res.CodecUs) + ', verify ' +
+        FormatMsFixed(res.VerifyUs) + ', write ' + FormatMsFixed(res.WriteUs) +
+        '; total ' + FormatMsFixed(total));
     end;
-    Flush(Output);
+    OutFlush;
   end;
 end;
 
@@ -3404,14 +3697,15 @@ begin
     if opts.CleanTemps then
       JsonAddInt(inner, 'temps_removed', state.TempsRemoved);
     JsonAddInt(inner, 'exit_code', exitCode);
-    WriteLn('{"summary":', JsonLine(inner), '}');
-    Flush(Output);
+    OutWriteLn('{"summary":' + JsonLine(inner) + '}');
+    OutFlush;
   end
   else if not opts.Quiet then
   begin
-    WriteLn(state.Counts.Files, ' file(s)  ', state.Counts.Ok, ' ok  ',
-      state.Counts.Errors, ' error(s)  ', state.Counts.Warnings, ' warning(s)');
-    Flush(Output);
+    OutWriteLn(IntToStr(state.Counts.Files) + ' file(s)  ' +
+      IntToStr(state.Counts.Ok) + ' ok  ' + IntToStr(state.Counts.Errors) +
+      ' error(s)  ' + IntToStr(state.Counts.Warnings) + ' warning(s)');
+    OutFlush;
   end;
 end;
 
@@ -3420,25 +3714,68 @@ var
   state: TRunState;
   i: Integer;
   exitCode: Integer;
+  spool: TAtomicOut;
+  spoolActive: Boolean;
+  spoolPath, errMsg: string;
+  res: TFileResult;
 begin
   FillChar(state, SizeOf(state), 0);
-  SetLength(state.InputKeys, opts.InputCount);
-  SetLength(state.InputNames, opts.InputCount);
-  for i := 0 to opts.InputCount - 1 do
-  begin
-    state.InputKeys[i] := PathKey(opts.Inputs[i]);
-    state.InputNames[i] := opts.Inputs[i];
+  FillChar(spool, SizeOf(spool), 0);
+  spool.Fd := -1;
+  spoolActive := False;
+  GStdinSpoolPath := '';
+  GBinaryStdout := OutputIsStdout(opts);
+  try
+    SetLength(state.InputKeys, opts.InputCount);
+    SetLength(state.InputNames, opts.InputCount);
+    for i := 0 to opts.InputCount - 1 do
+    begin
+      state.InputKeys[i] := PathKey(opts.Inputs[i]);
+      state.InputNames[i] := opts.Inputs[i];
+    end;
+    if (opts.InputCount = 1) and (opts.Inputs[0] = '-') then
+    begin
+      if not SpoolStdin(spool, spoolPath, errMsg) then
+      begin
+        InitResult(res, opts.Command, '-', opts.DryRun);
+        res.Ok := False;
+        res.ErrorMsg := errMsg;
+        Inc(state.Counts.Files);
+        Inc(state.Counts.Errors);
+        EmitResult(opts, res);
+        exitCode := ComputeExitCode(state);
+        EmitSummary(opts, state, exitCode);
+        Result := exitCode;
+        Exit;
+      end;
+      spoolActive := True;
+      GStdinSpoolPath := spoolPath;
+    end;
+    if GBinaryStdout and (opts.Command = cmdExtract) and
+       FileIsContainerPath(ActualInputPath(opts.Inputs[0])) then
+    begin
+      ErrorLine('container extraction cannot be written to stdout (-o -)');
+      WriteLn(StdErr, 'Try ''loly --help'' for usage.');
+      Flush(StdErr);
+      Result := EXIT_USAGE_ERROR;
+      Exit;
+    end;
+    if opts.CleanTemps then
+      PerformCleanTemps(opts, state);
+    for i := 0 to opts.InputCount - 1 do
+    begin
+      if StopRequested then StopNow;
+      ProcessAndEmit(opts, state, opts.Inputs[i]);
+    end;
+    exitCode := ComputeExitCode(state);
+    EmitSummary(opts, state, exitCode);
+    Result := exitCode;
+  finally
+    GStdinSpoolPath := '';
+    if spoolActive then
+      AtomicAbort(spool);
+    GBinaryStdout := False;
   end;
-  if opts.CleanTemps then
-    PerformCleanTemps(opts, state);
-  for i := 0 to opts.InputCount - 1 do
-  begin
-    if StopRequested then StopNow;
-    ProcessAndEmit(opts, state, opts.Inputs[i]);
-  end;
-  exitCode := ComputeExitCode(state);
-  EmitSummary(opts, state, exitCode);
-  Result := exitCode;
 end;
 
 { ------------------------------------------------------------------------- }{ selftest: pure-Pascal checks of the safety layer                           }
@@ -3741,6 +4078,9 @@ begin
   Check('name x other', XOutputName('file.bin') = 'file.bin.out', XOutputName('file.bin'));
   Check('name x dot', XOutputName('.lly') = '.lly.out', XOutputName('.lly'));
   Check('name x double', XOutputName('a.lly.lly') = 'a.lly', XOutputName('a.lly.lly'));
+  Check('name a stdin', AOutputName('-') = 'stdin.lly', AOutputName('-'));
+  Check('name x stdin', XOutputName('-') = 'stdin.out', XOutputName('-'));
+  Check('name container stdin', ContainerOutputName('-') = 'stdin.llyc', ContainerOutputName('-'));
 
   Check('json quote/backslash', JsonEscape('a"b\c') = 'a\"b\\c', JsonEscape('a"b\c'));
   Check('json newline', JsonEscape('a'#10'b') = 'a\nb', JsonEscape('a'#10'b'));

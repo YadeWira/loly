@@ -1,9 +1,11 @@
 /*
- * loly_dec.h -- C ABI between the FreePascal CLI/safety layer and the C codec core.
+ * loly_dec.h -- public C codec ABI (also used by the FreePascal CLI layer).
  *
  * loly is an open-source reconstruction of the lolz v22c4b stream format.
  * FreePascal owns argument parsing, paths, bounds, atomic I/O and the CLI.
- * C owns the speed-critical codec (decoder and encoder).
+ * C owns the speed-critical codec (decoder and encoder).  This header is the
+ * stable public library contract (ABI version 2); see docs/API.md and
+ * src/c/loly.h (its convenience include wrapper) for package/build details.
  *
  * Design rules for this ABI:
  *   - Header-only declarations, no dependencies beyond the C standard library's
@@ -183,11 +185,12 @@ typedef struct loly_codec_progress {
 } loly_codec_progress_t;
 
 /*
- * Optional periodic progress callback.  Called on the calling thread from
- * time to time (the codec decides the cadence; it must call it at least at
- * start and finish and often enough to notice cancellation).  Return 0 to
- * continue; return nonzero to request cancellation.  A cancelled decode or
- * encode returns LOLY_ERR_CANCELLED.  `user_data` is passed unchanged.
+ * Optional periodic progress callback.  Called synchronously during the call
+ * (a multithreaded encoder may call it from worker threads, serialized under
+ * an internal mutex).  The codec decides the cadence; it calls it at start
+ * and finish and often enough to notice cancellation.  Return 0 to continue;
+ * return nonzero to request cancellation.  A cancelled decode or encode
+ * returns LOLY_ERR_CANCELLED.  `user_data` is passed unchanged.
  */
 typedef int (*loly_progress_fn)(void *user_data,
                                 const loly_codec_progress_t *progress);
@@ -278,8 +281,9 @@ typedef struct loly_stream_info {
 
 /*
  * Read and validate the stream header without decoding payload.
- * Only header bytes are required from `input`; the input position after the
- * call is unspecified.  Fills `info`; returns LOLY_OK or LOLY_ERR_FILE.
+ * Fills `info`; returns LOLY_OK or LOLY_ERR_FILE.  The current implementation
+ * loads the complete input (non-seekable fd/FILE inputs are accepted and read
+ * to EOF); the input position after the call is unspecified.
  */
 loly_status_t loly_inspect(const loly_input_t *input,
                            loly_stream_info_t *info,

@@ -59,10 +59,16 @@ compatibility).
 ```sh
 make                 # release build -> build/loly (fpc + gcc + vendored MIT OSREP, no external libs)
 make debug           # debug build -> build/loly (range/overflow checks stay on)
-make check           # build and run cli_smoke.sh + container_smoke.sh + srep_smoke.sh
+make check           # build and run cli_smoke.sh + container_smoke.sh + srep_smoke.sh + api_smoke.sh
+make lib             # static C codec library -> build/lib-linux-x64/libloly.a (alias lib-linux-x64)
+make examples        # build examples/loly_c_api_demo -> build/examples/loly_c_api_demo
 make windows-x64     # Windows x64 cross build -> build/windows-x64/loly.exe
 make clean           # remove build/ (including build/windows-x64) and stray compiler output
 ```
+
+The public C library API, Pascal facade and examples are documented in
+`docs/API.md` (`make lib` / `make lib-linux-x64`, plus the decoder-only
+archive `make lib-linux-x64-decoder`).
 
 The FreePascal layer owns argument parsing, paths, bounds, atomic output and
 messages; C owns the codec hot paths behind the ABI in `src/c/loly_dec.h`.
@@ -106,7 +112,8 @@ loly --help, -h                help text
   `list` take regular files (raw streams or containers, detected by content
   magic, not by extension). Special files as inputs are file errors (exit 1);
   symlinks and special files inside a directory being added are skipped with a
-  warning. There is no stdin/stdout mode yet.
+  warning. The path `-` means stdin, and `-o -` writes a raw stream to stdout
+  (see "Streaming stdin and stdout (pipes)" below).
 
 ## Names and outputs
 
@@ -154,6 +161,96 @@ loly --help, -h                help text
 - Multiple inputs are processed in argument order. `--` ends option parsing;
   every later token is an input file (including names starting with `-`).
 
+## Streaming stdin and stdout (pipes)
+
+The modern CLI supports raw v22c4b streams end-to-end through pipes:
+
+```sh
+loly a --level=1 - -o - < input.bin > stream.lly   # stdin raw -> stdout stream
+loly x - -o - < stream.lly > output.bin            # stdin stream -> stdout bytes
+loly t - < stream.lly                              # verify stdin stream
+loly info - < stream.lly                           # inspect stdin stream
+loly list --json - < stream.lly                    # JSON is stdout text here
+cat input.bin | loly a - -o out.lly                # stdin -> named output file
+loly x stream.lly -o - > output.bin                # named input -> stdout bytes
+```
+
+Policy (strict, validated in `ParseArgs`; violations are usage errors, exit 2):
+
+- **Input `-` means stdin** for every input-taking command (`a`, `x`, `t`,
+  `info`, `list`, `bench`). It can appear at most once and cannot be mixed with
+  file inputs (`loly a - file` / `loly t - -` -> exit 2). Input `-` is always
+  stdin, even after `--`; use `./-` for a file literally named `-`. Optional
+  stream content (container magic) is still detected by content, not name.
+- **Stdin is spooled to a private temporary** `.loly-tmp-<pid>-<seq>` in the
+  system temporary directory (`TMPDIR` on Unix, `TEMP`/`TMP` on Windows) using
+  the same registered atomic-temp machinery as other outputs. This makes all
+  input modes seekable/repeatable (container magic checks, round-trip
+  verification, `bench` reopens, `x`/`t`/`info`/`list` containers) without
+  changing the C codec ABI. The spool is removed on success, every error path,
+  and SIGHUP/SIGINT/SIGTERM (`128+sig`, 130/143/129); `SIGKILL` can leave a
+  stale `.loly-tmp-*` removable with `--clean-temps`. `--clean-temps` also
+  sweeps the system temporary directory when stdin or stdout is used (only
+  stale dead-pid, old-enough, owned entries; never the current run's spool).
+- **Output for stdin inputs (`a`, `x`) must be explicit**: `-o PATH`,
+  `-o -`, or `--output-dir=DIR`/`--output-dir DIR` is required (no derived
+  name from stdin); `loly a -` or `loly x -` alone is exit 2. When a directory
+  or `--output-dir` asks for a base name, stdin uses `stdin.lly` (`a`),
+  `stdin.out` (`x` raw) and `stdin` (`x` container). Regular file outputs keep
+  all no-clobber/atomic rules (existing output refused unless `-f`, output ==
+  input refused, no temp left).
+- **`-o -` (`--output=-`) writes the raw stream to stdout** for `a` and `x`.
+  It requires a single input (mixing files, multiple inputs and stdin mixing
+  are exit 2). `--output-dir=-` is a usage error ("use -o - for stdout").
+  Stdout has no no-clobber concept; use a file path/`./-` for a real file named
+  `-`. `-o`/`--output` remains invalid for `t`/`info`/`list`/`bench`.
+- **Stdout is reserved for binary stream bytes** when `-o -` is active:
+  - `--json` cannot be combined with `-o -`: usage error exit 2 (for both `a`
+    and `x`, including dry-run). `info`/`list` do not accept `-o` at all, so
+    `info -o -`/`list -o -` is exit 2; `info --json -`/`list --json -` read
+    stdin and write text JSON to stdout normally.
+  - Human per-file lines, the summary line, warnings/errors and `--stats` go
+    to **stderr** (progress is always stderr); `-q` suppresses the non-error
+    human lines as usual. Stdout contains only the raw stream bytes.
+  - `a -o -` (raw input only): encoding goes to a registered temporary spool
+    in the system temporary directory, the normal round-trip verification
+    decodes that spool and compares it with the input (`--no-verify` skips
+    verification; `-n` dry-run skips the spool entirely), and only a verified
+    stream is copied to stdout. Encode or verification failures/cancellation
+    leave stdout empty and remove the spool. An I/O error during the final
+    stdout copy may leave a partial stream on stdout and exits nonzero.
+  - `x -o -` (raw stream only): decoding streams directly to stdout through
+    the codec sink (no output temp, bounded memory, `--max-output` enforced).
+    Late corruption/truncation errors, `--max-output`, stdout write failure
+    or cancellation can therefore leave a **partial decoded prefix on
+    stdout**; stdout is not atomic and exit status is nonzero. `-n` dry-run
+    runs test-only validation and leaves stdout empty.
+  - Broken pipe/write errors are reported on stderr and exit nonzero.
+- **Containers and filters with streams**:
+  - Container **input** from stdin is supported via the spool for `t -`,
+    `info -`, `list -`, and `x - -o DIR`/`--output-dir DIR` (for example
+    `loly x - -o extracted < archive.llyc`); `x` extraction still requires a
+    directory destination and is never written to stdout.
+  - `a` from stdin is raw-only: `--osrep`, `--srep`, `--include` and
+    `--exclude` with input `-` are usage errors (exit 2).
+  - Container **output** to stdout is rejected with exit 2: `a -o -` with a
+    filter/entry selection or a directory input (`loly a --osrep f -o -`),
+    and `x -o -` when the input is a `.llyc` container (detected by content
+    magic for named files or the stdin spool; message: `container extraction
+    cannot be written to stdout (-o -)`). Raw unfiltered streams remain the
+    only `-o -` path.
+- **Dry-run / clean-temps / signals**: `-n` still validates options/inputs,
+  reads and spools stdin for `-` (when the command needs it), does no codec
+  output/spool and creates no output; `--clean-temps` runs before work and
+  includes the system temp dir for stdin/stdout runs; signal handlers cancel
+  the codec/spool loops and remove every registered temporary before exiting.
+  There is no `--split` option yet; if added later, split-volume output to
+  stdout is reserved to be rejected (exit 2).
+- **Windows**: binary pipes use the Win32 stdin/stdout handles directly
+  (`ReadFile`/`WriteFile`) for stdin reads and stdout writes, bypassing CRT
+  text-mode CRLF translation, so binary streams are byte-identical; stdout
+  human text is routed to stderr in `-o -` mode as on Linux.
+
 ## Switches
 
 All long value options accept both `--opt=VALUE` and `--opt VALUE`. Glued
@@ -163,8 +260,9 @@ modern CLI (they belong to the legacy compatibility layer).
 
 | switch | commands | meaning |
 |---|---|---|
-| `-o PATH`, `--output=PATH` | a, x | output path (one input) or directory |
-| `--output-dir=DIR` | a, x | output directory |
+| `-o PATH`, `--output=PATH` | a, x | output path (one input) or directory; `-o -` writes a raw stream to stdout (see streaming section) |
+| `--output-dir=DIR` | a, x | output directory (not `-`) |
+| `-` | a, x, t, info, list, bench | input path meaning stdin (spooled; no mixing with files; single occurrence) |
 | `-f`, `--force` | a, x | replace an existing output (see rules above) |
 | `-th N`, `--threads=N` | a, x, t, bench | worker threads: 0 (auto) or 1..256 (default: auto) |
 | `--max-output=SIZE` | x, t | cap decoded output; binary K/M/G suffix (`256M` default, `0` = no limit); checked by the decoder both against declared sizes and bytes emitted |
@@ -403,7 +501,14 @@ Parser/option mapping:
 - **`--dry-run`**: does input/output naming and policy checks (including
   existing-output refusal), opens/validates the input, and calls the codec
   with a discarding sink (`a`) or test-only mode (`x`), without creating any
-  temporary or output. `a -n` does not run round-trip verification.
+  temporary or output (stdin inputs are still spooled for validation and the
+  spool is removed; `-o -` dry runs leave stdout empty and report on stderr).
+  `a -n` does not run round-trip verification.
+- **Streaming stdout (`-o -`)**: encoding uses a verified temp spool before
+  copying to stdout; decoding streams directly to stdout and may emit a
+  partial decoded prefix if a late error occurs. Stdout is not atomic, has no
+  clobber concept, and is never mixed with `--json` or human/status lines
+  (those go to stderr). See "Streaming stdin and stdout (pipes)".
 
 ## Progress display (`a`, `x`, `t`, `bench`)
 
@@ -535,6 +640,10 @@ loly a --srep --srep-path=./srep64 dir # external SREP executable on every entry
 loly a --srep --srep-path=./libsrep.so data.bin  # SREP shared library driver
 loly x --srep-path=./srep64 dir.llyc   # decode needs the same SREP driver
 loly bench -r 5 data.bin
+loly a --level=1 - -o - < input.bin > stream.lly   # stdin -> stdout stream
+loly x -o - stream.lly > output.bin                # raw stream -> stdout
+loly t - < stream.lly                              # verify stdin stream
+loly x - -o packed/ < archive.llyc                 # container from stdin -> dir
 loly selftest
 loly compat pack -mt1 -d16m in.bin out.lolz   # legacy packer grammar
 loly compat unpack out.lolz in.bin            # legacy decoder file mode

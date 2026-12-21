@@ -35,6 +35,7 @@
 # with GNU ld --no-pie via FPC -Xt.
 
 CC      ?= gcc
+AR      ?= ar
 FPC     ?= fpc
 BUILD   ?= build
 SRC     ?= src
@@ -231,7 +232,8 @@ SX86_FPCFLAGS := -n -Tlinux -Pi386 -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa -Xs \
 .PHONY: all release debug windows-x64 linux-x86 windows-x86 \
         linux-x64-decoder windows-x64-decoder \
         static-linux-x64 static-linux-x64-decoder static-linux-x86 \
-        clean check check_repro check_static _build FORCE
+        clean check check_repro check_static _build FORCE \
+        lib lib-linux-x64 lib-linux-x64-decoder lib-decoder examples
 
 all: release
 
@@ -397,10 +399,59 @@ $(SX86_STUB_O): Makefile
 	  > $(@D)/static_stub.c
 	$(X86_CC) -m32 -c -O2 -fno-pic -fno-pie $(@D)/static_stub.c -o $@
 
-check: all
+# ---- public C library package (static archive) ----------------------------
+# The public header is src/c/loly.h (which includes the stable ABI header
+# src/c/loly_dec.h, ABI version 2).  `make lib` / `make lib-linux-x64` builds
+# a standalone PIC static library containing the decoder, inspect and encoder
+# modules with no external dependencies; `make lib-linux-x64-decoder` builds
+# the decoder-only subset (loly_encode is the NOT_IMPLEMENTED stub).
+LIB_BUILD     := $(BUILD)/lib-linux-x64
+LIB_OBJ_DIR   := $(LIB_BUILD)/obj
+LIB_ARCHIVE   := $(LIB_BUILD)/libloly.a
+LIB_CFLAGS    := $(CFLAGS) -fPIC
+LIB_OBJS      := $(patsubst $(C_SRC)/%.c,$(LIB_OBJ_DIR)/%.o,$(C_FILES))
+
+LIB_DEC_BUILD   := $(BUILD)/lib-linux-x64-decoder
+LIB_DEC_OBJ_DIR := $(LIB_DEC_BUILD)/obj
+LIB_DEC_ARCHIVE := $(LIB_DEC_BUILD)/libloly.a
+LIB_DEC_CFLAGS  := $(LX64D_CFLAGS) -fPIC
+LIB_DEC_OBJS    := $(patsubst $(C_SRC)/%.c,$(LIB_DEC_OBJ_DIR)/%.o,$(C_DEC_ONLY_FILES))
+
+EXAMPLES_BIN := $(BUILD)/examples/loly_c_api_demo
+
+lib: lib-linux-x64
+lib-linux-x64: $(LIB_ARCHIVE)
+lib-linux-x64-decoder lib-decoder: $(LIB_DEC_ARCHIVE)
+
+$(LIB_ARCHIVE): $(LIB_OBJS)
+	@test -d "$(@D)" || mkdir -p "$(@D)"
+	rm -f "$@"
+	$(AR) rcs "$@" $(LIB_OBJS)
+
+$(LIB_OBJ_DIR)/%.o: $(C_SRC)/%.c $(C_HEADERS)
+	@test -d "$(@D)" || mkdir -p "$(@D)"
+	$(CC) $(LIB_CFLAGS) -c $< -o $@
+
+$(LIB_DEC_ARCHIVE): $(LIB_DEC_OBJS)
+	@test -d "$(@D)" || mkdir -p "$(@D)"
+	rm -f "$@"
+	$(AR) rcs "$@" $(LIB_DEC_OBJS)
+
+$(LIB_DEC_OBJ_DIR)/%.o: $(C_SRC)/%.c $(C_HEADERS)
+	@test -d "$(@D)" || mkdir -p "$(@D)"
+	$(CC) $(LIB_DEC_CFLAGS) -c $< -o $@
+
+examples: $(EXAMPLES_BIN)
+
+$(EXAMPLES_BIN): examples/loly_c_api_demo.c $(C_SRC)/loly.h $(C_SRC)/loly_dec.h $(LIB_ARCHIVE)
+	@test -d "$(@D)" || mkdir -p "$(@D)"
+	$(CC) -std=c99 -O2 -g $(C_WARN) -Isrc/c examples/loly_c_api_demo.c $(LIB_ARCHIVE) -o $@
+
+check: all examples $(LIB_ARCHIVE) $(LIB_DEC_ARCHIVE)
 	tests/cli/cli_smoke.sh
 	tests/cli/container_smoke.sh
 	tests/cli/srep_smoke.sh
+	tests/api_smoke.sh
 
 check_static: static-linux-x64 static-linux-x64-decoder
 	@file "$(SLX64_BUILD)/loly" | grep -q 'statically linked'
