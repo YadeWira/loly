@@ -437,3 +437,116 @@ Notes for running against the C/FPC decoder:
   type `0x3e`; implement the `0x0f` row before treating those streams as
   expected-exact. The reference-decoder traceback check found **no** traceback
   bugs in refdec across all 2589 mutation cases.
+
+## 4. WP14 re-run against `build/loly` (C decoder, WP13)
+
+WP13 delivered a full C decoder. Re-ran all three WP14 tools with the modern
+CLI template `"build/loly x -q -f -o <out> <in>"` (seed 140014; commands were
+run concurrently, so wall times include `oracle.sh` flock sharing):
+
+| tool | result | elapsed | report |
+|---|---|---:|---|
+| `fuzz_diff.py --cases 100`, seed 140014 | **100 / 100 pass, 0 fail** | 586.7 s (shared Wine lock) | `work/wp14/loly_run_diff/fuzz_diff_report.json` |
+| `feature_probes.py` (full 88) | **84 pass, 4 fail** | 553.5 s (shared Wine lock) | `work/wp14/loly_run_probes/probes/probe_report.json` |
+| `run_mutation_fuzz.py --jobs 8` | **2589 run, 0 violations** (784 accepted, 1805 clean rejected) | 8.8 s | `work/wp14/loly_run_mut/mutation_fuzz_report.json` |
+
+Reports, logs, summary, and all failure artifacts are copied under
+`/mnt/IA_LAB/agentes/loly/work/wp14/loly_fails/` (`summary.json`,
+`probe_report.json`, `fuzz_diff_report.json`, `mutation_fuzz_report.json`,
+`feature_probes/dxt5_dm*/`, `mutation_stricter_header_examples/`,
+`loly_run_*.log`). `feature_probes.py` was also updated in this pass to save
+`stream.lolz`/`input.bin`/`meta.json` for every failure reason (not only
+output mismatch).
+
+### Fixed vs WP14 refdec findings
+
+`build/loly` correctly implements the `-dt0` type-`0x3e` row `0x0f` behavior:
+the two previously failing differential streams `fz_0050` and `fz_0095` and
+the `pc3_dt0` / `pc4_dt0` probes all decode byte-exact in `build/loly`, and
+all 100 differential-fuzz cases pass. No discrepancy remains there.
+
+### 4 failures: `build/loly` DXT5 adaptive alpha (`dmY=4`)
+
+All four feature-probe failures are the DXT5 64×64 synthetic input (4,096 B,
+`seed=9` in `feature_probes.py`) with the adaptive alpha selector (`dmY=4`)
+for every `dmX` value 0..3:
+
+| probe | options | stream | result |
+|---|---|---:|---|
+| `dxt5_dm34` | `-mt1 -d16m -dm34` (also default) | 560 B | exit 1, `ERROR: ...: rolz class 11 without rt` |
+| `dxt5_dm04` | `-mt1 -d16m -dm04` | 543 B | same |
+| `dxt5_dm14` | `-mt1 -d16m -dm14` | 1,012 B | same |
+| `dxt5_dm24` | `-mt1 -d16m -dm24` | 1,012 B | same |
+
+`tools/ref/lolz_refdec.py` decodes all four streams byte-exact; `build/loly`
+exits 1 with no output. `dxt5_dm30/31/32/33` (`dmY` 0..3 direct records) pass,
+and the committed `core_content_dxt5_16k` (default `dm34`) and
+`core_content_dxt5_16k` `dm32` fixtures pass. This isolates the defect to the
+`dmY=4` adaptive alpha endpoint selector (state 0 adaptive path), specifically
+a stream that triggers selector/cost comparison across records.
+
+Minimal repro (single saved 560 B stream; all four `dxt5_dm*` failure dirs have
+the same layout under `work/wp14/loly_fails/feature_probes/`):
+
+```sh
+D=/mnt/IA_LAB/agentes/loly/work/wp14/loly_fails/feature_probes/dxt5_dm34
+/home/forum/git/loly/build/loly x -q -f -o /tmp/d5.out "$D/stream.lolz"
+# exit 1: ERROR: .../stream.lolz: rolz class 11 without rt (no output file)
+python3 -I /home/forum/git/loly/tools/ref/lolz_refdec.py "$D/stream.lolz" /tmp/d5.ref
+cmp "$D/input.bin" /tmp/d5.ref && echo ref-exact
+# pack from scratch: $D/input.bin with options -mt1 -d16m -dm34 (or -dm04/-dm14/-dm24)
+```
+
+Likely cause (static read of C source; **not modified**): in
+`src/c/lolz_models.c` `state0_cost(rec==0)` lines 1326–1327 compute
+`yA = alpha_zig(out0 - E) & 0xFF` and `yB = alpha_zig(out1 - F) & 0xFF`.
+`alpha_zig()` is the *inverse* zigzag (used in decode paths at lines 1004/1005,
+1173/1175); refdec `_state0_cost` uses the *forward* zigzag
+`zz(d) = ((d<<1) if d >= 0 else ((-d<<1)-1)) & 0xFF`. Using the inverse
+zigzag in the cost makes the record-0 price (and therefore adaptive selector
+updates) diverge on streams where record 0 participates in cost comparison,
+while direct `dmY=0..3` records and streams whose selector never switches
+continue to pass. This is a **C-decoder bug** (format stream from the original
+packer, refdec byte-exact), not an expectation mismatch. WP13 should fix the
+forward zigzag in `state0_cost` (rec 0) and re-run the 4 `dxt5_dm*` probes.
+
+### Mutation-fuzz discrepancies vs refdec (not violations / expectation mismatch)
+
+- `build/loly`: 784 accepted (exit 0, bounded output max 65,536 B), 1,805
+  cleanly rejected (all exit 1), **0 flags/violations**: no timeout, signal,
+  traceback, partial >0 output on rejection, output-limit hit, or unexpected
+  exit. rc histogram `{0: 784, 1: 1805}`.
+- On the 784 streams accepted by both refdec and `build/loly`, outputs are
+  **byte-identical** (0 diffs in a direct comparison).
+- 334 mutations accepted by refdec were cleanly rejected by `build/loly`
+  (exit 1, no output). All are header mutations only (`header_bit` 209,
+  `header_extreme` 80, `byte_flip` 40, `random_noise` 5); their loly errors
+  are `invalid stream header (reserved byte 4)` 125, `invalid stream header
+  parameters` 116, `invalid stream header (reserved byte 8 bits)` 61,
+  `invalid stream header (reserved bits 28-29)` 29, `zero dictionary size` 3.
+  No cases where loly accepted and refdec rejected; non-header categories
+  (truncate/append_tail/concat/length_field/insert/delete/swap/garbage) have
+  identical accept/reject decisions. This is **expected stricter header
+  validation**, not a C-decoder bug: these are malformed mutated headers
+  outside documented model ranges / reserved constant bits, and clean
+  rejection is the desired safe behavior. Six representative repros are saved
+  under `work/wp14/loly_fails/mutation_stricter_header_examples/` with
+  `meta.json` and `mutation_stricter_header_examples.json`.
+
+### Commands used for the WP13 re-run
+
+```sh
+python3 -I tests/extra/fuzz_diff.py \
+  --decoder-cmd "build/loly x -q -f -o <out> <in>" \
+  --seed 140014 --cases 100 \
+  --work-dir /mnt/IA_LAB/agentes/loly/work/wp14/loly_run_diff
+
+python3 -I tests/extra/feature_probes.py \
+  --decoder-cmd "build/loly x -q -f -o <out> <in>" \
+  --work-dir /mnt/IA_LAB/agentes/loly/work/wp14/loly_run_probes
+
+python3 -I tests/extra/run_mutation_fuzz.py \
+  --decoder-cmd "build/loly x -q -f -o <out> <in>" \
+  --seed 140014 --jobs 8 \
+  --work-dir /mnt/IA_LAB/agentes/loly/work/wp14/loly_run_mut
+```

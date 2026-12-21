@@ -959,6 +959,13 @@ static int64_t alpha_zig(int64_t y)
     return y >> 1;
 }
 
+/* Forward zigzag used by the cost functions (mirrors refdec zz, masked to 8 bits). */
+static int64_t alpha_zig_fwd(int64_t d)
+{
+    int64_t v = (d >= 0) ? (d << 1) : ((-d << 1) - 1);
+    return v & 0xFF;
+}
+
 static int abs_i32(int v)
 {
     return v < 0 ? -v : v;
@@ -1323,8 +1330,8 @@ static uint32_t state0_cost(lolz_dec_state *st, int rec, const alpha_ds *DS,
         uint32_t h1 = lolz_bitlen32(feat);
         uint32_t h2 = lolz_bitlen32((uint32_t)(abs_i32((int)E - (int)F) &
                                                0xFF));
-        int64_t yA = alpha_zig(out0 - (int64_t)E) & 0xFF;
-        int64_t yB = alpha_zig(out1 - (int64_t)F) & 0xFF;
+        int64_t yA = alpha_zig_fwd(out0 - (int64_t)E);
+        int64_t yB = alpha_zig_fwd(out1 - (int64_t)F);
         uint32_t sym = lolz_bitlen32((uint32_t)(yA | yB));
         uint32_t cell = 0xB8C00u + h1 * 0x120u + h2 * 0x20u;
         uint32_t price = cdf9_cost_sym(m70, cell, (int)sym);

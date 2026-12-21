@@ -559,6 +559,8 @@ def main(argv=None):
             inp_saved = inputs_dir / (pid + ".bin")
             inp_saved.write_bytes(data)
             res["input_saved"] = str(inp_saved)
+        fail_stream = None
+        fail_got = None
         with tempfile.TemporaryDirectory(prefix="loly-wp14-probe-") as td:
             tdir = Path(td)
             (tdir / "input.bin").write_bytes(data)
@@ -581,6 +583,7 @@ def main(argv=None):
                                pack_output_tail=pr.stdout.decode("utf-8", "replace")[-400:])
                 else:
                     stream = stream_path.read_bytes()
+                    fail_stream = stream
                     res["stream_size"] = len(stream)
                     res["stream_sha256"] = sha256(stream)
                     res["framing"] = summarize_stream(stream)
@@ -616,6 +619,7 @@ def main(argv=None):
                             res.update(status="fail", reason="decode rc=0 without output")
                         else:
                             got = out_path.read_bytes()
+                            fail_got = got
                             if got == data:
                                 res["status"] = "pass"
                             else:
@@ -624,15 +628,6 @@ def main(argv=None):
                                            % (len(got), len(data)),
                                            got_size=len(got),
                                            got_sha256=sha256(got))
-                                fdir = fails_dir / pid
-                                fdir.mkdir(parents=True, exist_ok=True)
-                                (fdir / "stream.lolz").write_bytes(stream)
-                                if len(got) <= 65536:
-                                    (fdir / "got.bin").write_bytes(got)
-                                if len(data) <= 32768:
-                                    (fdir / "input.bin").write_bytes(data)
-                                (fdir / "meta.json").write_text(
-                                    json.dumps(res, indent=2) + "\n")
         if res.get("status") == "pass":
             passed += 1
             gs["pass"] += 1
@@ -667,6 +662,16 @@ def main(argv=None):
                     Path(res.get("stream_saved", "stream.lolz")),
                     Path("/tmp/repro.out"))))
             res["repro"] = repro
+            fdir = fails_dir / pid
+            fdir.mkdir(parents=True, exist_ok=True)
+            if fail_stream is not None:
+                (fdir / "stream.lolz").write_bytes(fail_stream)
+            if fail_got is not None and len(fail_got) <= 65536:
+                (fdir / "got.bin").write_bytes(fail_got)
+            if len(data) <= 32768:
+                (fdir / "input.bin").write_bytes(data)
+            (fdir / "meta.json").write_text(json.dumps(res, indent=2) + "\n")
+            res["fail_dir"] = str(fdir)
             print("[%3d/%d] FAIL %-38s %-7s %s" % (
                 idx + 1, len(selected), pid, probe["group"], res.get("reason")))
             for cmd in repro:
