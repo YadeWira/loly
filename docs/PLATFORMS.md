@@ -196,7 +196,8 @@ Compiler and link flags used by the Makefile:
   resolution, etc.; no `BaseUnix` on Windows).  The C/FPC ABI struct sizes
   and offsets were checked on both i386 targets and match the mingw C
   compiler (`TlolyError` 264, `TlolyInput` 32, `TlolySink` 16,
-  `TlolyProgress` 32, `TlolyCodecStats` 48, `TlolyDecOptions` 48,
+  `TlolyProgress` 56 (ABI 2: original 32-byte prefix plus appended
+  `total_input`, `processed_input`, `pass`, `pass_count`), `TlolyCodecStats` 48, `TlolyDecOptions` 48,
   `TlolyStreamInfo` 312, `TlolyEncOptions` 116 on Linux / 120 on Win32).
 - **Differential test wrapper**: `tests/decoders/loly32.sh` invokes
   `build/linux-x86/loly x -q -f -o "$2" "$1"` for
@@ -214,6 +215,10 @@ and on the Win32 decoder-only build.
 - **Clocks**: `MonoUs` uses `QueryPerformanceCounter` /
   `QueryPerformanceFrequency` (monotonic, microsecond result) and falls back
   to `GetTickCount64 * 1000`.  (Linux uses `gettimeofday`.)
+- **TTY detection**: `StdErrIsTTY` uses `isatty(2)` on POSIX and
+  `GetConsoleMode(GetStdHandle(STD_ERROR_HANDLE), ...)` on Windows; the
+  progress display uses it to choose between `--progress=auto` enabling, the
+  ASCII bar on a console, or plain periodic lines when redirected.
 - **Checked input**: `OpenInputFile` validates the name (non-empty, no NUL),
   rejects directories via `GetFileAttributesW`, opens with
   `CreateFileW(GENERIC_READ, FILE_SHARE_READ|WRITE|DELETE, OPEN_EXISTING)`,

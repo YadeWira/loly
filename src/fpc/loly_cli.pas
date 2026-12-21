@@ -51,6 +51,8 @@ begin
   WriteLn('  -th N, --threads=N     worker threads, 0 (auto) or 1..', MAX_THREADS, ' (default: auto)');
   WriteLn('  -n, --dry-run          do everything except write or publish (a, x)');
   WriteLn('  -q, --quiet            only errors');
+  WriteLn('  --progress=MODE        progress on stderr: auto (TTY default), always, never (a, x, t, bench)');
+  WriteLn('  --no-progress          same as --progress=never');
   WriteLn('  --stats                per-file timing (a, x, t)');
   WriteLn('  --json                 one JSON object per file, then a summary object');
   WriteLn('  --no-verify            a: skip decoding the encoded stream to verify it');
@@ -139,6 +141,7 @@ var
   args: array of string;
   argCount, i, n: Integer;
   a, v: string;
+  lv: string;
   onlyFiles: Boolean;
   b: Integer;
   sv: QWord;
@@ -306,6 +309,24 @@ begin
     else if (a = '-f') or (a = '--force') then opts.Force := True
     else if (a = '-n') or (a = '--dry-run') then opts.DryRun := True
     else if (a = '-q') or (a = '--quiet') then opts.Quiet := True
+    else if a = '--no-progress' then
+    begin
+      opts.Progress := pmNever;
+      opts.ProgressGiven := True;
+    end
+    else if MatchValue('--progress', v) then
+    begin
+      lv := LowerCase(v);
+      if lv = 'auto' then
+        opts.Progress := pmAuto
+      else if lv = 'always' then
+        opts.Progress := pmAlways
+      else if lv = 'never' then
+        opts.Progress := pmNever
+      else
+        UsageError('--progress: auto, always or never, not "' + v + '"');
+      opts.ProgressGiven := True;
+    end
     else if a = '--stats' then opts.Stats := True
     else if a = '--json' then opts.JsonOut := True
     else if a = '--no-verify' then opts.NoVerify := True
@@ -459,6 +480,9 @@ begin
     UsageError('-th/--threads is for a, x, t and bench');
   if opts.Stats and not (opts.Command in [cmdAdd, cmdExtract, cmdTest]) then
     UsageError('--stats is for a, x and t');
+  if opts.ProgressGiven and
+     not (opts.Command in [cmdAdd, cmdExtract, cmdTest, cmdBench]) then
+    UsageError('--progress/--no-progress is for a, x, t and bench');
   if opts.JsonOut and (opts.Command = cmdSelftest) then
     UsageError('--json is not for selftest');
   if opts.RunsGiven and (opts.Command <> cmdBench) then

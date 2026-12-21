@@ -493,6 +493,7 @@ loly_status_t loly_encode(const loly_input_t *input,
     c.in_len = 0u;
     lolz_out_init(&c, sink->write, sink->user_data, 0, 0u,
                   options->progress, options->progress_user);
+    lolz_progress_set_total(&c, lolz_input_size_hint(input));
 
     if (!lolz_progress(&c, LOLY_STAGE_INPUT)) {
         goto done;
@@ -506,6 +507,7 @@ loly_status_t loly_encode(const loly_input_t *input,
     c.in = buf;
     c.in_len = len;
     in_bytes = (uint64_t)len;
+    lolz_progress_set_total(&c, in_bytes);
     if (!lolz_progress(&c, LOLY_STAGE_INPUT)) {
         goto done;
     }
@@ -516,8 +518,11 @@ loly_status_t loly_encode(const loly_input_t *input,
             ok = 0;
         }
     }
-    if (ok && !lolz_progress(&c, LOLY_STAGE_DONE)) {
-        ok = 0;
+    if (ok) {
+        lolz_progress_complete(&c);
+        if (!lolz_progress(&c, LOLY_STAGE_DONE)) {
+            ok = 0;
+        }
     }
     if (ok) {
         elapsed = enc_now_us() - start_us;

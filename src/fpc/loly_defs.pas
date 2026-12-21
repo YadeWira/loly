@@ -59,6 +59,8 @@ type
   TCommand = (cmdNone, cmdAdd, cmdExtract, cmdTest, cmdInfo, cmdList,
               cmdBench, cmdSelftest);
 
+  TProgressMode = (pmAuto, pmAlways, pmNever);
+
   TCodecOptions = record
     Level: Integer;        { -1 = preset default }
     DictSize: QWord;       { 0 = preset default }
@@ -87,6 +89,8 @@ type
     Quiet: Boolean;
     Stats: Boolean;
     JsonOut: Boolean;
+    Progress: TProgressMode;
+    ProgressGiven: Boolean;
     NoVerify: Boolean;
     NoSync: Boolean;
     CleanTemps: Boolean;
@@ -136,6 +140,8 @@ begin
   o.Threads := 0;
   o.MaxOutput := DEFAULT_MAX_OUTPUT;
   o.Runs := 3;
+  o.Progress := pmAuto;
+  o.ProgressGiven := False;
   o.Codec.Level := -1;
   o.Codec.DictSize := 0;
   o.Codec.BlockSize := 0;

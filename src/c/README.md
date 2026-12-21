@@ -24,7 +24,13 @@ and timing code: POSIX pthreads/`clock_gettime`/`sysconf` on Unix,
 - `loly_dec.h` — the ABI: status codes, input/sink/progress/stats/error
   structs, decoder/encoder/inspect options and entry points. Stable contract;
   extend only with a new `struct_size`/reserved fields and bump
-  `LOLY_ABI_VERSION` when layout changes.
+  `LOLY_ABI_VERSION` when layout changes. WP36 live progress appends
+  `total_input`, `processed_input`, `pass` and `pass_count` after the
+  original `loly_codec_progress_t` prefix (ABI version 2; prefix fields and
+  layout unchanged; FreePascal `TlolyProgress` mirrors the 56-byte layout).
+  Progress reports total/processed input, output bytes, stage and pass/pass
+  count (the `auto` parser uses pass 1/2 greedy and 2/2 optimal; workers
+  aggregate processed bytes through the shared mutex-serialised callback).
 - Decoder modules (WP13) implement `loly_decode`, `loly_inspect`,
   `loly_codec_version` ("0.2.0") and `loly_codec_capabilities`
   (`LOLY_CAP_DECODE | LOLY_CAP_ENCODE | LOLY_CAP_INSPECT`), porting

@@ -81,11 +81,313 @@ type
 
 { ------------------------------------------------------------------------- }{ Codec callbacks (cdecl, called synchronously by the C core)               }
 { ------------------------------------------------------------------------- }
+const
+  PROGRESS_BAR_WIDTH = 20;
+  PROGRESS_INTERVAL_US = 100000;
+
+type
+  TProgressUI = record
+    Enabled: Boolean;
+    IsTTY: Boolean;
+    VerifyMode: Boolean;
+    Command: TCommand;
+    FileIndex: Integer;
+    TotalFiles: Integer;
+    CompletedFiles: Integer;
+    StartUs: QWord;
+    LastRenderUs: QWord;
+    LastLineLen: Integer;
+    LineOpen: Boolean;
+    LastStageKey: cint;
+    LastStageValid: Boolean;
+    VerifyTotal: QWord;
+    Emitted: Boolean;
+  end;
+
+var
+  GProg: TProgressUI;
+
+function ProgressStageLabel(const p: PlolyProgress): string;
+begin
+  if GProg.VerifyMode then
+  begin
+    Result := 'verify';
+    Exit;
+  end;
+  case p^.stage of
+    LOLY_STAGE_INPUT: Result := 'input';
+    LOLY_STAGE_HEADER: Result := 'header';
+    LOLY_STAGE_DECODE: Result := 'decode';
+    LOLY_STAGE_ENCODE: Result := 'encode';
+    LOLY_STAGE_VERIFY: Result := 'verify';
+    LOLY_STAGE_OUTPUT: Result := 'output';
+    LOLY_STAGE_DONE: Result := 'done';
+  else
+    Result := 'working';
+  end;
+end;
+
+function FormatProgressDuration(us: QWord): string;
+var
+  secs, tenths, mins, hours: QWord;
+  pad: string;
+begin
+  secs := us div 1000000;
+  if secs < 60 then
+  begin
+    tenths := us div 100000;
+    Result := IntToStr(tenths div 10) + '.' + IntToStr(tenths mod 10) + 's';
+  end
+  else if secs < 3600 then
+  begin
+    mins := secs div 60;
+    pad := IntToStr(secs mod 60);
+    if Length(pad) < 2 then pad := '0' + pad;
+    Result := IntToStr(mins) + 'm' + pad + 's';
+  end
+  else
+  begin
+    hours := secs div 3600;
+    mins := (secs mod 3600) div 60;
+    pad := IntToStr(secs mod 60);
+    if Length(pad) < 2 then pad := '0' + pad;
+    Result := IntToStr(hours) + 'h' + IntToStr(mins) + 'm' + pad + 's';
+  end;
+end;
+
+function FormatProgressRate(processed, elapsedUs: QWord): string;
+var
+  rate: Double;
+  clamped: QWord;
+begin
+  if (elapsedUs = 0) or (processed = 0) then
+  begin
+    Result := '--';
+    Exit;
+  end;
+  rate := (Double(processed) * 1000000.0) / Double(elapsedUs);
+  if rate >= 9000000000000000000.0 then
+    clamped := QWord(9000000000000000000)
+  else if rate <= 0.0 then
+    clamped := 0
+  else
+    clamped := QWord(Trunc(rate));
+  Result := FormatSize(clamped) + '/s';
+end;
+
+procedure ClearProgressLine;
+begin
+  if not GProg.LineOpen then
+    Exit;
+  if GProg.IsTTY then
+  begin
+    Write(StdErr, #13, StringOfChar(' ', GProg.LastLineLen), #13);
+    Flush(StdErr);
+  end;
+  GProg.LineOpen := False;
+  GProg.LastLineLen := 0;
+end;
+
+procedure InitProgressUI(const opts: TOptions; cmd: TCommand;
+  fileIndex, totalFiles, completedFiles: Integer);
+var
+  tty: Boolean;
+begin
+  FillChar(GProg, SizeOf(GProg), 0);
+  tty := StdErrIsTTY;
+  GProg.IsTTY := tty;
+  GProg.Command := cmd;
+  GProg.FileIndex := fileIndex;
+  GProg.TotalFiles := totalFiles;
+  GProg.CompletedFiles := completedFiles;
+  GProg.StartUs := MonoUs;
+  GProg.LastRenderUs := GProg.StartUs;
+  if opts.Quiet or (opts.Progress = pmNever) then
+    GProg.Enabled := False
+  else if opts.Progress = pmAlways then
+    GProg.Enabled := True
+  else
+    GProg.Enabled := tty;
+  GProg.LastStageValid := False;
+  GProg.Emitted := False;
+  GProg.LineOpen := False;
+  GProg.VerifyMode := False;
+end;
+
+procedure FinishProgressUI;
+begin
+  ClearProgressLine;
+  GProg.Enabled := False;
+  GProg.VerifyMode := False;
+end;
+
+procedure StopNow;
+begin
+  FinishProgressUI;
+  HaltIfStopped;
+end;
+
+procedure UpdateProgress(const p: PlolyProgress);
+var
+  total, processed: QWord;
+  frac, overall, etaD: Double;
+  pc, ps: cuint;
+  pct, filled, overallPct: Integer;
+  nowUs, elapsedUs, diffUs, etaUs: QWord;
+  key: cint;
+  stageName, bar, line, etaText, rateText, elapsedText: string;
+begin
+  if not GProg.Enabled then
+    Exit;
+  key := cint(p^.stage);
+  if GProg.VerifyMode then
+    key := key + 1000;
+  nowUs := MonoUs;
+  if nowUs >= GProg.LastRenderUs then
+    diffUs := nowUs - GProg.LastRenderUs
+  else
+    diffUs := 0;
+  if GProg.Emitted and GProg.LastStageValid and
+     (key = GProg.LastStageKey) and (diffUs < PROGRESS_INTERVAL_US) then
+    Exit;
+
+  if GProg.VerifyMode then
+  begin
+    total := GProg.VerifyTotal;
+    processed := p^.output_bytes;
+  end
+  else
+  begin
+    total := p^.total_input;
+    if total = 0 then
+      total := p^.input_bytes;
+    processed := p^.processed_input;
+  end;
+  if total > 0 then
+  begin
+    if processed > total then processed := total;
+    frac := Double(processed) / Double(total);
+  end
+  else if p^.stage = LOLY_STAGE_DONE then
+    frac := 1.0
+  else
+    frac := 0.0;
+  if frac < 0.0 then frac := 0.0;
+  if frac > 1.0 then frac := 1.0;
+
+  pc := p^.pass_count;
+  if pc = 0 then pc := 1;
+  ps := p^.pass;
+  if ps = 0 then ps := 1;
+  if ps > pc then ps := pc;
+  if (not GProg.VerifyMode) and (pc > 1) then
+    frac := ((Double(ps) - 1.0) + frac) / Double(pc);
+  if frac < 0.0 then frac := 0.0;
+  if frac > 1.0 then frac := 1.0;
+
+  if GProg.TotalFiles < 1 then
+    overall := frac
+  else
+    overall := (Double(GProg.CompletedFiles) + frac) / Double(GProg.TotalFiles);
+  if overall < 0.0 then overall := 0.0;
+  if overall > 1.0 then overall := 1.0;
+
+  pct := Integer(Trunc(frac * 100.0));
+  if pct < 0 then pct := 0;
+  if pct > 100 then pct := 100;
+  overallPct := Integer(Trunc(overall * 100.0));
+  if overallPct < 0 then overallPct := 0;
+  if overallPct > 100 then overallPct := 100;
+  filled := Integer(Trunc(frac * PROGRESS_BAR_WIDTH));
+  if filled < 0 then filled := 0;
+  if filled > PROGRESS_BAR_WIDTH then filled := PROGRESS_BAR_WIDTH;
+  bar := StringOfChar('#', filled) +
+    StringOfChar('-', PROGRESS_BAR_WIDTH - filled);
+
+  if nowUs >= GProg.StartUs then
+    elapsedUs := nowUs - GProg.StartUs
+  else
+    elapsedUs := 0;
+  elapsedText := FormatProgressDuration(elapsedUs);
+  rateText := FormatProgressRate(processed, elapsedUs);
+  if frac >= 1.0 then
+    etaText := 'ETA 0.0s'
+  else if (frac <= 0.0) or (elapsedUs = 0) then
+    etaText := 'ETA --'
+  else
+  begin
+    etaD := (Double(elapsedUs) * (1.0 - frac)) / frac;
+    if etaD >= 9000000000000000000.0 then
+      etaText := 'ETA --'
+    else
+    begin
+      if etaD <= 0.0 then etaUs := 0 else etaUs := QWord(Trunc(etaD));
+      etaText := 'ETA ' + FormatProgressDuration(etaUs);
+    end;
+  end;
+
+  stageName := ProgressStageLabel(p);
+  if (not GProg.VerifyMode) and (pc > 1) then
+    stageName := stageName + ' pass ' + IntToStr(Integer(ps)) + '/' +
+      IntToStr(Integer(pc));
+
+  if GProg.IsTTY then
+  begin
+    line := '[' + IntToStr(GProg.FileIndex) + '/' +
+      IntToStr(GProg.TotalFiles) + '] [' + bar + '] ' + IntToStr(pct) +
+      '% ' + stageName + ' ' + FormatSize(processed) + '/' +
+      FormatSize(total);
+    if (not GProg.VerifyMode) and (p^.output_bytes > 0) then
+      line := line + ' out ' + FormatSize(p^.output_bytes);
+    line := line + ' ' + elapsedText + ' ' + rateText + ' ' + etaText;
+    if GProg.TotalFiles > 1 then
+      line := line + ' overall ' + IntToStr(overallPct) + '%';
+    if GProg.LineOpen then
+    begin
+      Write(StdErr, #13, line);
+      if Length(line) < GProg.LastLineLen then
+        Write(StdErr, StringOfChar(' ', GProg.LastLineLen - Length(line)));
+    end
+    else
+    begin
+      Write(StdErr, line);
+      GProg.LineOpen := True;
+    end;
+    if Length(line) > GProg.LastLineLen then
+      GProg.LastLineLen := Length(line);
+    Flush(StdErr);
+  end
+  else
+  begin
+    line := 'loly: progress [' + IntToStr(GProg.FileIndex) + '/' +
+      IntToStr(GProg.TotalFiles) + '] ' + IntToStr(pct) + '% ' +
+      stageName + ' ' + FormatSize(processed) + '/' + FormatSize(total);
+    if (not GProg.VerifyMode) and (p^.output_bytes > 0) then
+      line := line + ' out ' + FormatSize(p^.output_bytes);
+    line := line + ' elapsed ' + elapsedText + ' speed ' + rateText +
+      ' ' + etaText;
+    if GProg.TotalFiles > 1 then
+      line := line + ' overall ' + IntToStr(overallPct) + '%';
+    WriteLn(StdErr, line);
+    Flush(StdErr);
+  end;
+
+  GProg.LastRenderUs := nowUs;
+  GProg.LastStageKey := key;
+  GProg.LastStageValid := True;
+  GProg.Emitted := True;
+end;
+
 function ProgressCb(user_data: Pointer; progress: PlolyProgress): cint; cdecl;
 begin
   Result := 0;
   if StopRequested then
+  begin
     Result := 1;
+    Exit;
+  end;
+  if (progress <> nil) and GProg.Enabled then
+    UpdateProgress(progress);
 end;
 
 function SinkWriteCb(user_data: Pointer; data: PByte; len: csize_t): cint; cdecl;
@@ -462,35 +764,42 @@ begin
     FillDecOptions(threads, False, maxCap, decOpts);
     InitStats(stats);
     InitError(cerr);
-    res := loly_decode(@inp, @sink, @decOpts, @stats, @cerr);
-    if res <> LOLY_OK then
-    begin
-      errMsg := CErrorText(cerr, res, st.ErrMsg);
-      Exit;
+    GProg.VerifyMode := True;
+    GProg.VerifyTotal := expectedSize;
+    try
+      res := loly_decode(@inp, @sink, @decOpts, @stats, @cerr);
+      GProg.VerifyMode := False;
+      if res <> LOLY_OK then
+      begin
+        errMsg := CErrorText(cerr, res, st.ErrMsg);
+        Exit;
+      end;
+      if st.OutCount <> expectedSize then
+      begin
+        errMsg := 'decoded size ' + IntToStr(st.OutCount) + ' B differs from input size ' +
+          IntToStr(expectedSize) + ' B';
+        Exit;
+      end;
+      if stats.output_bytes <> expectedSize then
+      begin
+        errMsg := 'codec reported decoded size ' + IntToStr(stats.output_bytes) + ' B, input size is ' +
+          IntToStr(expectedSize) + ' B';
+        Exit;
+      end;
+      if not ReadFd(origFd, one, 1, got, readErr) then
+      begin
+        errMsg := 'verification read failed: ' + readErr;
+        Exit;
+      end;
+      if got > 0 then
+      begin
+        errMsg := 'decoded output is shorter than the input';
+        Exit;
+      end;
+      Result := True;
+    finally
+      GProg.VerifyMode := False;
     end;
-    if st.OutCount <> expectedSize then
-    begin
-      errMsg := 'decoded size ' + IntToStr(st.OutCount) + ' B differs from input size ' +
-        IntToStr(expectedSize) + ' B';
-      Exit;
-    end;
-    if stats.output_bytes <> expectedSize then
-    begin
-      errMsg := 'codec reported decoded size ' + IntToStr(stats.output_bytes) + ' B, input size is ' +
-        IntToStr(expectedSize) + ' B';
-      Exit;
-    end;
-    if not ReadFd(origFd, one, 1, got, readErr) then
-    begin
-      errMsg := 'verification read failed: ' + readErr;
-      Exit;
-    end;
-    if got > 0 then
-    begin
-      errMsg := 'decoded output is shorter than the input';
-      Exit;
-    end;
-    Result := True;
   finally
     if tmpFd >= 0 then CloseFd(tmpFd);
     if origFd >= 0 then CloseFd(origFd);
@@ -592,7 +901,7 @@ begin
     if StopRequested then
     begin
       AtomicAbort(a);
-      HaltIfStopped;
+      StopNow;
     end;
     res.OutBytes := sinkState.OutCount;
 
@@ -610,7 +919,7 @@ begin
     if StopRequested then
     begin
       AtomicAbort(a);
-      HaltIfStopped;
+      StopNow;
     end;
 
     t0 := MonoUs;
@@ -705,7 +1014,7 @@ begin
     if StopRequested then
     begin
       AtomicAbort(a);
-      HaltIfStopped;
+      StopNow;
     end;
     res.OutBytes := sinkState.OutCount;
     t0 := MonoUs;
@@ -836,7 +1145,7 @@ begin
   dest := JoinPath(SystemTempDir, 'loly-bench.unused');
   for run := 1 to opts.Runs do
   begin
-    if StopRequested then HaltIfStopped;
+    if StopRequested then StopNow;
     inFd := -1;
     if not OpenInputFile(input, inFd, inSize, errMsg) then
     begin
@@ -881,7 +1190,7 @@ begin
       if StopRequested then
       begin
         AtomicAbort(a);
-        HaltIfStopped;
+        StopNow;
       end;
       tmpFd := -1;
       if not OpenInputFile(a.TmpPath, tmpFd, tmpSize, errMsg) then
@@ -1096,6 +1405,8 @@ var
   res: TFileResult;
 begin
   InitResult(res, opts.Command, input, opts.DryRun);
+  InitProgressUI(opts, opts.Command, state.Counts.Files + 1,
+    opts.InputCount, state.Counts.Files);
   try
     case opts.Command of
       cmdAdd: ProcessAdd(opts, state, input, res);
@@ -1112,8 +1423,9 @@ begin
       res.ErrorMsg := 'internal error: ' + E.ClassName + ': ' + E.Message;
     end;
   end;
+  FinishProgressUI;
   if StopRequested then
-    HaltIfStopped;
+    StopNow;
   Inc(state.Counts.Files);
   if res.Ok then
     Inc(state.Counts.Ok)
@@ -1179,7 +1491,7 @@ begin
     PerformCleanTemps(opts, state);
   for i := 0 to opts.InputCount - 1 do
   begin
-    if StopRequested then HaltIfStopped;
+    if StopRequested then StopNow;
     ProcessAndEmit(opts, state, opts.Inputs[i]);
   end;
   exitCode := ComputeExitCode(state);

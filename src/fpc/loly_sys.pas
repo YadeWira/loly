@@ -31,6 +31,9 @@ type
 { Monotonic-ish wall clock in microseconds (for --stats). }
 function MonoUs: QWord;
 
+{ True when stderr is an interactive terminal/console (progress auto-enable). }
+function StdErrIsTTY: Boolean;
+
 { Signal/console-stop handling: SIGINT, SIGTERM, SIGHUP on Unix; Ctrl-C,
   Ctrl-Break, close and shutdown console events on Windows set a flag; stop
   is checked between files, in the sink callback and via the codec progress
@@ -96,6 +99,7 @@ implementation
 uses
   Unix
   {$ifdef linux}, initc{$endif};
+function isatty(fd: cint): cint; cdecl; external 'c' name 'isatty';
 {$endif}
 
 const
@@ -384,6 +388,30 @@ begin
             QWord((c mod f) * 1000000) div QWord(f);
   {$endif}
 end;
+
+function StdErrIsTTY: Boolean;
+{$ifdef UNIX}
+var
+  r: cint;
+begin
+  r := isatty(2);
+  Result := r <> 0;
+end;
+{$endif}
+{$ifdef WINDOWS}
+var
+  h: THandle;
+  mode: DWORD;
+begin
+  h := GetStdHandle(STD_ERROR_HANDLE);
+  if (h = 0) or (h = INVALID_HANDLE_VALUE) then
+    Result := False
+  else if GetConsoleMode(h, @mode) then
+    Result := True
+  else
+    Result := False;
+end;
+{$endif}
 
 {$ifdef UNIX}
 function OpenInputFile(const path: string; out fd: cint; out size: QWord;

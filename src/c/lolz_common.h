@@ -34,6 +34,10 @@ typedef struct lolz_ctx {
     void *progress_user;
     uint32_t steps;
     uint64_t blocks;
+    uint64_t total_input;
+    uint64_t processed_input;
+    uint32_t progress_pass;
+    uint32_t progress_pass_count;
 } lolz_ctx;
 
 /* Error helpers: return 0 for convenience.  The first error is kept. */
@@ -130,6 +134,7 @@ int lolz_input_validate(const loly_input_t *in, char *msg);
 int lolz_input_load(const loly_input_t *in, uint8_t **buf, size_t *len,
                     int *allocated, loly_status_t *st, char *msg);
 void lolz_input_free(uint8_t *buf, int allocated);
+uint64_t lolz_input_size_hint(const loly_input_t *in);
 
 /* Output and progress. */
 void lolz_out_init(lolz_ctx *c, loly_write_fn write, void *user,
@@ -140,5 +145,9 @@ int lolz_out_bytes(lolz_ctx *c, const uint8_t *data, size_t len);
 int lolz_out_byte(lolz_ctx *c, uint8_t b);
 int lolz_progress(lolz_ctx *c, uint32_t stage);
 int lolz_tick(lolz_ctx *c);
+void lolz_progress_set_total(lolz_ctx *c, uint64_t total);
+void lolz_progress_set_processed(lolz_ctx *c, uint64_t processed);
+void lolz_progress_advance(lolz_ctx *c, uint64_t delta);
+void lolz_progress_complete(lolz_ctx *c);
 
 #endif /* LOLZ_COMMON_H */

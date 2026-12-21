@@ -418,6 +418,22 @@ void lolz_input_free(uint8_t *buf, int allocated)
     }
 }
 
+uint64_t lolz_input_size_hint(const loly_input_t *in)
+{
+    if (in == NULL) {
+        return 0u;
+    }
+    if (in->kind == LOLY_IN_BUFFER) {
+        return (in->size >= in->offset) ? (uint64_t)(in->size - in->offset)
+                                        : 0u;
+    }
+    if (in->kind == LOLY_IN_FD || in->kind == LOLY_IN_FILE ||
+        in->kind == LOLY_IN_PATH) {
+        return (uint64_t)in->size;
+    }
+    return 0u;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Output and progress                                                       */
 /* ------------------------------------------------------------------------- */
@@ -436,6 +452,10 @@ void lolz_out_init(lolz_ctx *c, loly_write_fn write, void *user,
     c->progress_user = progress_user;
     c->steps = 0u;
     c->blocks = 0u;
+    c->total_input = 0u;
+    c->processed_input = 0u;
+    c->progress_pass = 1u;
+    c->progress_pass_count = 1u;
 }
 
 int lolz_out_flush(lolz_ctx *c)
@@ -516,6 +536,48 @@ int lolz_out_byte(lolz_ctx *c, uint8_t b)
     return 1;
 }
 
+void lolz_progress_set_total(lolz_ctx *c, uint64_t total)
+{
+    c->total_input = total;
+    if (c->processed_input > total) {
+        c->processed_input = total;
+    }
+}
+
+void lolz_progress_set_processed(lolz_ctx *c, uint64_t processed)
+{
+    if (processed < c->processed_input) {
+        return; /* never move the counter backwards */
+    }
+    if (c->total_input != 0u && processed > c->total_input) {
+        processed = c->total_input;
+    }
+    c->processed_input = processed;
+}
+
+void lolz_progress_advance(lolz_ctx *c, uint64_t delta)
+{
+    uint64_t limit = ~(uint64_t)0;
+    uint64_t p;
+    if (c->total_input != 0u) {
+        limit = c->total_input;
+    }
+    p = c->processed_input;
+    if (delta > limit - (p < limit ? p : limit)) {
+        p = limit;
+    } else {
+        p += delta;
+    }
+    lolz_progress_set_processed(c, p);
+}
+
+void lolz_progress_complete(lolz_ctx *c)
+{
+    if (c->total_input != 0u) {
+        lolz_progress_set_processed(c, c->total_input);
+    }
+}
+
 int lolz_progress(lolz_ctx *c, uint32_t stage)
 {
     loly_codec_progress_t p;
@@ -530,6 +592,12 @@ int lolz_progress(lolz_ctx *c, uint32_t stage)
     p.total_output = 0u;
     p.stage = (loly_u32)stage;
     p.reserved = 0u;
+    p.total_input = (loly_u64)(c->total_input != 0u ? c->total_input
+                                                    : c->in_len);
+    p.processed_input = (loly_u64)c->processed_input;
+    p.pass = (loly_u32)(c->progress_pass == 0u ? 1u : c->progress_pass);
+    p.pass_count = (loly_u32)(c->progress_pass_count == 0u
+                                  ? 1u : c->progress_pass_count);
     if (c->progress(c->progress_user, &p) != 0) {
         return lolz_fail(c, LOLY_ERR_CANCELLED,
                          "cancelled by progress callback");

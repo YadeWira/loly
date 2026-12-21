@@ -13,7 +13,7 @@ uses
   SysUtils, ctypes, loly_defs;
 
 const
-  LOLY_ABI_VERSION = 1;
+  LOLY_ABI_VERSION = 2;
 
   LOLY_OK = 0;
   LOLY_ERR_FILE = 1;
@@ -81,6 +81,13 @@ type
     total_output: QWord;
     stage: cuint;
     reserved: cuint;
+    { Appended in ABI 2 (0.3.0 live progress): total input size, input bytes
+      fully processed so far, current pass and total passes. Keep in sync
+      with loly_codec_progress_t in src/c/loly_dec.h. }
+    total_input: QWord;
+    processed_input: QWord;
+    pass: cuint;
+    pass_count: cuint;
   end;
   PlolyProgress = ^TlolyProgress;
 

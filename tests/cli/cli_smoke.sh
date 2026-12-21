@@ -60,6 +60,33 @@ expect_stdout_empty() {
   if [ ! -s "$OUT" ]; then ok; else fail "$label: stdout should be empty"; fi
 }
 
+expect_stderr_empty() {
+  local label="$1"
+  if [ ! -s "$ERR" ]; then ok; else fail "$label: stderr should be empty"; fi
+}
+
+expect_stderr_lacks() {
+  local needle="$1" label="$2"
+  if grep -Fq -- "$needle" "$ERR"; then
+    fail "$label: stderr has \"$needle\""
+  else ok; fi
+}
+
+expect_stdout_lacks() {
+  local needle="$1" label="$2"
+  if grep -Fq -- "$needle" "$OUT"; then
+    fail "$label: stdout has \"$needle\""
+  else ok; fi
+}
+
+expect_stderr_no_cr_ansi() {
+  local label="$1"
+  if LC_ALL=C grep -q $'\r' "$ERR" 2>/dev/null ||
+     LC_ALL=C grep -q $'\033' "$ERR" 2>/dev/null; then
+    fail "$label: stderr contains CR or ANSI escape"
+  else ok; fi
+}
+
 expect_stdout_line() {
   local want="$1" label="$2"
   if [ "$(printf '%s\n' "$(cat "$OUT")" | head -n 1)" = "$want" ]; then
@@ -128,6 +155,8 @@ expect_rc 0 "--help"
 expect_stdout_has "usage: loly a" "--help"
 expect_stdout_has "--max-output=SIZE" "--help"
 expect_stdout_has "--level=N" "--help"
+expect_stdout_has "--progress=MODE" "--help"
+expect_stdout_has "--no-progress" "--help"
 
 run -h
 expect_rc 0 "-h"
@@ -367,6 +396,156 @@ run x --max-output=0 "$WORK/missing.lolz"
 expect_rc 1 "max-output 0 accepted"
 run x --max-output=1K "$WORK/missing.lolz"
 expect_rc 1 "max-output 1K accepted"
+
+# --- progress display (--progress=auto|always|never, --no-progress) -------
+cp "$ROOT/tests/fixtures/inputs/text_64k.bin" "$WORK/prog.bin"
+cp "$ROOT/tests/fixtures/inputs/text_16k.bin" "$WORK/prog2.bin"
+
+# Option validation is strict.
+run a --progress=bogus "$WORK/prog.bin"
+expect_rc 2 "progress bad value"
+expect_stderr_has "--progress" "progress bad value"
+expect_stderr_has "auto, always or never" "progress bad value"
+run a --progress= "$WORK/prog.bin"
+expect_rc 2 "progress empty value"
+run a --no-progress=1 "$WORK/prog.bin"
+expect_rc 2 "no-progress with value"
+run info --progress=always "$WORK/prog.bin"
+expect_rc 2 "progress on info"
+run selftest --no-progress
+expect_rc 2 "no-progress on selftest"
+
+# Default auto is disabled when stderr is not a TTY (redirected here).
+run a -f --level=1 -o "$WORK/prog.lly" "$WORK/prog.bin"
+expect_rc 0 "default progress non-tty encode"
+expect_stderr_empty "default progress non-tty encode"
+run x -f -n "$WORK/prog.lly"
+expect_rc 0 "default progress non-tty decode"
+expect_stderr_empty "default progress non-tty decode"
+
+# Always prints plain periodic progress lines on redirected stderr: no CR/ANSI.
+run a --progress=always --level=1 -f -o "$WORK/prog.lly" "$WORK/prog.bin"
+expect_rc 0 "progress always encode"
+expect_stdout_has "$WORK/prog.bin -> $WORK/prog.lly: OK" "progress encode final line"
+expect_stdout_has "1 file(s)  1 ok  0 error(s)  0 warning(s)" "progress encode summary"
+expect_stdout_lacks "progress" "progress encode stdout clean"
+expect_stderr_has "loly: progress [1/1]" "progress always lines"
+expect_stderr_has "encode" "progress encode stage"
+expect_stderr_has "%" "progress percent"
+expect_stderr_has "elapsed" "progress elapsed"
+expect_stderr_has "speed" "progress speed"
+expect_stderr_has "ETA" "progress ETA"
+expect_stderr_has "done" "progress done stage"
+expect_stderr_has "verify" "progress verify stage"
+expect_stderr_has "KiB" "progress bytes"
+expect_stderr_no_cr_ansi "progress always redirected plain"
+
+run x --progress=always --no-sync -f -o "$WORK/prog.dec.bin" "$WORK/prog.lly"
+expect_rc 0 "progress always decode"
+expect_stdout_has "$WORK/prog.lly -> $WORK/prog.dec.bin: OK" "progress decode final line"
+expect_stdout_lacks "progress" "progress decode stdout clean"
+expect_stderr_has "loly: progress [1/1]" "progress decode lines"
+expect_stderr_has "header" "progress decode header stage"
+expect_stderr_has "decode" "progress decode stage"
+expect_stderr_has "done" "progress decode done stage"
+expect_stderr_no_cr_ansi "progress decode redirected plain"
+if cmp -s "$WORK/prog.bin" "$WORK/prog.dec.bin"; then ok; else fail "progress decode output differs"; fi
+
+# --no-progress and --progress=never disable progress even with redirected stderr.
+run x --no-progress --no-sync -f -o "$WORK/prog.dec2.bin" "$WORK/prog.lly"
+expect_rc 0 "no-progress decode"
+expect_stderr_empty "no-progress decode"
+run a --progress=never --level=1 -f -o "$WORK/prog2.lly" "$WORK/prog2.bin"
+expect_rc 0 "progress never encode"
+expect_stderr_empty "progress never encode"
+run a --progress=auto -f --level=1 -o "$WORK/prog2.lly" "$WORK/prog2.bin"
+expect_rc 0 "progress auto non-tty encode"
+expect_stderr_empty "progress auto non-tty encode"
+run a --progress always --level=1 --no-verify -f -o "$WORK/prog2.lly" "$WORK/prog2.bin"
+expect_rc 0 "progress separate value"
+expect_stderr_has "loly: progress" "progress separate value lines"
+
+# -q suppresses progress even with --progress=always.
+run a -q --progress=always --level=1 -f -o "$WORK/prog2.lly" "$WORK/prog2.bin"
+expect_rc 0 "quiet suppresses progress"
+expect_stdout_empty "quiet suppresses progress stdout"
+expect_stderr_empty "quiet suppresses progress stderr"
+
+# --json stdout stays pure JSON while progress goes to stderr.
+run a --json --progress=always --level=1 -f -o "$WORK/prog2.lly" "$WORK/prog2.bin"
+expect_rc 0 "json with progress"
+json_check "$OUT" "json with progress"
+expect_stdout_has '"ok":true' "json with progress ok"
+expect_stdout_has '"exit_code":0' "json with progress summary"
+expect_stdout_lacks "progress" "json stdout clean with progress"
+expect_stderr_has "loly: progress" "json progress stderr"
+expect_stderr_no_cr_ansi "json progress plain"
+
+# t (test) also reports progress; --stats lines remain unchanged on stdout.
+run t --progress=always --stats "$WORK/prog.lly"
+expect_rc 0 "test progress"
+expect_stdout_has "$WORK/prog.lly: OK  65536 B decoded" "test progress final line"
+expect_stdout_has "  stats: codec " "test progress stats unchanged"
+expect_stdout_lacks "progress" "test progress stdout clean"
+expect_stderr_has "loly: progress" "test progress stderr"
+expect_stderr_has "decode" "test progress stage"
+expect_stderr_no_cr_ansi "test progress plain"
+
+# Multi-file runs report per-file index and overall progress on stderr.
+mkdir "$WORK/progout"
+run a --progress=always --level=1 -f --output-dir "$WORK/progout" "$WORK/prog.bin" "$WORK/prog2.bin"
+expect_rc 0 "multi-file progress"
+expect_stdout_has "2 file(s)  2 ok  0 error(s)  0 warning(s)" "multi-file progress summary"
+expect_stderr_has "[1/2]" "multi-file first index"
+expect_stderr_has "[2/2]" "multi-file second index"
+expect_stderr_has "overall " "multi-file overall percent"
+expect_stderr_no_cr_ansi "multi-file progress plain"
+
+# Interactive TTY rendering (ASCII bar + carriage returns, no ANSI) using a pty.
+if command -v python3 >/dev/null 2>&1; then
+  if python3 - "$BIN" "$WORK/prog.bin" "$WORK/prog.lly" "$WORK/pty_out" "$WORK/pty_err" <<'PY'
+import os, pty, select, subprocess, sys
+binp, inp, outp, outpath, errpath = sys.argv[1:6]
+master, slave = pty.openpty()
+with open(outpath, 'wb') as outfd:
+    proc = subprocess.Popen(
+        [binp, 'a', '--progress=auto', '--level=1', '-f', '-o', outp, inp],
+        stdout=outfd, stderr=slave)
+    os.close(slave)
+    data = b''
+    try:
+        while True:
+            r, _, _ = select.select([master], [], [], 5)
+            if not r:
+                if proc.poll() is not None:
+                    break
+                continue
+            try:
+                chunk = os.read(master, 65536)
+            except OSError:
+                break
+            if not chunk:
+                break
+            data += chunk
+    finally:
+        os.close(master)
+        rc = proc.wait()
+with open(errpath, 'wb') as f:
+    f.write(data)
+assert rc == 0, f'exit {rc}'
+assert b'\r' in data, 'no carriage return progress updates'
+assert b'[' in data and b'#' in data and b'-' in data, 'no ASCII progress bar'
+assert b'%' in data, 'no percentage'
+assert b'\x1b' not in data, 'ANSI escape present'
+assert b'encode' in data, 'no encode stage'
+assert b'verify' in data, 'no verify stage'
+PY
+  then ok; else fail "tty progress bar rendering"; fi
+  if grep -Fq "OK" "$WORK/pty_out"; then ok; else fail "tty progress final line"; fi
+else
+  ok
+  ok
+fi
 
 # --- clean-temps ----------------------------------------------------------
 CLEAN="$WORK/clean"

@@ -775,13 +775,28 @@ typedef struct enc_shared_ctl {
     int cancel;
     loly_progress_fn user_cb;
     void *user_data;
+    uint64_t total_input;
+    uint64_t agg_processed;
+    uint32_t pass;
+    uint32_t pass_count;
 } enc_shared_ctl;
+
+typedef struct enc_worker_prog {
+    enc_shared_ctl *ctl;
+    uint64_t last_processed;
+} enc_worker_prog;
 
 static int enc_shared_ctl_init(enc_shared_ctl *ctl, const lolz_ctx *parent)
 {
     ctl->cancel = 0;
     ctl->user_cb = parent->progress;
     ctl->user_data = parent->progress_user;
+    ctl->total_input = parent->total_input != 0u ? parent->total_input
+                                                 : parent->in_len;
+    ctl->agg_processed = 0u;
+    ctl->pass = parent->progress_pass == 0u ? 1u : parent->progress_pass;
+    ctl->pass_count = parent->progress_pass_count == 0u
+                          ? 1u : parent->progress_pass_count;
     if (!lolz_mutex_init(&ctl->lock)) {
         return 0;
     }
@@ -803,15 +818,35 @@ static void enc_shared_cancel(enc_shared_ctl *ctl)
 static int enc_worker_progress(void *user_data,
                                const loly_codec_progress_t *p)
 {
-    enc_shared_ctl *ctl = (enc_shared_ctl *)user_data;
+    enc_worker_prog *wp = (enc_worker_prog *)user_data;
+    enc_shared_ctl *ctl = wp->ctl;
     int rc = 0;
     lolz_mutex_lock(&ctl->lock);
     if (ctl->cancel) {
         rc = 1;
-    } else if (ctl->user_cb != NULL) {
-        rc = ctl->user_cb(ctl->user_data, p);
-        if (rc != 0) {
-            ctl->cancel = 1;
+    } else {
+        if (p->processed_input > wp->last_processed) {
+            uint64_t delta = (uint64_t)p->processed_input -
+                             wp->last_processed;
+            wp->last_processed = (uint64_t)p->processed_input;
+            if (ctl->total_input == 0u ||
+                delta <= ctl->total_input - ctl->agg_processed) {
+                ctl->agg_processed += delta;
+            } else {
+                ctl->agg_processed = ctl->total_input;
+            }
+        }
+        if (ctl->user_cb != NULL) {
+            loly_codec_progress_t q = *p;
+            q.input_bytes = (loly_u64)ctl->total_input;
+            q.total_input = (loly_u64)ctl->total_input;
+            q.processed_input = (loly_u64)ctl->agg_processed;
+            q.pass = (loly_u32)ctl->pass;
+            q.pass_count = (loly_u32)ctl->pass_count;
+            rc = ctl->user_cb(ctl->user_data, &q);
+            if (rc != 0) {
+                ctl->cancel = 1;
+            }
         }
     }
     lolz_mutex_unlock(&ctl->lock);
@@ -819,13 +854,18 @@ static int enc_worker_progress(void *user_data,
 }
 
 static void enc_worker_ctx_init(lolz_ctx *wc, const lolz_ctx *parent,
-                                enc_shared_ctl *ctl)
+                                enc_shared_ctl *ctl, enc_worker_prog *wp)
 {
     memset(wc, 0, sizeof(*wc));
     lolz_err_init(wc);
     wc->in = parent->in;
     wc->in_len = parent->in_len;
-    lolz_out_init(wc, NULL, NULL, 1, 0u, enc_worker_progress, ctl);
+    wp->ctl = ctl;
+    wp->last_processed = 0u;
+    lolz_out_init(wc, NULL, NULL, 1, 0u, enc_worker_progress, wp);
+    wc->total_input = parent->total_input;
+    wc->progress_pass = parent->progress_pass;
+    wc->progress_pass_count = parent->progress_pass_count;
 }
 
 /* Effective thread/stream count: explicit 1..256 capped to 16 (the 4-bit
@@ -994,6 +1034,11 @@ static int encode_thread_stream(lolz_ctx *c, const uint8_t *input, size_t len,
                 buf_free(&rec);
                 goto done;
             }
+            lolz_progress_advance(c, (uint64_t)clen);
+            if (!lolz_progress(c, LOLY_STAGE_ENCODE)) {
+                buf_free(&rec);
+                goto done;
+            }
             if (!raw_used && c_end > saved_upto) {
                 saved_upto = c_end;
             }
@@ -1119,9 +1164,11 @@ static int encode_mtt0(const uint8_t *input, size_t len,
     uint64_t blocks_total = 0u;
     enc_run_stats rs_total;
     int ok = 0;
+    enc_worker_prog wprog[ENC_MAX_STREAMS];
 
     rs_total.chunks = 0u;
     rs_total.raw_chunks = 0u;
+    memset(wprog, 0, sizeof(wprog));
     memset(tbuf, 0, sizeof(tbuf));
     memset(tlen, 0, sizeof(tlen));
     memset(share, 0, sizeof(share));
@@ -1293,7 +1340,7 @@ static int encode_mtt0(const uint8_t *input, size_t len,
         }
         ctl_inited = 1;
         for (t = 0; t < S; t++) {
-            enc_worker_ctx_init(&wctx[t], c, &ctl);
+            enc_worker_ctx_init(&wctx[t], c, &ctl, &wprog[t]);
             jobs[t].ctl = &ctl;
             jobs[t].wctx = &wctx[t];
             jobs[t].cfg = &cfg;
@@ -1355,6 +1402,7 @@ static int encode_mtt0(const uint8_t *input, size_t len,
         }
     }
 
+    lolz_progress_complete(c);
     if (!lolz_progress(c, LOLY_STAGE_OUTPUT)) {
         goto done;
     }
@@ -1527,6 +1575,11 @@ static int encode_mtt1_one_block(lolz_ctx *c, const uint8_t *bdata,
             chunk_ok = 0;
             break;
         }
+        lolz_progress_advance(c, (uint64_t)clen);
+        if (!lolz_progress(c, LOLY_STAGE_ENCODE)) {
+            chunk_ok = 0;
+            break;
+        }
         pos += (size_t)clen;
     }
     if (!chunk_ok) {
@@ -1580,6 +1633,7 @@ typedef struct enc_mtt1_worker_arg {
     enc_mtt1_common *common;
     lolz_ctx *parent;
     lolz_ctx wctx;
+    enc_worker_prog prog;
     int ok;
 } enc_mtt1_worker_arg;
 
@@ -1594,7 +1648,7 @@ static void *enc_mtt1_worker(void *arg)
 
     memset(&snap, 0, sizeof(snap));
     lolz_enc_evvec_init(&chunk_ev);
-    enc_worker_ctx_init(&wa->wctx, wa->parent, &co->ctl);
+    enc_worker_ctx_init(&wa->wctx, wa->parent, &co->ctl, &wa->prog);
     if (!lolz_enc_snap_init(&snap, &wa->wctx)) {
         goto done;
     }
@@ -1859,6 +1913,7 @@ static int encode_mtt1(const uint8_t *input, size_t len,
         build_settings_header(hdr9, cfg, 1, eff);
         put_le16(a16buf, (uint32_t)a16);
     }
+    lolz_progress_complete(c);
     if (!lolz_progress(c, LOLY_STAGE_OUTPUT)) {
         goto done;
     }
@@ -1930,6 +1985,10 @@ static int capture_run(const uint8_t *input, size_t len,
     tc.in_len = c->in_len;
     lolz_out_init(&tc, capture_write, out, 0, 0u, c->progress,
                   c->progress_user);
+    tc.total_input = c->total_input;
+    tc.processed_input = 0u;
+    tc.progress_pass = c->progress_pass;
+    tc.progress_pass_count = c->progress_pass_count;
     ok = encode_core(input, len, cfg, &tc, blocks_out, rs);
     if (ok) {
         ok = lolz_out_flush(&tc);
@@ -1977,6 +2036,9 @@ int lolz_enc_stream_encode(const uint8_t *input, size_t len,
         rs_g.raw_chunks = 0u;
         rs_o.chunks = 0u;
         rs_o.raw_chunks = 0u;
+        c->progress_pass = 1u;
+        c->progress_pass_count = 2u;
+        c->processed_input = 0u;
         if (!capture_run(input, len, &cg, c, &out_g, &blocks_g, &rs_g)) {
             return 0;
         }
@@ -1984,6 +2046,9 @@ int lolz_enc_stream_encode(const uint8_t *input, size_t len,
             (rs_g.chunks > 0u && rs_g.raw_chunks == rs_g.chunks)) {
             /* Greedy already fell back to raw for every chunk: skip the
              * expensive optimal parse (identical-or-worse guard). */
+            c->progress_pass = 1u;
+            c->progress_pass_count = 1u;
+            c->processed_input = c->total_input;
             if (!lolz_progress(c, LOLY_STAGE_OUTPUT) ||
                 !lolz_out_bytes(c, out_g.p, out_g.len)) {
                 buf_free(&out_g);
@@ -1993,6 +2058,9 @@ int lolz_enc_stream_encode(const uint8_t *input, size_t len,
             buf_free(&out_g);
             return 1;
         }
+        c->progress_pass = 2u;
+        c->progress_pass_count = 2u;
+        c->processed_input = 0u;
         if (!capture_run(input, len, &co, c, &out_o, &blocks_o, &rs_o)) {
             buf_free(&out_g);
             return 0;
@@ -2004,6 +2072,9 @@ int lolz_enc_stream_encode(const uint8_t *input, size_t len,
             win = &out_g;
             win_blocks = blocks_g;
         }
+        c->progress_pass = 1u;
+        c->progress_pass_count = 1u;
+        c->processed_input = c->total_input;
         if (!lolz_progress(c, LOLY_STAGE_OUTPUT) ||
             !lolz_out_bytes(c, win->p, win->len)) {
             buf_free(&out_g);

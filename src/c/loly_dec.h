@@ -32,7 +32,7 @@ extern "C" {
 #endif
 
 /* ABI version of the struct layouts and function signatures in this header. */
-#define LOLY_ABI_VERSION 1u
+#define LOLY_ABI_VERSION 2u
 
 /* ------------------------------------------------------------------------- */
 /* Status codes (aligned with loly exit codes)                               */
@@ -149,12 +149,37 @@ typedef struct loly_sink {
 #define LOLY_STAGE_OUTPUT 5u
 #define LOLY_STAGE_DONE   6u
 
+/*
+ * The first five fields are the original ABI prefix (unchanged layout and
+ * meaning).  `total_input`, `processed_input`, `pass` and `pass_count` were
+ * appended for the 0.3.0 live-progress feature; callers that only read the
+ * prefix remain source/binary compatible.  `reserved` stays zero.
+ *
+ *   input_bytes      total input stream size once known (0 before loading)
+ *   output_bytes     bytes delivered to the sink so far
+ *   total_output     expected total output size, 0 if unknown
+ *   stage            LOLY_STAGE_*
+ *   reserved         must be 0
+ *   total_input      total input bytes for the current operation, 0 if not
+ *                    yet known (same value as input_bytes once loaded)
+ *   processed_input  input bytes completely processed so far (monotonic
+ *                    within a pass, <= total_input when total_input != 0)
+ *   pass             current pass number, 1..pass_count (default 1)
+ *   pass_count       total passes for this operation, >= 1; the encoder's
+ *                    `auto` parser runs greedy (pass 1) and optimal (pass 2),
+ *                    so overall progress is ((pass-1) + processed/total) /
+ *                    pass_count.  Single-pass operations report 1/1.
+ */
 typedef struct loly_codec_progress {
     loly_u64 input_bytes;   /* bytes read from the input so far               */
     loly_u64 output_bytes;  /* bytes written to the sink so far               */
     loly_u64 total_output;  /* expected total output size, 0 if unknown       */
     loly_u32 stage;         /* LOLY_STAGE_*                                   */
     loly_u32 reserved;      /* must be 0                                      */
+    loly_u64 total_input;   /* total input size, 0 if not known yet           */
+    loly_u64 processed_input; /* input bytes fully processed so far           */
+    loly_u32 pass;          /* current pass, 1..pass_count                    */
+    loly_u32 pass_count;    /* number of passes, >= 1                         */
 } loly_codec_progress_t;
 
 /*

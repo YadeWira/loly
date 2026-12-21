@@ -217,6 +217,7 @@ static int decode_mtt0(lolz_ctx *c, const lolz_params *p,
         }
         rec = in + pos;
         pos += (size_t)L;
+        lolz_progress_set_processed(c, (uint64_t)pos);
         th = (uint32_t)(idx % (uint64_t)S);
         if ((uint64_t)L > ((uint64_t)A16[th] << 16)) {
             lolz_fail(c, LOLY_ERR_FILE, "data record exceeds thread buffer");
@@ -279,6 +280,7 @@ static int decode_mtt1(lolz_ctx *c, const lolz_params *p,
         }
         rec = in + pos;
         pos += (size_t)L;
+        lolz_progress_set_processed(c, (uint64_t)pos);
         if (!lolz_state_init(&st, p, tpl, c)) {
             return 0;
         }
@@ -347,6 +349,7 @@ loly_status_t loly_decode(const loly_input_t *input,
                   sink != NULL ? sink->user_data : NULL, test_only,
                   (uint64_t)options->max_output, options->progress,
                   options->progress_user);
+    lolz_progress_set_total(&c, lolz_input_size_hint(input));
     if (!lolz_progress(&c, LOLY_STAGE_INPUT)) {
         set_error(error, c.status, c.err);
         fill_stats_base(stats, 0u, 0u, 0u, now_us() - start_us);
@@ -359,6 +362,7 @@ loly_status_t loly_decode(const loly_input_t *input,
     }
     c.in = buf;
     c.in_len = len;
+    lolz_progress_set_total(&c, (uint64_t)len);
     if (!lolz_progress(&c, LOLY_STAGE_INPUT)) {
         goto fail;
     }
@@ -371,6 +375,7 @@ loly_status_t loly_decode(const loly_input_t *input,
         lolz_fail(&c, LOLY_ERR_FILE, "%s", msg);
         goto fail;
     }
+    lolz_progress_set_processed(&c, 9u);
     if (!lolz_progress(&c, LOLY_STAGE_HEADER)) {
         goto fail;
     }
@@ -397,6 +402,7 @@ loly_status_t loly_decode(const loly_input_t *input,
     if (!lolz_out_flush(&c)) {
         goto fail;
     }
+    lolz_progress_complete(&c);
     if (!lolz_progress(&c, LOLY_STAGE_DONE)) {
         goto fail;
     }

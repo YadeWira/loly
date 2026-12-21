@@ -145,7 +145,9 @@ modern CLI (they belong to the legacy compatibility layer).
 | `--no-sync` | a, x | skip `fsync` of the temporary and the destination directory before/after publishing (faster, less durable) |
 | `--clean-temps` | a, x | before work, delete stale loly temporaries in directories this run writes to (see below) |
 | `-n`, `--dry-run` | a, x | run validation and the codec without creating a temp or publishing anything; for `a` the round-trip verification is also skipped because nothing is stored; for `x` the decoder runs in test-only mode (validates and obeys `--max-output`) |
-| `-q`, `--quiet` | all | suppress non-error human output (per-file lines, stats, summary, selftest notes); errors (`ERROR:` on stderr) are still printed; `--json` still emits JSON |
+| `-q`, `--quiet` | all | suppress non-error human output (per-file lines, stats, progress, summary, selftest notes); errors (`ERROR:` on stderr) are still printed; `--json` still emits JSON |
+| `--progress=MODE` | a, x, t, bench | live progress on stderr: `auto` (default: only when stderr is a TTY), `always`, `never`; strict values, anything else is a usage error (2) |
+| `--no-progress` | a, x, t, bench | alias for `--progress=never` |
 | `--stats` | a, x, t | per-file timing line and `"stats"` object (see JSON) |
 | `--json` | a, x, t, info, list, bench | one JSON object per input file, then one summary object; errors still also go to stderr |
 | `-r N`, `--runs=N` | bench | measured runs per file, 1..1000 (default 3); the best encode and decode times are reported |
@@ -295,6 +297,46 @@ Parser/option mapping:
   with a discarding sink (`a`) or test-only mode (`x`), without creating any
   temporary or output. `a -n` does not run round-trip verification.
 
+## Progress display (`a`, `x`, `t`, `bench`)
+
+The codec progress callback reports the current stage (`input`, `header`,
+`decode`, `encode`, `verify`, `output`, `done`), total input size, processed
+input bytes (monotonic per pass), output bytes, and the current pass
+(`pass`/`pass_count`; the encoder's `auto` parser runs greedy pass 1/2 and
+optimal pass 2/2, and the CLI weights them into overall progress).
+
+- **Where**: progress is written only to **stderr**, so stdout (including
+  `--json` lines and summaries) is never polluted. Final per-file lines,
+  summary, `--stats` and the `--json` schema are unchanged.
+- **Modes**:
+  - `--progress=auto` (default): enabled only when stderr is an interactive
+    terminal (console on Windows) and `-q` is not given. Redirected stderr
+    stays silent unless progress is requested explicitly.
+  - `--progress=always`: enabled even when stderr is redirected or is not a
+    TTY. On a TTY it renders the live bar; on redirected stderr it prints
+    plain periodic lines with LF endings and no CR/ANSI escapes.
+  - `--progress=never` / `--no-progress`: disabled.
+  - `-q`/`--quiet` suppresses progress even with `--progress=always`.
+  - Duplicate progress options use the last value; invalid values or use on
+    `info`/`list`/`selftest` are usage errors (exit 2).
+- **TTY rendering** (portable ASCII, no ANSI escapes): one line updated with
+  `\r`, e.g.
+  `[1/2] [####----------------] 42% encode 1.2 MiB/3.0 MiB 0.7s 2.1 MiB/s ETA 1.4s overall 31%`.
+  It shows the per-file index (`[i/N]`), an ASCII `[####----]` bar, percent,
+  stage (with `pass k/m` when multi-pass), processed/total input bytes
+  (`out N` when output bytes are known), elapsed time, throughput, ETA and
+  `overall NN%` for multi-file runs. During `a` verification the stage is
+  shown as `verify` with decoded/total input progress. The line is cleared
+  with spaces before errors, final per-file lines or the summary.
+- **Redirected plain lines** (`--progress=always` on non-TTY stderr), e.g.
+  `loly: progress [1/2] 42% encode pass 1/2 1.2 MiB/3.0 MiB elapsed 0.7s speed 2.1 MiB/s ETA 1.4s overall 31%`.
+  Lines are emitted at stage changes and periodically (throttled to keep
+  callback overhead low); no carriage returns or escape sequences are used.
+- Speed/ETA are derived from processed bytes and elapsed wall time; they show
+  `--` (or `ETA --`) when not meaningful yet. The codec still cancels
+  promptly on signals through the same callback, even when progress display
+  is disabled.
+
 ## Output, errors, summary, JSON, stats
 
 - Errors: stderr, one line each, `ERROR: FILE: message` (or `ERROR: message`
@@ -356,6 +398,9 @@ loly info stream.lly               # header/parameters
 loly list --json *.lly
 loly a -n --stats --json in.bin    # dry run, structured result
 loly a --clean-temps -o out/ a.bin b.bin
+loly a --progress=always data.bin      # progress on stderr even when redirected
+loly x --no-progress pack.lly          # disable progress
+loly a --json --progress=always in.bin # JSON stdout stays clean, progress on stderr
 loly bench -r 5 data.bin
 loly selftest
 loly compat pack -mt1 -d16m in.bin out.lolz   # legacy packer grammar
