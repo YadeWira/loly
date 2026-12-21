@@ -51,10 +51,13 @@ function FormatMsFixed(us: QWord): string;
 function JsonEscape(const s: string): string;
 function BoolJson(b: Boolean): string;
 
-{ Default names for a/x: a NAME -> NAME.lly; x strips a case-insensitive
-  .lly, .loly or .lolz suffix -> NAME, anything else -> NAME.out. }
+{ Default names for a/x: a NAME -> NAME.lly; a DIR -> DIR.llyc;
+  x strips a case-insensitive .llyc (container root -> NAME) or .lly, .loly,
+  .lolz -> NAME, anything else -> NAME.out. }
 function XOutputName(const filename: string): string;
 function AOutputName(const filename: string): string;
+function ContainerOutputName(const input: string): string;
+function TrimTrailingSeparators(const s: string): string;
 
 { Path helpers (byte semantics on Unix; '/' and '\' both accepted as
   separators for portability with names coming from other tools). }
@@ -250,7 +253,9 @@ begin
   name := BaseNameOf(filename);
   low := LowerCase(name);
   n := Length(name);
-  if (n > 4) and (Copy(low, n - 3, 4) = '.lly') then
+  if (n > 5) and (Copy(low, n - 4, 5) = '.llyc') then
+    Result := Copy(name, 1, n - 5)
+  else if (n > 4) and (Copy(low, n - 3, 4) = '.lly') then
     Result := Copy(name, 1, n - 4)
   else if (n > 5) and ((Copy(low, n - 4, 5) = '.loly') or
                        (Copy(low, n - 4, 5) = '.lolz')) then
@@ -262,6 +267,32 @@ end;
 function AOutputName(const filename: string): string;
 begin
   Result := BaseNameOf(filename) + '.lly';
+end;
+
+function TrimTrailingSeparators(const s: string): string;
+begin
+  Result := s;
+  while (Length(Result) > 1) and (Result[Length(Result)] in ['/', '\']) do
+    Delete(Result, Length(Result), 1);
+end;
+
+function ContainerOutputName(const input: string): string;
+var
+  s, base, expanded: string;
+begin
+  s := TrimTrailingSeparators(input);
+  base := BaseNameOf(s);
+  if (base = '') or (base = '.') or (base = '..') or
+     ((Length(s) = 1) and (s[1] in ['/', '\'])) then
+  begin
+    expanded := ExpandFileName(input);
+    while (Length(expanded) > 1) and (expanded[Length(expanded)] in ['/', '\']) do
+      Delete(expanded, Length(expanded), 1);
+    base := BaseNameOf(expanded);
+    if (base = '') or (base = '.') or (base = '..') then
+      base := 'loly';
+  end;
+  Result := base + '.llyc';
 end;
 
 function EndsWithSeparator(const s: string): Boolean;

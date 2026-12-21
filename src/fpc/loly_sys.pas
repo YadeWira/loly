@@ -28,6 +28,16 @@ type
     DestPath: string;
   end;
 
+  { One entry returned by ListDirectory.  Symlinks are reported as such and
+    never followed; only IsDir/IsRegular are set for non-links. }
+  TDirEntry = record
+    Name: string;
+    IsDir: Boolean;
+    IsRegular: Boolean;
+    IsSymlink: Boolean;
+  end;
+  TDirEntries = array of TDirEntry;
+
 { Monotonic-ish wall clock in microseconds (for --stats). }
 function MonoUs: QWord;
 
@@ -56,14 +66,31 @@ function OpenInputFile(const path: string; out fd: cint; out size: QWord;
   reason in errMsg; n = 0 means end of file. }
 function ReadFd(fd: cint; var buf; len: csize_t; out n: csize_t;
   out errMsg: string): Boolean;
+function SeekFd(fd: cint; offset: QWord; out errMsg: string): Boolean;
 procedure CloseFd(fd: cint);
 function CurrentPid: QWord;
 
 { Portable filesystem helpers for the safety layer. }
 function EntryIsRegularFollowing(const path: string): Boolean;
 function TryMkdirNew(const path: string; out alreadyExists: Boolean): Boolean;
+function TryMkdirDefault(const path: string; out alreadyExists: Boolean): Boolean;
 procedure RemoveFileQuiet(const path: string);
 procedure RemoveDirQuiet(const path: string);
+
+{ Directory support (containers). }
+function ListDirectory(const dir: string; out entries: TDirEntries;
+  out errMsg: string): Boolean;
+function EnsureDirPath(const path: string; out errMsg: string): Boolean;
+{ Recursively remove a path without following symlinks (used for staging
+  directories); returns True when the path is gone. }
+function RemoveTreeQuiet(const path: string): Boolean;
+procedure RegisterTempDir(const p: string);
+procedure UnregisterTempDir(const p: string);
+function MoveDirNoReplace(const src, dst: string; out errMsg: string): Boolean;
+function MovePathReplace(const src, dst: string; out errMsg: string): Boolean;
+procedure SyncParentOf(const path: string);
+{ True when the canonical path `child` is strictly under directory `parent`. }
+function PathIsWithin(const child, parent: string): Boolean;
 
 { Atomic output.  Begin creates a fresh .loly-tmp-<pid>-<seq> in the
   destination's directory; Write appends; Commit fsyncs (unless noSync),
@@ -116,6 +143,8 @@ var
   GStopSignal: cint = 0;
   GActiveTemps: array of string;
   GActiveTempCount: Integer = 0;
+  GActiveTempDirs: array of string;
+  GActiveTempDirCount: Integer = 0;
 
 {$ifdef WINDOWS}
 const
@@ -133,6 +162,8 @@ function _setmode(fd: cint; mode: cint): cint; cdecl;
   external 'msvcrt.dll' name '_setmode';
 function _read(fd: cint; buf: Pointer; count: cuint): cint; cdecl;
   external 'msvcrt.dll' name '_read';
+function _lseeki64(fd: cint; offset: Int64; whence: cint): Int64; cdecl;
+  external 'msvcrt.dll' name '_lseeki64';
 function _close(fd: cint): cint; cdecl;
   external 'msvcrt.dll' name '_close';
 function _errno: pcint; cdecl;
@@ -344,6 +375,34 @@ begin
     if GActiveTemps[i] <> '' then
       RemoveFileQuiet(GActiveTemps[i]);
   GActiveTempCount := 0;
+  for i := 0 to GActiveTempDirCount - 1 do
+    if GActiveTempDirs[i] <> '' then
+      RemoveTreeQuiet(GActiveTempDirs[i]);
+  GActiveTempDirCount := 0;
+end;
+
+procedure RegisterTempDir(const p: string);
+begin
+  if p = '' then Exit;
+  if GActiveTempDirCount >= Length(GActiveTempDirs) then
+    SetLength(GActiveTempDirs, GActiveTempDirCount + 8);
+  GActiveTempDirs[GActiveTempDirCount] := p;
+  Inc(GActiveTempDirCount);
+end;
+
+procedure UnregisterTempDir(const p: string);
+var
+  i, j: Integer;
+begin
+  for i := 0 to GActiveTempDirCount - 1 do
+    if GActiveTempDirs[i] = p then
+    begin
+      for j := i to GActiveTempDirCount - 2 do
+        GActiveTempDirs[j] := GActiveTempDirs[j + 1];
+      Dec(GActiveTempDirCount);
+      GActiveTempDirs[GActiveTempDirCount] := '';
+      Exit;
+    end;
 end;
 
 procedure HaltIfStopped;
@@ -627,6 +686,56 @@ begin
   {$endif}
 end;
 
+function SeekFd(fd: cint; offset: QWord; out errMsg: string): Boolean;
+{$ifdef UNIX}
+var
+  r: Int64;
+  err: cint;
+{$endif}
+{$ifdef WINDOWS}
+var
+  r: Int64;
+{$endif}
+begin
+  Result := False;
+  errMsg := '';
+  if fd < 0 then
+  begin
+    errMsg := 'invalid file descriptor';
+    Exit;
+  end;
+  if offset > QWord(High(Int64)) then
+  begin
+    errMsg := 'file offset too large';
+    Exit;
+  end;
+  {$ifdef UNIX}
+  repeat
+    r := fpLSeek(fd, Int64(offset), 0);
+    if r >= 0 then Break;
+    err := fpgeterrno;
+    if err = ESysEINTR then Continue;
+    errMsg := 'seek failed: ' + SysErrorMessage(err);
+    Exit(False);
+  until False;
+  if QWord(r) <> offset then
+  begin
+    errMsg := 'seek failed: unexpected file position';
+    Exit(False);
+  end;
+  Result := True;
+  {$endif}
+  {$ifdef WINDOWS}
+  r := _lseeki64(fd, Int64(offset), 0);
+  if (r < 0) or (QWord(r) <> offset) then
+  begin
+    errMsg := 'seek failed (CRT errno ' + IntToStr(_errno^) + ')';
+    Exit(False);
+  end;
+  Result := True;
+  {$endif}
+end;
+
 function CurrentPid: QWord;
 begin
   {$ifdef UNIX}
@@ -652,6 +761,19 @@ var
 begin
   alreadyExists := False;
   Result := fpMkdir(PChar(path), &700) = 0;
+  if not Result then
+  begin
+    err := fpgeterrno;
+    alreadyExists := err = ESysEEXIST;
+  end;
+end;
+
+function TryMkdirDefault(const path: string; out alreadyExists: Boolean): Boolean;
+var
+  err: cint;
+begin
+  alreadyExists := False;
+  Result := fpMkdir(PChar(path), &777) = 0;
   if not Result then
   begin
     err := fpgeterrno;
@@ -713,6 +835,11 @@ begin
     alreadyExists := (code = ERROR_ALREADY_EXISTS) or
       (code = ERROR_FILE_EXISTS);
   end;
+end;
+
+function TryMkdirDefault(const path: string; out alreadyExists: Boolean): Boolean;
+begin
+  Result := TryMkdirNew(path, alreadyExists);
 end;
 
 procedure RemoveFileQuiet(const path: string);
@@ -795,6 +922,329 @@ begin
   {$endif}
 end;
 
+{ ------------------------------------------------------------------------- }
+{ Directory support                                                          }
+{ ------------------------------------------------------------------------- }
+function EnsureDirPath(const path: string; out errMsg: string): Boolean;
+var
+  p, parent: string;
+  already: Boolean;
+begin
+  Result := False;
+  errMsg := '';
+  p := path;
+  while (Length(p) > 1) and (p[Length(p)] in ['/', '\']) do
+    Delete(p, Length(p), 1);
+  if (p = '') or (p = '.') then
+  begin
+    Result := True;
+    Exit;
+  end;
+  if (p = '/') or (p = '\') then
+  begin
+    if EntryIsDirectory(p) then
+    begin
+      Result := True;
+      Exit;
+    end;
+    errMsg := 'directory does not exist: ' + p;
+    Exit;
+  end;
+  {$ifdef WINDOWS}
+  if ((Length(p) = 2) and (p[2] = ':')) or
+     ((Length(p) = 3) and (p[2] = ':') and (p[3] in ['/', '\'])) then
+  begin
+    if EntryIsDirectory(p) then
+    begin
+      Result := True;
+      Exit;
+    end;
+    errMsg := 'drive does not exist: ' + p;
+    Exit;
+  end;
+  {$endif}
+  if EntryIsSymlinkNoFollow(p) then
+  begin
+    errMsg := 'path is a symlink: ' + p;
+    Exit;
+  end;
+  if EntryIsDirectory(p) then
+  begin
+    Result := True;
+    Exit;
+  end;
+  if EntryExists(p) then
+  begin
+    errMsg := 'path exists and is not a directory: ' + p;
+    Exit;
+  end;
+  parent := ExtractFileDir(p);
+  if (parent <> '') and (parent <> p) and (parent <> '.') then
+    if not EnsureDirPath(parent, errMsg) then Exit;
+  if TryMkdirDefault(p, already) then
+  begin
+    Result := True;
+    Exit;
+  end;
+  if already and EntryIsDirectory(p) and not EntryIsSymlinkNoFollow(p) then
+  begin
+    Result := True;
+    Exit;
+  end;
+  errMsg := 'cannot create directory: ' + p;
+end;
+
+function RemoveTreeQuiet(const path: string): Boolean;
+var
+  entries: TDirEntries;
+  err: string;
+  i: Integer;
+  child: string;
+begin
+  if path = '' then Exit(True);
+  if EntryIsSymlinkNoFollow(path) then
+  begin
+    RemoveFileQuiet(path);
+    Result := not EntryIsSymlinkNoFollow(path);
+    Exit;
+  end;
+  if not EntryExists(path) then Exit(True);
+  if not EntryIsDirectory(path) then
+  begin
+    RemoveFileQuiet(path);
+    Result := not EntryExists(path);
+    Exit;
+  end;
+  if ListDirectory(path, entries, err) then
+    for i := 0 to Length(entries) - 1 do
+    begin
+      child := JoinPath(path, entries[i].Name);
+      RemoveTreeQuiet(child);
+    end;
+  RemoveDirQuiet(path);
+  Result := not EntryExists(path) and not EntryIsSymlinkNoFollow(path);
+end;
+
+function MoveDirNoReplace(const src, dst: string; out errMsg: string): Boolean;
+{$ifdef UNIX}
+var
+  e: cint;
+{$endif}
+{$ifdef WINDOWS}
+var
+  wsrc, wdst: UnicodeString;
+  code: DWORD;
+{$endif}
+begin
+  Result := False;
+  errMsg := '';
+  {$ifdef UNIX}
+  if renameat2(AT_FDCWD, PChar(src), AT_FDCWD, PChar(dst), RENAME_NOREPLACE) = 0 then
+  begin
+    Result := True;
+    Exit;
+  end;
+  e := fpgetCerrno;
+  if e = ESysEEXIST then
+  begin
+    errMsg := 'output already exists (use -f to replace): ' + dst;
+    Exit;
+  end;
+  if EntryExists(dst) or EntryIsSymlinkNoFollow(dst) then
+  begin
+    errMsg := 'output already exists (use -f to replace): ' + dst;
+    Exit;
+  end;
+  if fpRename(PChar(src), PChar(dst)) = 0 then
+  begin
+    Result := True;
+    Exit;
+  end;
+  e := fpgeterrno;
+  errMsg := 'cannot publish directory ' + dst + ': ' + SysErrorMessage(e);
+  {$endif}
+  {$ifdef WINDOWS}
+  wsrc := PathW(src);
+  wdst := PathW(dst);
+  if MoveFileExW(PWideChar(wsrc), PWideChar(wdst), 0) then
+  begin
+    Result := True;
+    Exit;
+  end;
+  code := GetLastError;
+  if (code = ERROR_ALREADY_EXISTS) or (code = ERROR_FILE_EXISTS) then
+    errMsg := 'output already exists (use -f to replace): ' + dst
+  else
+    errMsg := 'cannot publish directory ' + dst + ': ' + SysErrorMessage(code);
+  {$endif}
+end;
+
+function MovePathReplace(const src, dst: string; out errMsg: string): Boolean;
+{$ifdef UNIX}
+var
+  e: cint;
+{$endif}
+{$ifdef WINDOWS}
+var
+  wsrc, wdst: UnicodeString;
+  code: DWORD;
+{$endif}
+begin
+  Result := False;
+  errMsg := '';
+  {$ifdef UNIX}
+  if fpRename(PChar(src), PChar(dst)) = 0 then
+  begin
+    Result := True;
+    Exit;
+  end;
+  e := fpgeterrno;
+  errMsg := 'cannot move ' + src + ' to ' + dst + ': ' + SysErrorMessage(e);
+  {$endif}
+  {$ifdef WINDOWS}
+  wsrc := PathW(src);
+  wdst := PathW(dst);
+  if MoveFileExW(PWideChar(wsrc), PWideChar(wdst),
+                 MOVEFILE_REPLACE_EXISTING) then
+  begin
+    Result := True;
+    Exit;
+  end;
+  code := GetLastError;
+  errMsg := 'cannot move ' + src + ' to ' + dst + ': ' + SysErrorMessage(code);
+  {$endif}
+end;
+
+function PathIsWithin(const child, parent: string): Boolean;
+var
+  c, p, sep: string;
+begin
+  c := PathKey(child);
+  p := PathKey(parent);
+  if (c = '') or (p = '') then Exit(False);
+  {$ifdef WINDOWS}
+  sep := '\';
+  {$else}
+  sep := '/';
+  {$endif}
+  if not EndsWithSeparator(p) then
+    p := p + sep;
+  Result := (Length(c) > Length(p)) and (Copy(c, 1, Length(p)) = p);
+end;
+
+{$ifdef UNIX}
+function ListDirectory(const dir: string; out entries: TDirEntries;
+  out errMsg: string): Boolean;
+var
+  sr: TSearchRec;
+  mask, full, name: string;
+  st: Stat;
+  e: TDirEntry;
+  cnt, probe: Integer;
+begin
+  Result := False;
+  entries := nil;
+  errMsg := '';
+  if dir = '' then
+  begin
+    errMsg := 'empty directory name';
+    Exit;
+  end;
+  mask := JoinPath(dir, '*');
+  if FindFirst(mask, faAnyFile, sr) <> 0 then
+  begin
+    { An empty directory makes FindFirst report no match; distinguish it
+      from a directory we cannot open. }
+    probe := fpOpen(PChar(dir), O_RDONLY or O_CLOEXEC_, 0);
+    if probe >= 0 then
+    begin
+      fpClose(probe);
+      Result := True;
+      Exit;
+    end;
+    errMsg := 'cannot open directory: ' + dir;
+    Exit;
+  end;
+  cnt := 0;
+  try
+    repeat
+      name := sr.Name;
+      if (name = '.') or (name = '..') then Continue;
+      full := JoinPath(dir, name);
+      if fpLStat(PChar(full), st) <> 0 then Continue;
+      e.Name := name;
+      e.IsSymlink := fpS_ISLNK(st.st_mode);
+      e.IsDir := (not e.IsSymlink) and fpS_ISDIR(st.st_mode);
+      e.IsRegular := (not e.IsSymlink) and fpS_ISREG(st.st_mode);
+      if cnt >= Length(entries) then
+        SetLength(entries, cnt + 16);
+      entries[cnt] := e;
+      Inc(cnt);
+    until FindNext(sr) <> 0;
+  finally
+    FindClose(sr);
+  end;
+  SetLength(entries, cnt);
+  Result := True;
+end;
+{$endif}
+
+{$ifdef WINDOWS}
+function ListDirectory(const dir: string; out entries: TDirEntries;
+  out errMsg: string): Boolean;
+var
+  mask: UnicodeString;
+  wfd: TWIN32FindDataW;
+  hFind: THandle;
+  name: string;
+  e: TDirEntry;
+  cnt: Integer;
+  attrs: DWORD;
+begin
+  Result := False;
+  entries := nil;
+  errMsg := '';
+  if dir = '' then
+  begin
+    errMsg := 'empty directory name';
+    Exit;
+  end;
+  mask := PathW(JoinPath(dir, '*'));
+  hFind := FindFirstFileW(PWideChar(mask), wfd);
+  if hFind = INVALID_HANDLE_VALUE then
+  begin
+    if EntryIsDirectory(dir) then
+    begin
+      Result := True;
+      Exit;
+    end;
+    errMsg := 'cannot open directory: ' + dir;
+    Exit;
+  end;
+  cnt := 0;
+  try
+    repeat
+      name := WideZToUtf8(PWideChar(@wfd.cFileName[0]));
+      if (name = '.') or (name = '..') then Continue;
+      attrs := wfd.dwFileAttributes;
+      e.Name := name;
+      e.IsSymlink := (attrs and FILE_ATTRIBUTE_REPARSE_POINT) <> 0;
+      e.IsDir := ((attrs and FILE_ATTRIBUTE_DIRECTORY) <> 0) and not e.IsSymlink;
+      e.IsRegular := (not e.IsSymlink) and (not e.IsDir) and
+        ((attrs and (FILE_ATTRIBUTE_DEVICE or FILE_ATTRIBUTE_REPARSE_POINT)) = 0);
+      if cnt >= Length(entries) then
+        SetLength(entries, cnt + 16);
+      entries[cnt] := e;
+      Inc(cnt);
+    until not FindNextFileW(hFind, wfd);
+  finally
+    Windows.FindClose(hFind);
+  end;
+  SetLength(entries, cnt);
+  Result := True;
+end;
+{$endif}
+
 {$ifdef UNIX}
 procedure SyncDirectoryOf(const destPath: string);
 var
@@ -819,6 +1269,12 @@ begin
   if destPath = '' then Exit;
 end;
 {$endif}
+
+procedure SyncParentOf(const path: string);
+begin
+  if path = '' then Exit;
+  SyncDirectoryOf(path);
+end;
 
 procedure DiscardAtomic(var a: TAtomicOut);
 begin

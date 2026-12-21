@@ -270,9 +270,9 @@ expect_stderr_has "missing.lolz" "missing file"
 expect_stderr_has "file not found" "missing file"
 expect_stdout_line "1 file(s)  0 ok  1 error(s)  0 warning(s)" "missing file summary"
 
-run a "$WORK/dir"
-expect_rc 1 "directory input"
-expect_stderr_has "is a directory" "directory input"
+run x "$WORK/dir"
+expect_rc 1 "directory input on x"
+expect_stderr_has "is a directory" "directory input on x"
 
 run t "$WORK/missing.lolz"
 expect_rc 1 "missing file t"

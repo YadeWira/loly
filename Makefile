@@ -260,6 +260,7 @@ $(WX64D_OBJS_INC): $(WX64D_C_OBJS)
 
 check: all
 	tests/cli/cli_smoke.sh
+	tests/cli/container_smoke.sh
 
 clean:
 	rm -rf $(BUILD)

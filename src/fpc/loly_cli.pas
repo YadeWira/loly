@@ -32,11 +32,11 @@ begin
   WriteLn('build: decoder-only (capabilities: decode, inspect; a/bench and compat pack unavailable)');
   {$endif}
   WriteLn;
-  WriteLn('usage: loly a [options] FILE...      compress: FILE -> FILE.lly');
-  WriteLn('       loly x [options] FILE...      decompress: FILE.lly/.loly/.lolz -> FILE (else FILE.out)');
+  WriteLn('usage: loly a [options] FILE|DIR... compress: FILE -> FILE.lly, DIR -> DIR.llyc container');
+  WriteLn('       loly x [options] FILE...      decompress: .lly/.loly/.lolz -> FILE; .llyc container -> DIR');
   WriteLn('       loly t [options] FILE...      test: decode and verify, write nothing');
-  WriteLn('       loly info FILE...             inspect each stream header');
-  WriteLn('       loly list FILE...             one-line summary of each stream');
+  WriteLn('       loly info FILE...             inspect each stream header (or container summary)');
+  WriteLn('       loly list FILE...             one-line stream summary (or container entries)');
   WriteLn('       loly bench [options] FILE...  time encode and decode');
   WriteLn('       loly selftest                 internal checks of this build');
   WriteLn('       loly compat pack|unpack ...   legacy lolz_x64.exe / cls-lolz_*.exe grammar');
@@ -59,6 +59,15 @@ begin
   WriteLn('  --no-sync              a, x: do not fsync the output before publishing');
   WriteLn('  --clean-temps          a, x: remove stale loly temporaries in output directories');
   WriteLn('  --                     everything after it is an input file');
+  WriteLn;
+  WriteLn('folders / containers (docs/CONTAINER.md):');
+  WriteLn('  loly a DIR             create a .llyc container with relative paths and empty dirs');
+  WriteLn('  loly a -o out.llyc DIR write the container to out.llyc');
+  WriteLn('  loly x [options] C.llyc  extract to C/ (or -o DIR); detect containers by content magic');
+  WriteLn('  loly list C.llyc       list container entries;  loly info C.llyc  summary');
+  WriteLn('  loly t C.llyc          verify every entry stream, size and SHA-256, write nothing');
+  WriteLn('  symlinks/special files are skipped with a warning; paths are validated against');
+  WriteLn('  traversal/absolute/backslash/duplicates on both creation and extraction.');
   WriteLn;
   WriteLn('decoder options (x, t):');
   WriteLn('  --max-output=SIZE      cap decoded output (K/M/G binary; default 256M; 0 = no limit)');

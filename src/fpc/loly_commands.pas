@@ -14,7 +14,7 @@ unit loly_commands;
 interface
 
 uses
-  SysUtils, loly_defs, loly_util, loly_capi, loly_sys;
+  SysUtils, loly_defs, loly_util, loly_capi, loly_sys, loly_container;
 
 { Runs the parsed command and returns the process exit code (0, 1, 2 or 3). }
 function RunCommand(const opts: TOptions): Integer;
@@ -22,7 +22,7 @@ function RunCommand(const opts: TOptions): Integer;
 implementation
 
 uses
-  ctypes, Classes;
+  ctypes, Classes, loly_sha256;
 
 type
   TStrArray = array of string;
@@ -57,6 +57,7 @@ type
     StartUs: QWord;
     InBytes: QWord;
     OutBytes: QWord;
+    OriginalSize: QWord;
     CodecUs: QWord;
     VerifyUs: QWord;
     WriteUs: QWord;
@@ -64,6 +65,13 @@ type
     BenchRuns: Integer;
     BestEncUs: QWord;
     BestDecUs: QWord;
+    { Container (.llyc) result details. }
+    IsContainer: Boolean;
+    HasCont: Boolean;
+    Cont: TContainer;
+    EntryCount: Integer;
+    FileCount: Integer;
+    DirCount: Integer;
   end;
 
   TSinkMode = (smDiscard, smAtomic, smCompare);
@@ -77,6 +85,8 @@ type
     CompareOffset: QWord;
     OutCount: QWord;
     ErrMsg: string;
+    HashEnabled: Boolean;
+    HashCtx: TSha256Ctx;
   end;
 
 { ------------------------------------------------------------------------- }{ Codec callbacks (cdecl, called synchronously by the C core)               }
@@ -410,6 +420,8 @@ begin
     smDiscard:
       begin
         Inc(st^.OutCount, QWord(len));
+        if st^.HashEnabled then
+          Sha256Update(st^.HashCtx, data, QWord(len));
         Result := cint(LOLY_OK);
       end;
     smAtomic:
@@ -425,6 +437,8 @@ begin
           Exit(cint(LOLY_ERR_FILE));
         end;
         Inc(st^.OutCount, QWord(len));
+        if st^.HashEnabled then
+          Sha256Update(st^.HashCtx, data, QWord(len));
         Result := cint(LOLY_OK);
       end;
     smCompare:
@@ -465,12 +479,19 @@ begin
 end;
 
 procedure SetupSink(var sink: TlolySink; var st: TSinkState; mode: TSinkMode;
-  atomicPtr: TAtomicOutPtr);
+  atomicPtr: TAtomicOutPtr; hashEnabled: Boolean = False);
 begin
-  FillChar(st, SizeOf(st), 0);
   st.Mode := mode;
   st.AtomicPtr := atomicPtr;
   st.CompareFd := -1;
+  st.CompareOffset := 0;
+  st.OutCount := 0;
+  st.ErrMsg := '';
+  st.HashEnabled := hashEnabled;
+  if hashEnabled then
+    Sha256Init(st.HashCtx)
+  else
+    FillChar(st.HashCtx, SizeOf(st.HashCtx), 0);
   InitSink(sink);
   sink.write := @SinkWriteCb;
   sink.user_data := @st;
@@ -555,7 +576,12 @@ var
   base, dir: string;
 begin
   if opts.Command = cmdAdd then
-    base := AOutputName(input)
+  begin
+    if EntryIsDirectory(input) and not EntryIsSymlinkNoFollow(input) then
+      base := ContainerOutputName(input)
+    else
+      base := AOutputName(input);
+  end
   else
     base := XOutputName(input);
   if opts.OutputDirGiven then
@@ -570,7 +596,7 @@ begin
   end
   else
   begin
-    dir := ExtractFileDir(input);
+    dir := ExtractFileDir(TrimTrailingSeparators(input));
     if dir = '' then
       Result := base
     else
@@ -806,6 +832,1130 @@ begin
   end;
 end;
 
+{ ------------------------------------------------------------------------- }{ Container (.llyc) helpers                                                 }
+{ ------------------------------------------------------------------------- }
+function FileIsContainer(fd: cint; fileSize: QWord): Boolean;
+var
+  hdr, err: string;
+begin
+  Result := False;
+  if fileSize < 8 then Exit;
+  if not ReadExactAtFd(fd, 0, 8, hdr, err) then Exit;
+  Result := IsContainerMagic(hdr);
+  if not SeekFd(fd, 0, err) then
+    Result := False;
+end;
+
+procedure ResetSinkHash(var st: TSinkState; enabled: Boolean);
+begin
+  st.HashEnabled := enabled;
+  if enabled then
+    Sha256Init(st.HashCtx)
+  else
+    FillChar(st.HashCtx, SizeOf(st.HashCtx), 0);
+end;
+
+function DecodeStreamData(const data: string; threads: Integer; maxOut: QWord;
+  mode: TSinkMode; atomicPtr: TAtomicOutPtr; hashEnabled: Boolean;
+  out outCount: QWord; out digest: TSha256Digest; out errMsg: string;
+  out stats: TlolyCodecStats): cint;
+var
+  st: TSinkState;
+  sink: TlolySink;
+  inp: TlolyInput;
+  decOpts: TlolyDecOptions;
+  cerr: TlolyError;
+  stC: cint;
+begin
+  SetupSink(sink, st, mode, atomicPtr, hashEnabled);
+  InitInput(inp);
+  inp.kind := LOLY_IN_BUFFER;
+  if Length(data) > 0 then
+    inp.data := PByte(PAnsiChar(data))
+  else
+    inp.data := nil;
+  inp.size := csize_t(Length(data));
+  inp.offset := 0;
+  FillDecOptions(threads, False, maxOut, decOpts);
+  InitStats(stats);
+  InitError(cerr);
+  stC := loly_decode(@inp, @sink, @decOpts, @stats, @cerr);
+  outCount := st.OutCount;
+  if hashEnabled then
+    Sha256Final(st.HashCtx, digest)
+  else
+    FillChar(digest, SizeOf(digest), 0);
+  if stC = LOLY_OK then
+  begin
+    errMsg := '';
+    if st.ErrMsg <> '' then errMsg := st.ErrMsg;
+  end
+  else
+    errMsg := CErrorText(cerr, stC, st.ErrMsg);
+  Result := stC;
+end;
+
+function HashFdAndRewind(fd: cint; expectedSize: QWord;
+  out digest: TSha256Digest; out errMsg: string): Boolean;
+var
+  ctx: TSha256Ctx;
+  buf: array[0..65535] of Byte;
+  got: csize_t;
+  total: QWord;
+begin
+  Result := False;
+  errMsg := '';
+  Sha256Init(ctx);
+  total := 0;
+  repeat
+    if not ReadFd(fd, buf[0], csize_t(SizeOf(buf)), got, errMsg) then
+    begin
+      errMsg := 'read failed: ' + errMsg;
+      Exit;
+    end;
+    if got = 0 then Break;
+    Sha256Update(ctx, @buf[0], QWord(got));
+    Inc(total, QWord(got));
+  until False;
+  Sha256Final(ctx, digest);
+  if total <> expectedSize then
+  begin
+    errMsg := 'file changed while reading (size ' + IntToStr(total) +
+      ' B, expected ' + IntToStr(expectedSize) + ' B)';
+    Exit;
+  end;
+  if not SeekFd(fd, 0, errMsg) then Exit;
+  Result := True;
+end;
+
+procedure FillContainerOptions(const opts: TOptions;
+  var opt: TContainerOptions);
+begin
+  opt.Level := opts.Codec.Level;
+  opt.Threads := LongWord(opts.Threads);
+  opt.LMode := opts.Codec.LMode;
+  opt.ParserPaths := opts.Codec.ParserPaths;
+  opt.DictSize := opts.Codec.DictSize;
+  opt.BlockSize := opts.Codec.BlockSize;
+  opt.LDMF := opts.Codec.LDMF;
+  opt.Detect := opts.Codec.Detect;
+  opt.OH := opts.Codec.OH;
+  opt.OS_ := opts.Codec.OS_;
+end;
+
+procedure CountContainerEntries(const cont: TContainer; out files,
+  dirs: Integer);
+var
+  i: Integer;
+begin
+  files := 0;
+  dirs := 0;
+  for i := 0 to Length(cont.Entries) - 1 do
+    if cont.Entries[i].Kind = CONTAINER_KIND_DIR then
+      Inc(dirs)
+    else
+      Inc(files);
+end;
+
+function ContainerTotalSize(const cont: TContainer; out total: QWord;
+  out errMsg: string): Boolean;
+var
+  i: Integer;
+  sz: QWord;
+begin
+  Result := False;
+  total := 0;
+  errMsg := '';
+  for i := 0 to Length(cont.Entries) - 1 do
+  begin
+    if cont.Entries[i].Kind <> CONTAINER_KIND_FILE then Continue;
+    sz := cont.Entries[i].Size;
+    if sz > High(QWord) - total then
+    begin
+      errMsg := 'malformed container: total size overflow';
+      Exit;
+    end;
+    Inc(total, sz);
+  end;
+  Result := True;
+end;
+
+function CheckContainerEntries(fd: cint; const cont: TContainer;
+  const opts: TOptions; maxTotal: QWord; out totalOut, codecUs: QWord;
+  out errMsg: string): Boolean;
+var
+  i: Integer;
+  e: TContainerEntry;
+  data, derr: string;
+  cap, outCount: QWord;
+  digest: TSha256Digest;
+  stats: TlolyCodecStats;
+  stC: cint;
+  t0: QWord;
+begin
+  Result := False;
+  totalOut := 0;
+  codecUs := 0;
+  errMsg := '';
+  for i := 0 to Length(cont.Entries) - 1 do
+  begin
+    if StopRequested then
+    begin
+      errMsg := 'interrupted';
+      Exit;
+    end;
+    e := cont.Entries[i];
+    if e.Kind <> CONTAINER_KIND_FILE then Continue;
+    if not ReadContainerStream(fd, e, data, derr) then
+    begin
+      errMsg := 'entry "' + e.Name + '": ' + derr;
+      Exit;
+    end;
+    if e.Size < High(QWord) then
+      cap := e.Size + 1
+    else
+      cap := 0;
+    t0 := MonoUs;
+    stC := DecodeStreamData(data, opts.Threads, cap, smDiscard, nil, True,
+      outCount, digest, derr, stats);
+    Inc(codecUs, MonoUs - t0);
+    if stC <> LOLY_OK then
+    begin
+      errMsg := 'entry "' + e.Name + '": ' + derr;
+      Exit;
+    end;
+    if (outCount <> e.Size) or (stats.output_bytes <> e.Size) then
+    begin
+      errMsg := 'entry "' + e.Name + '": decoded size mismatch (expected ' +
+        IntToStr(e.Size) + ' B, got ' + IntToStr(outCount) + ' B)';
+      Exit;
+    end;
+    if not DigestsEqual(digest, e.Sha256) then
+    begin
+      errMsg := 'entry "' + e.Name + '": SHA-256 checksum mismatch';
+      Exit;
+    end;
+    if e.Size > High(QWord) - totalOut then
+    begin
+      errMsg := 'container total size overflow';
+      Exit;
+    end;
+    Inc(totalOut, e.Size);
+    if (maxTotal <> 0) and (totalOut > maxTotal) then
+    begin
+      errMsg := '--max-output exceeded';
+      Exit;
+    end;
+    data := '';
+  end;
+  Result := True;
+end;
+
+function VerifyContainerFile(const path: string; const opts: TOptions;
+  out errMsg: string): Boolean;
+var
+  fd: cint;
+  size, totalOut, codecUs: QWord;
+  cont: TContainer;
+  derr: string;
+begin
+  Result := False;
+  errMsg := '';
+  fd := -1;
+  if not OpenInputFile(path, fd, size, errMsg) then Exit;
+  try
+    if not ReadContainerAtFd(fd, size, cont, derr) then
+    begin
+      errMsg := derr;
+      Exit;
+    end;
+    if not CheckContainerEntries(fd, cont, opts, 0, totalOut, codecUs, derr) then
+    begin
+      errMsg := derr;
+      Exit;
+    end;
+    Result := True;
+  finally
+    if fd >= 0 then CloseFd(fd);
+  end;
+end;
+
+function ResolveContainerDest(const opts: TOptions; const input: string): string;
+var
+  base, dir: string;
+begin
+  base := XOutputName(input);
+  if opts.OutputDirGiven then
+    Result := JoinPath(opts.OutputDir, base)
+  else if opts.OutputGiven then
+  begin
+    if opts.InputCount = 1 then
+      Result := opts.OutputArg
+    else
+      Result := JoinPath(opts.OutputArg, base);
+  end
+  else
+  begin
+    dir := ExtractFileDir(TrimTrailingSeparators(input));
+    if dir = '' then
+      Result := base
+    else
+      Result := JoinPath(dir, base);
+  end;
+  Result := TrimTrailingSeparators(Result);
+end;
+
+function ClaimContainerOutput(var state: TRunState; const opts: TOptions;
+  const input, dest: string; out errMsg: string): Boolean;
+var
+  i, k: Integer;
+  key, parent: string;
+begin
+  Result := False;
+  errMsg := '';
+  if dest = '' then
+  begin
+    errMsg := 'empty output path';
+    Exit;
+  end;
+  if Pos(#0, dest) > 0 then
+  begin
+    errMsg := 'output path contains NUL';
+    Exit;
+  end;
+  for i := 0 to opts.InputCount - 1 do
+    if SameFilePath(dest, opts.Inputs[i]) then
+    begin
+      errMsg := 'output would overwrite input ' + opts.Inputs[i] + ': ' + dest;
+      Exit;
+    end;
+  key := PathKey(dest);
+  k := KeyIndex(state.OutputKeys, key);
+  if k >= 0 then
+  begin
+    errMsg := 'output ' + dest + ' is also produced by ' + state.OutputSources[k];
+    Exit;
+  end;
+  if EntryIsSymlinkNoFollow(dest) then
+  begin
+    if not opts.Force then
+      errMsg := 'output already exists (use -f to replace): ' + dest
+    else
+      errMsg := 'output exists and is not a directory: ' + dest;
+    Exit;
+  end;
+  if EntryIsDirectory(dest) then
+  begin
+    if not opts.Force then
+    begin
+      errMsg := 'output already exists (use -f to replace): ' + dest;
+      Exit;
+    end;
+  end
+  else if EntryExists(dest) then
+  begin
+    if not opts.Force then
+    begin
+      errMsg := 'output already exists (use -f to replace): ' + dest;
+      Exit;
+    end;
+    if not EntryIsRegularNoFollow(dest) then
+    begin
+      errMsg := 'output exists and is not a directory or regular file: ' + dest;
+      Exit;
+    end;
+  end;
+  parent := ExtractFileDir(dest);
+  if parent = '' then parent := '.';
+  if not EntryIsDirectory(parent) then
+  begin
+    errMsg := 'output directory does not exist: ' + parent;
+    Exit;
+  end;
+  SetLength(state.OutputKeys, Length(state.OutputKeys) + 1);
+  state.OutputKeys[Length(state.OutputKeys) - 1] := key;
+  SetLength(state.OutputSources, Length(state.OutputSources) + 1);
+  state.OutputSources[Length(state.OutputSources) - 1] := input;
+  Result := True;
+end;
+
+function BeginStagingDir(const parent: string; out staging: string;
+  out errMsg: string): Boolean;
+var
+  seq: Integer;
+  name, full: string;
+  already: Boolean;
+begin
+  Result := False;
+  staging := '';
+  errMsg := '';
+  if not EntryIsDirectory(parent) then
+  begin
+    errMsg := 'output directory does not exist: ' + parent;
+    Exit;
+  end;
+  for seq := 0 to 9999 do
+  begin
+    name := '.loly-tmp-' + IntToStr(CurrentPid) + '-' + IntToStr(seq);
+    full := JoinPath(parent, name);
+    if TryMkdirDefault(full, already) then
+    begin
+      staging := full;
+      RegisterTempDir(staging);
+      Result := True;
+      Exit;
+    end;
+    if not already then
+    begin
+      errMsg := 'cannot create temporary directory in ' + parent;
+      Exit;
+    end;
+  end;
+  errMsg := 'cannot allocate a temporary directory name in ' + parent;
+end;
+
+procedure SortDirEntries(var entries: TDirEntries; lo, hi: Integer);
+var
+  i, j: Integer;
+  pivot: TDirEntry;
+  tmp: TDirEntry;
+begin
+  if lo >= hi then Exit;
+  pivot := entries[(lo + hi) div 2];
+  i := lo;
+  j := hi;
+  while i <= j do
+  begin
+    while CompareStr(entries[i].Name, pivot.Name) < 0 do Inc(i);
+    while CompareStr(entries[j].Name, pivot.Name) > 0 do Dec(j);
+    if i <= j then
+    begin
+      tmp := entries[i];
+      entries[i] := entries[j];
+      entries[j] := tmp;
+      Inc(i);
+      Dec(j);
+    end;
+  end;
+  if lo < j then SortDirEntries(entries, lo, j);
+  if i < hi then SortDirEntries(entries, i, hi);
+end;
+
+function PreflightMergeEntry(const dest: string;
+  const e: TContainerEntry; out errMsg: string): Boolean;
+var
+  cur, part: string;
+  p, start: Integer;
+  isLast: Boolean;
+  name: string;
+begin
+  Result := False;
+  errMsg := '';
+  name := e.Name;
+  cur := dest;
+  start := 1;
+  for p := 1 to Length(name) + 1 do
+  begin
+    if (p > Length(name)) or (name[p] = '/') then
+    begin
+      part := Copy(name, start, p - start);
+      start := p + 1;
+      isLast := p > Length(name);
+      cur := JoinPath(cur, part);
+      if EntryIsSymlinkNoFollow(cur) then
+      begin
+        errMsg := 'destination path contains a symlink: ' + cur;
+        Exit;
+      end;
+      if EntryExists(cur) then
+      begin
+        if EntryIsDirectory(cur) then
+        begin
+          if isLast and (e.Kind = CONTAINER_KIND_FILE) then
+          begin
+            errMsg := 'cannot replace directory with file: ' + cur;
+            Exit;
+          end;
+        end
+        else
+        begin
+          if not isLast then
+          begin
+            errMsg := 'destination path component is not a directory: ' + cur;
+            Exit;
+          end;
+          if e.Kind = CONTAINER_KIND_DIR then
+          begin
+            errMsg := 'cannot replace file with directory: ' + cur;
+            Exit;
+          end;
+          if not EntryIsRegularNoFollow(cur) then
+          begin
+            errMsg := 'destination entry is not a regular file: ' + cur;
+            Exit;
+          end;
+        end;
+      end
+      else
+        Break;
+    end;
+  end;
+  Result := True;
+end;
+
+procedure ProcessAddContainer(const opts: TOptions; var state: TRunState;
+  const input: string; var res: TFileResult);
+var
+  dest, errMsg, failMsg, headerData, manifestData, trailerData: string;
+  a: TAtomicOut;
+  entries: TContainerEntries;
+  entryCount: Integer;
+  opt: TContainerOptions;
+  currentOffset, totalInput, totalSize: QWord;
+  manifestSha: TSha256Digest;
+  files, dirs, i: Integer;
+  seenNames: TStringList;
+
+  procedure AddEntry(const e: TContainerEntry);
+  begin
+    if entryCount >= Length(entries) then
+      SetLength(entries, entryCount + 16);
+    entries[entryCount] := e;
+    Inc(entryCount);
+  end;
+
+  procedure EncodeOne(const rel, fullPath: string);
+  var
+    fd: cint;
+    size, stored: QWord;
+    e: TContainerEntry;
+    digest: TSha256Digest;
+    err2: string;
+    encSink: TlolySink;
+    encState: TSinkState;
+    inp: TlolyInput;
+    encOpts: TlolyEncOptions;
+    stats: TlolyCodecStats;
+    cerr: TlolyError;
+    stC: cint;
+    t0: QWord;
+  begin
+    if failMsg <> '' then Exit;
+    fd := -1;
+    if not EntryIsRegularNoFollow(fullPath) then
+    begin
+      failMsg := 'entry "' + rel + '": not a regular file';
+      Exit;
+    end;
+    if not OpenInputFile(fullPath, fd, size, err2) then
+    begin
+      failMsg := 'cannot open "' + rel + '": ' + err2;
+      Exit;
+    end;
+    try
+      if not HashFdAndRewind(fd, size, digest, err2) then
+      begin
+        failMsg := 'entry "' + rel + '": ' + err2;
+        Exit;
+      end;
+      e.Kind := CONTAINER_KIND_FILE;
+      e.Name := rel;
+      e.Size := size;
+      e.StoredOffset := currentOffset;
+      e.StoredSize := 0;
+      e.Method := CONTAINER_METHOD_LOLZ;
+      e.Flags := 0;
+      e.Sha256 := digest;
+
+      if opts.DryRun then
+        SetupSink(encSink, encState, smDiscard, nil)
+      else
+        SetupSink(encSink, encState, smAtomic, @a);
+      InitInput(inp);
+      inp.kind := LOLY_IN_FD;
+      inp.fd := fd;
+      inp.size := size;
+      FillEncOptions(opts, encOpts);
+      InitStats(stats);
+      InitError(cerr);
+      t0 := MonoUs;
+      stC := loly_encode(@inp, @encSink, @encOpts, @stats, @cerr);
+      Inc(res.CodecUs, MonoUs - t0);
+      if stC <> LOLY_OK then
+      begin
+        failMsg := 'entry "' + rel + '": ' + CErrorText(cerr, stC, encState.ErrMsg);
+        Exit;
+      end;
+      stored := encState.OutCount;
+      if stored = 0 then
+      begin
+        failMsg := 'entry "' + rel + '": encoder produced an empty stream';
+        Exit;
+      end;
+      if (stored > High(QWord) - currentOffset) or
+         (size > High(QWord) - totalInput) then
+      begin
+        failMsg := 'container is too large';
+        Exit;
+      end;
+      e.StoredSize := stored;
+      e.StoredOffset := currentOffset;
+      Inc(currentOffset, stored);
+      Inc(totalInput, size);
+      AddEntry(e);
+    finally
+      if fd >= 0 then CloseFd(fd);
+    end;
+  end;
+
+  procedure Walk(const relDir: string);
+  var
+    fullDir, rel, err2, lname: string;
+    des: TDirEntries;
+    i, idx: Integer;
+    de: TDirEntry;
+    e: TContainerEntry;
+  begin
+    if (failMsg <> '') or StopRequested then Exit;
+    if relDir = '' then
+      fullDir := input
+    else
+      fullDir := JoinPath(input, relDir);
+    if not ListDirectory(fullDir, des, err2) then
+    begin
+      failMsg := 'cannot read directory "' + fullDir + '": ' + err2;
+      Exit;
+    end;
+    if Length(des) > 1 then
+      SortDirEntries(des, 0, Length(des) - 1);
+    for i := 0 to Length(des) - 1 do
+    begin
+      if (failMsg <> '') or StopRequested then Exit;
+      de := des[i];
+      if relDir = '' then
+        rel := de.Name
+      else
+        rel := relDir + '/' + de.Name;
+      if de.IsSymlink then
+      begin
+        WarnFile(input, 'skipping symlink "' + rel + '"');
+        Inc(state.Counts.Warnings);
+        Continue;
+      end;
+      if (not de.IsDir) and (not de.IsRegular) then
+      begin
+        WarnFile(input, 'skipping special file "' + rel + '"');
+        Inc(state.Counts.Warnings);
+        Continue;
+      end;
+      if not ValidateContainerPath(rel, err2) then
+      begin
+        failMsg := 'cannot store path "' + rel + '": ' + err2;
+        Exit;
+      end;
+      lname := LowerCase(rel);
+      if seenNames.Find(lname, idx) then
+      begin
+        failMsg := 'duplicate or case-colliding path "' + rel + '"';
+        Exit;
+      end;
+      seenNames.Add(lname);
+      if de.IsDir then
+      begin
+        e.Kind := CONTAINER_KIND_DIR;
+        e.Name := rel;
+        e.Size := 0;
+        e.StoredOffset := 0;
+        e.StoredSize := 0;
+        e.Method := CONTAINER_METHOD_NONE;
+        e.Flags := 0;
+        FillChar(e.Sha256, SizeOf(e.Sha256), 0);
+        AddEntry(e);
+        Walk(rel);
+        Continue;
+      end;
+      if de.IsRegular then
+      begin
+        EncodeOne(rel, JoinPath(input, rel));
+        Continue;
+      end;
+    end;
+  end;
+
+var
+  t0, verifyStart: QWord;
+begin
+  res.IsContainer := True;
+  dest := ResolveDest(opts, input);
+  res.OutputName := dest;
+  if PathIsWithin(dest, input) then
+  begin
+    res.ErrorMsg := 'output path is inside the input directory: ' + dest;
+    Exit;
+  end;
+  if not ClaimOutput(state, opts, input, dest, errMsg) then
+  begin
+    res.ErrorMsg := errMsg;
+    Exit;
+  end;
+  FillContainerOptions(opts, opt);
+  FillChar(a, SizeOf(a), 0);
+  a.Fd := -1;
+  seenNames := TStringList.Create;
+  seenNames.Sorted := True;
+  seenNames.CaseSensitive := True;
+  entries := nil;
+  entryCount := 0;
+  currentOffset := CONTAINER_HEADER_SIZE;
+  totalInput := 0;
+  failMsg := '';
+  try
+    BuildContainerHeader(headerData);
+    if not opts.DryRun then
+    begin
+      if not AtomicBegin(a, dest, errMsg) then
+      begin
+        res.ErrorMsg := errMsg;
+        Exit;
+      end;
+      if not AtomicWrite(a, headerData[1], csize_t(Length(headerData)), errMsg) then
+      begin
+        AtomicAbort(a);
+        res.ErrorMsg := errMsg;
+        Exit;
+      end;
+    end;
+    Walk('');
+    res.InBytes := totalInput;
+    res.OriginalSize := totalInput;
+    if StopRequested then HaltIfStopped;
+    if failMsg <> '' then
+    begin
+      if a.Active then AtomicAbort(a);
+      res.ErrorMsg := failMsg;
+      Exit;
+    end;
+    SetLength(entries, entryCount);
+    if not SerializeManifest(entries, opt, manifestData, errMsg) then
+    begin
+      if a.Active then AtomicAbort(a);
+      res.ErrorMsg := errMsg;
+      Exit;
+    end;
+    manifestSha := Sha256OfString(manifestData);
+    if QWord(Length(manifestData)) > High(QWord) - currentOffset then
+    begin
+      if a.Active then AtomicAbort(a);
+      res.ErrorMsg := 'container is too large';
+      Exit;
+    end;
+    totalSize := currentOffset + QWord(Length(manifestData)) + CONTAINER_TRAILER_SIZE;
+    BuildContainerTrailer(currentOffset, QWord(Length(manifestData)),
+      totalSize, QWord(entryCount), manifestSha, trailerData);
+    if not opts.DryRun then
+    begin
+      if not AtomicWrite(a, manifestData[1], csize_t(Length(manifestData)), errMsg) then
+      begin
+        AtomicAbort(a);
+        res.ErrorMsg := errMsg;
+        Exit;
+      end;
+      if not AtomicWrite(a, trailerData[1], csize_t(Length(trailerData)), errMsg) then
+      begin
+        AtomicAbort(a);
+        res.ErrorMsg := errMsg;
+        Exit;
+      end;
+    end;
+    files := 0;
+    dirs := 0;
+    for i := 0 to entryCount - 1 do
+      if entries[i].Kind = CONTAINER_KIND_DIR then
+        Inc(dirs)
+      else
+        Inc(files);
+    res.EntryCount := entryCount;
+    res.FileCount := files;
+    res.DirCount := dirs;
+    res.OutBytes := totalSize;
+    if opts.DryRun then
+    begin
+      res.Ok := True;
+      Exit;
+    end;
+    if StopRequested then
+    begin
+      AtomicAbort(a);
+      HaltIfStopped;
+    end;
+    if not opts.NoVerify then
+    begin
+      verifyStart := MonoUs;
+      if not VerifyContainerFile(a.TmpPath, opts, errMsg) then
+      begin
+        AtomicAbort(a);
+        res.ErrorMsg := 'verification failed: ' + errMsg;
+        Exit;
+      end;
+      Inc(res.VerifyUs, MonoUs - verifyStart);
+    end;
+    if StopRequested then
+    begin
+      AtomicAbort(a);
+      HaltIfStopped;
+    end;
+    t0 := MonoUs;
+    if not AtomicCommit(a, opts.Force, opts.NoSync, errMsg) then
+    begin
+      res.ErrorMsg := errMsg;
+      Exit;
+    end;
+    Inc(res.WriteUs, MonoUs - t0);
+    res.Ok := True;
+  finally
+    if a.Active then
+      AtomicAbort(a);
+    seenNames.Free;
+  end;
+end;
+
+procedure ProcessExtractContainer(const opts: TOptions; var state: TRunState;
+  const input: string; inFd: cint; inSize: QWord; var res: TFileResult);
+var
+  cont: TContainer;
+  errMsg, err2, dest, staging, target, streamData: string;
+  totalSize, outTotal, cUs, cap: QWord;
+  files, dirs, i: Integer;
+  stagingActive: Boolean;
+  parent: string;
+  e: TContainerEntry;
+  fa: TAtomicOut;
+  sink: TlolySink;
+  sinkState: TSinkState;
+  inp: TlolyInput;
+  decOpts: TlolyDecOptions;
+  stats: TlolyCodecStats;
+  cerr: TlolyError;
+  digest: TSha256Digest;
+  stC: cint;
+  t0: QWord;
+  srcPath, dstPath: string;
+begin
+  res.IsContainer := True;
+  dest := ResolveContainerDest(opts, input);
+  res.OutputName := dest;
+  if not ClaimContainerOutput(state, opts, input, dest, errMsg) then
+  begin
+    res.ErrorMsg := errMsg;
+    Exit;
+  end;
+  if not ReadContainerAtFd(inFd, inSize, cont, errMsg) then
+  begin
+    res.ErrorMsg := errMsg;
+    Exit;
+  end;
+  CountContainerEntries(cont, files, dirs);
+  res.EntryCount := Length(cont.Entries);
+  res.FileCount := files;
+  res.DirCount := dirs;
+  if not ContainerTotalSize(cont, totalSize, errMsg) then
+  begin
+    res.ErrorMsg := errMsg;
+    Exit;
+  end;
+  res.OriginalSize := totalSize;
+  if (opts.MaxOutput <> 0) and (totalSize > opts.MaxOutput) then
+  begin
+    res.ErrorMsg := '--max-output exceeded: container declares ' +
+      IntToStr(totalSize) + ' B, limit ' + IntToStr(opts.MaxOutput) + ' B';
+    Exit;
+  end;
+
+  if opts.DryRun then
+  begin
+    if not CheckContainerEntries(inFd, cont, opts, opts.MaxOutput, outTotal,
+      cUs, errMsg) then
+    begin
+      res.ErrorMsg := errMsg;
+      Exit;
+    end;
+    res.CodecUs := cUs;
+    res.OutBytes := outTotal;
+    res.Ok := True;
+    Exit;
+  end;
+
+  parent := ExtractFileDir(dest);
+  if parent = '' then parent := '.';
+  if not BeginStagingDir(parent, staging, errMsg) then
+  begin
+    res.ErrorMsg := errMsg;
+    Exit;
+  end;
+  stagingActive := True;
+  try
+    for i := 0 to Length(cont.Entries) - 1 do
+    begin
+      e := cont.Entries[i];
+      if e.Kind = CONTAINER_KIND_DIR then
+      begin
+        target := JoinPath(staging, e.Name);
+        if not EnsureDirPath(target, err2) then
+        begin
+          res.ErrorMsg := 'entry "' + e.Name + '": ' + err2;
+          Exit;
+        end;
+      end;
+    end;
+
+    for i := 0 to Length(cont.Entries) - 1 do
+    begin
+      if StopRequested then HaltIfStopped;
+      e := cont.Entries[i];
+      if e.Kind <> CONTAINER_KIND_FILE then Continue;
+      target := JoinPath(staging, e.Name);
+      if not EnsureDirPath(ExtractFileDir(target), err2) then
+      begin
+        res.ErrorMsg := 'entry "' + e.Name + '": ' + err2;
+        Exit;
+      end;
+      if not ReadContainerStream(inFd, e, streamData, errMsg) then
+      begin
+        res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
+        Exit;
+      end;
+      FillChar(fa, SizeOf(fa), 0);
+      fa.Fd := -1;
+      if not AtomicBegin(fa, target, errMsg) then
+      begin
+        res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
+        Exit;
+      end;
+      try
+        SetupSink(sink, sinkState, smAtomic, @fa, True);
+        InitInput(inp);
+        inp.kind := LOLY_IN_BUFFER;
+        if Length(streamData) > 0 then
+          inp.data := PByte(PAnsiChar(streamData))
+        else
+          inp.data := nil;
+        inp.size := csize_t(Length(streamData));
+        inp.offset := 0;
+        if e.Size < High(QWord) then
+          cap := e.Size + 1
+        else
+          cap := 0;
+        FillDecOptions(opts.Threads, False, cap, decOpts);
+        InitStats(stats);
+        InitError(cerr);
+        t0 := MonoUs;
+        stC := loly_decode(@inp, @sink, @decOpts, @stats, @cerr);
+        Inc(res.CodecUs, MonoUs - t0);
+        if stC <> LOLY_OK then
+        begin
+          errMsg := CErrorText(cerr, stC, sinkState.ErrMsg);
+          AtomicAbort(fa);
+          res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
+          Exit;
+        end;
+        if (sinkState.OutCount <> e.Size) or (stats.output_bytes <> e.Size) then
+        begin
+          errMsg := 'decoded size mismatch (expected ' + IntToStr(e.Size) +
+            ' B, got ' + IntToStr(sinkState.OutCount) + ' B)';
+          AtomicAbort(fa);
+          res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
+          Exit;
+        end;
+        Sha256Final(sinkState.HashCtx, digest);
+        if not DigestsEqual(digest, e.Sha256) then
+        begin
+          errMsg := 'SHA-256 checksum mismatch';
+          AtomicAbort(fa);
+          res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
+          Exit;
+        end;
+        if StopRequested then
+        begin
+          AtomicAbort(fa);
+          HaltIfStopped;
+        end;
+        t0 := MonoUs;
+        if not AtomicCommit(fa, False, opts.NoSync, errMsg) then
+        begin
+          res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
+          Exit;
+        end;
+        Inc(res.WriteUs, MonoUs - t0);
+        Inc(res.OutBytes, e.Size);
+        streamData := '';
+      finally
+        if fa.Active then AtomicAbort(fa);
+      end;
+    end;
+
+    if StopRequested then HaltIfStopped;
+    if (not EntryExists(dest)) and (not EntryIsSymlinkNoFollow(dest)) then
+    begin
+      if not MoveDirNoReplace(staging, dest, errMsg) then
+      begin
+        res.ErrorMsg := errMsg;
+        Exit;
+      end;
+      UnregisterTempDir(staging);
+      staging := '';
+      stagingActive := False;
+      if not opts.NoSync then SyncParentOf(dest);
+    end
+    else if EntryIsDirectory(dest) and not EntryIsSymlinkNoFollow(dest) then
+    begin
+      for i := 0 to Length(cont.Entries) - 1 do
+      begin
+        e := cont.Entries[i];
+        if not PreflightMergeEntry(dest, e, errMsg) then
+        begin
+          res.ErrorMsg := errMsg;
+          Exit;
+        end;
+      end;
+      for i := 0 to Length(cont.Entries) - 1 do
+      begin
+        e := cont.Entries[i];
+        if e.Kind = CONTAINER_KIND_DIR then
+        begin
+          if not EnsureDirPath(JoinPath(dest, e.Name), err2) then
+          begin
+            res.ErrorMsg := 'entry "' + e.Name + '": ' + err2;
+            Exit;
+          end;
+        end;
+      end;
+      for i := 0 to Length(cont.Entries) - 1 do
+      begin
+        e := cont.Entries[i];
+        if e.Kind <> CONTAINER_KIND_FILE then Continue;
+        srcPath := JoinPath(staging, e.Name);
+        dstPath := JoinPath(dest, e.Name);
+        if not EnsureDirPath(ExtractFileDir(dstPath), err2) then
+        begin
+          res.ErrorMsg := 'entry "' + e.Name + '": ' + err2;
+          Exit;
+        end;
+        if not MovePathReplace(srcPath, dstPath, errMsg) then
+        begin
+          res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
+          Exit;
+        end;
+      end;
+      RemoveTreeQuiet(staging);
+      UnregisterTempDir(staging);
+      staging := '';
+      stagingActive := False;
+      if not opts.NoSync then SyncParentOf(dest);
+    end
+    else
+    begin
+      if not EntryIsRegularNoFollow(dest) then
+      begin
+        res.ErrorMsg := 'output exists and is not a directory or regular file: ' + dest;
+        Exit;
+      end;
+      RemoveFileQuiet(dest);
+      if EntryExists(dest) or EntryIsSymlinkNoFollow(dest) then
+      begin
+        res.ErrorMsg := 'cannot replace output: ' + dest;
+        Exit;
+      end;
+      if not MoveDirNoReplace(staging, dest, errMsg) then
+      begin
+        res.ErrorMsg := errMsg;
+        Exit;
+      end;
+      UnregisterTempDir(staging);
+      staging := '';
+      stagingActive := False;
+      if not opts.NoSync then SyncParentOf(dest);
+    end;
+    res.Ok := True;
+  finally
+    if stagingActive and (staging <> '') then
+    begin
+      RemoveTreeQuiet(staging);
+      UnregisterTempDir(staging);
+    end;
+  end;
+end;
+
+procedure ProcessTestContainer(const opts: TOptions; inFd: cint;
+  inSize: QWord; var res: TFileResult);
+var
+  cont: TContainer;
+  errMsg: string;
+  totalSize, outTotal, cUs: QWord;
+  files, dirs: Integer;
+begin
+  res.IsContainer := True;
+  if not ReadContainerAtFd(inFd, inSize, cont, errMsg) then
+  begin
+    res.ErrorMsg := errMsg;
+    Exit;
+  end;
+  CountContainerEntries(cont, files, dirs);
+  res.EntryCount := Length(cont.Entries);
+  res.FileCount := files;
+  res.DirCount := dirs;
+  if not ContainerTotalSize(cont, totalSize, errMsg) then
+  begin
+    res.ErrorMsg := errMsg;
+    Exit;
+  end;
+  res.OriginalSize := totalSize;
+  if (opts.MaxOutput <> 0) and (totalSize > opts.MaxOutput) then
+  begin
+    res.ErrorMsg := '--max-output exceeded: container declares ' +
+      IntToStr(totalSize) + ' B, limit ' + IntToStr(opts.MaxOutput) + ' B';
+    Exit;
+  end;
+  if not CheckContainerEntries(inFd, cont, opts, opts.MaxOutput, outTotal,
+    cUs, errMsg) then
+  begin
+    res.ErrorMsg := errMsg;
+    Exit;
+  end;
+  res.CodecUs := cUs;
+  res.OutBytes := outTotal;
+  res.Ok := True;
+end;
+
+procedure ProcessInspectContainer(inFd: cint; inSize: QWord;
+  var res: TFileResult);
+var
+  cont: TContainer;
+  errMsg: string;
+  files, dirs: Integer;
+  totalSize: QWord;
+begin
+  res.IsContainer := True;
+  if not ReadContainerAtFd(inFd, inSize, cont, errMsg) then
+  begin
+    res.ErrorMsg := errMsg;
+    Exit;
+  end;
+  CountContainerEntries(cont, files, dirs);
+  if not ContainerTotalSize(cont, totalSize, errMsg) then
+  begin
+    res.ErrorMsg := errMsg;
+    Exit;
+  end;
+  res.HasCont := True;
+  res.Cont := cont;
+  res.OriginalSize := totalSize;
+  res.EntryCount := Length(cont.Entries);
+  res.FileCount := files;
+  res.DirCount := dirs;
+  res.OutBytes := cont.FileSize;
+  res.Ok := True;
+end;
+
 { ------------------------------------------------------------------------- }{ Per-command file processing                                                }
 { ------------------------------------------------------------------------- }
 procedure InitResult(out res: TFileResult; cmd: TCommand; const filename: string;
@@ -837,6 +1987,16 @@ begin
   inFd := -1;
   FillChar(a, SizeOf(a), 0);
   a.Fd := -1;
+  if EntryIsSymlinkNoFollow(input) and EntryIsDirectory(input) then
+  begin
+    res.ErrorMsg := 'symlinked directories are not supported';
+    Exit;
+  end;
+  if EntryIsDirectory(input) then
+  begin
+    ProcessAddContainer(opts, state, input, res);
+    Exit;
+  end;
   if not OpenInputFile(input, inFd, inSize, errMsg) then
   begin
     res.ErrorMsg := errMsg;
@@ -964,6 +2124,11 @@ begin
   end;
   res.InBytes := inSize;
   try
+    if FileIsContainer(inFd, inSize) then
+    begin
+      ProcessExtractContainer(opts, state, input, inFd, inSize, res);
+      Exit;
+    end;
     dest := ResolveDest(opts, input);
     res.OutputName := dest;
     if not ClaimOutput(state, opts, input, dest, errMsg) then
@@ -1053,6 +2218,11 @@ begin
   end;
   res.InBytes := inSize;
   try
+    if FileIsContainer(inFd, inSize) then
+    begin
+      ProcessTestContainer(opts, inFd, inSize, res);
+      Exit;
+    end;
     InitInput(inp);
     inp.kind := LOLY_IN_FD;
     inp.fd := inFd;
@@ -1094,6 +2264,11 @@ begin
   end;
   res.InBytes := inSize;
   try
+    if FileIsContainer(inFd, inSize) then
+    begin
+      ProcessInspectContainer(inFd, inSize, res);
+      Exit;
+    end;
     InitInput(inp);
     inp.kind := LOLY_IN_FD;
     inp.fd := inFd;
@@ -1261,6 +2436,95 @@ begin
   end;
 end;
 
+function ContainerOptionsJson(const opt: TContainerOptions): string;
+var
+  o: TJsonObj;
+begin
+  JsonInit(o);
+  JsonAddInt(o, 'level', opt.Level);
+  JsonAddQWord(o, 'threads', QWord(opt.Threads));
+  JsonAddInt(o, 'lmode', opt.LMode);
+  JsonAddInt(o, 'parser_paths', opt.ParserPaths);
+  JsonAddQWord(o, 'dict_size', opt.DictSize);
+  JsonAddQWord(o, 'block_size', opt.BlockSize);
+  JsonAddInt(o, 'ldmf', opt.LDMF);
+  JsonAddInt(o, 'detect', opt.Detect);
+  JsonAddInt(o, 'oh', opt.OH);
+  JsonAddInt(o, 'os', opt.OS_);
+  Result := JsonLine(o);
+end;
+
+function ContainerEntriesJson(const cont: TContainer): string;
+var
+  i: Integer;
+  e: TContainerEntry;
+  o: TJsonObj;
+begin
+  Result := '[';
+  for i := 0 to Length(cont.Entries) - 1 do
+  begin
+    e := cont.Entries[i];
+    JsonInit(o);
+    JsonAddStr(o, 'path', e.Name);
+    if e.Kind = CONTAINER_KIND_DIR then
+      JsonAddStr(o, 'kind', 'dir')
+    else
+      JsonAddStr(o, 'kind', 'file');
+    JsonAddQWord(o, 'size', e.Size);
+    JsonAddQWord(o, 'stored_size', e.StoredSize);
+    JsonAddQWord(o, 'method', QWord(e.Method));
+    JsonAddStr(o, 'sha256', Sha256Hex(e.Sha256));
+    if i > 0 then Result := Result + ',';
+    Result := Result + JsonLine(o);
+  end;
+  Result := Result + ']';
+end;
+
+function OptIntText(v: Integer): string;
+begin
+  if v < 0 then
+    Result := 'default'
+  else
+    Result := IntToStr(v);
+end;
+
+procedure PrintContainerInfoHuman(const res: TFileResult);
+begin
+  WriteLn(res.FileName);
+  WriteLn('  format: loly container (version ', res.Cont.Version, ')');
+  WriteLn('  entries: ', res.EntryCount, ' (', res.FileCount, ' files, ',
+    res.DirCount, ' directories)');
+  WriteLn('  original_size: ', res.OriginalSize, ' B (',
+    FormatSize(res.OriginalSize), ')');
+  WriteLn('  stored_bytes: ', res.Cont.FileSize, ' B (',
+    FormatSize(res.Cont.FileSize), ')');
+  WriteLn('  manifest_bytes: ', res.Cont.ManifestSize, ' B');
+  WriteLn('  method: per-entry ', LOLY_FORMAT_NAME, ' ', LOLY_FORMAT_TAG, ' stream');
+  WriteLn('  options: level ', OptIntText(res.Cont.Opt.Level),
+    ', threads ', res.Cont.Opt.Threads,
+    ', lmode ', OptIntText(res.Cont.Opt.LMode),
+    ', parser-paths ', OptIntText(res.Cont.Opt.ParserPaths),
+    ', ldmf ', OptIntText(res.Cont.Opt.LDMF),
+    ', detect ', OptIntText(res.Cont.Opt.Detect));
+end;
+
+procedure PrintContainerListHuman(const res: TFileResult);
+var
+  i: Integer;
+  e: TContainerEntry;
+begin
+  WriteLn(res.FileName, ': loly container, ', res.EntryCount, ' entries (',
+    res.FileCount, ' files, ', res.DirCount, ' directories)');
+  for i := 0 to Length(res.Cont.Entries) - 1 do
+  begin
+    e := res.Cont.Entries[i];
+    if e.Kind = CONTAINER_KIND_DIR then
+      WriteLn('  d  ', e.Name, '/')
+    else
+      WriteLn('  f  ', e.Size, ' B  stored ', e.StoredSize, ' B  ', e.Name);
+  end;
+end;
+
 procedure PrintInfoHuman(const res: TFileResult);
 begin
   WriteLn(res.FileName);
@@ -1328,6 +2592,23 @@ begin
       if StreamInfoPreview(i) <> '' then
         JsonAddStr(o, 'preview', StreamInfoPreview(i));
     end;
+    if res.IsContainer then
+    begin
+      JsonAddBool(o, 'container', True);
+      JsonAddInt(o, 'entry_count', res.EntryCount);
+      JsonAddInt(o, 'file_count', res.FileCount);
+      JsonAddInt(o, 'dir_count', res.DirCount);
+      if res.HasCont then
+      begin
+        JsonAddInt(o, 'container_version', res.Cont.Version);
+        JsonAddQWord(o, 'original_size', res.OriginalSize);
+        JsonAddQWord(o, 'stored_bytes', res.Cont.FileSize);
+        JsonAddQWord(o, 'manifest_bytes', res.Cont.ManifestSize);
+        JsonAddRaw(o, 'options', ContainerOptionsJson(res.Cont.Opt));
+        if res.Command = cmdList then
+          JsonAddRaw(o, 'entries', ContainerEntriesJson(res.Cont));
+      end;
+    end;
     if res.Command = cmdBench then
     begin
       JsonAddInt(o, 'runs', res.BenchRuns);
@@ -1376,14 +2657,27 @@ begin
         begin
           Write(res.FileName, ' -> ', res.OutputName, ': OK');
           if res.DryRun then Write(' (dry run)');
+          if res.IsContainer then
+            Write('  (container: ', res.EntryCount, ' entries)');
           WriteLn;
         end;
       cmdTest:
-        WriteLn(res.FileName, ': OK  ', res.OutBytes, ' B decoded');
+        begin
+          Write(res.FileName, ': OK  ', res.OutBytes, ' B decoded');
+          if res.IsContainer then
+            Write('  (container: ', res.EntryCount, ' entries)');
+          WriteLn;
+        end;
       cmdInfo:
-        PrintInfoHuman(res);
+        if res.HasCont then
+          PrintContainerInfoHuman(res)
+        else
+          PrintInfoHuman(res);
       cmdList:
-        PrintListHuman(res);
+        if res.HasCont then
+          PrintContainerListHuman(res)
+        else
+          PrintListHuman(res);
       cmdBench:
         PrintBenchHuman(res);
     end;
@@ -1529,6 +2823,7 @@ var
   cv: string;
   p: PAnsiChar;
   tmpPid, tmpSeq: QWord;
+  errTmp: string;
 
   procedure Check(const name: string; cond: Boolean; const detail: string);
   begin
@@ -1672,6 +2967,27 @@ begin
   Check('size rejects unknown suffix', SizeRejected('1X'), '1X');
   Check('size rejects spaces', SizeRejected(' 1M') and SizeRejected('1M '), 'spaces');
   Check('size rejects overflow', SizeRejected('18446744073709551615G'), 'overflow');
+
+  Check('sha256 empty', Sha256Hex(Sha256OfString('')) =
+    'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', 'empty');
+  Check('sha256 abc', Sha256Hex(Sha256OfString('abc')) =
+    'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', 'abc');
+  Check('sha256 56-byte padding edge',
+    Sha256Hex(Sha256OfString('abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq')) =
+    '248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1', '56-byte');
+
+  Check('container path accepts nested/space/unicode',
+    ValidateContainerPath('nested/deep/café-ü 日本.txt', errTmp), 'safe path');
+  Check('container path rejects dotdot',
+    (not ValidateContainerPath('../escape', errTmp)), '../');
+  Check('container path rejects absolute',
+    (not ValidateContainerPath('/abs/path', errTmp)), '/abs');
+  Check('container path rejects backslash',
+    (not ValidateContainerPath('a\b', errTmp)), 'backslash');
+  Check('container path rejects colon',
+    (not ValidateContainerPath('a:b', errTmp)), 'colon');
+  Check('container path rejects empty component',
+    (not ValidateContainerPath('a//b', errTmp)), 'a//b');
 
   Check('name a plain', AOutputName('file') = 'file.lly', AOutputName('file'));
   Check('name a path', AOutputName('dir/file.bin') = 'file.bin.lly', AOutputName('dir/file.bin'));
