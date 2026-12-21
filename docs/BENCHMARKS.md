@@ -1,10 +1,15 @@
 # Benchmarks: loly vs original lolz v22c4b (current main)
 
 Reproducible benchmark suite in `tools/bench/` and the measurement campaign
-run on the shared host `pcforum` on 2026-12-21 (UTC), for the current `main`
-(Wave 11: C optimal parser, C detection models, C ldmf encoder,
+run on the shared host `pcforum` on 2026-12-21 (UTC), for the v0.2.0 codec
+snapshot (Wave 11: C optimal parser, C detection models, C ldmf encoder,
 `--threads` multithreading / `mtt0`+`mtt1`, native FPC legacy compatibility
-layer).  Raw results are saved in the WP31 scratch work directory:
+layer).  The detailed tables below are that v0.2.0 campaign; v0.3.0 adds the
+WP38 encoder ratio candidate (encoder corpus quick 0.70898 -> 0.70851, full
+0.18547 -> 0.18524, ~1.2x encode time, 0 regressions) and WP39 decoder
+hot-path speedups (~2.3x-4.4x faster large-stream decode, byte-identical), so
+re-run the suite for fresh 0.3.0 numbers. Raw results are saved in the WP31
+scratch work directory:
 
 - `/mnt/IA_LAB/agentes/loly/work/wp31/bench/bench_report.json`
 - `/mnt/IA_LAB/agentes/loly/work/wp31/bench/bench_report.md`

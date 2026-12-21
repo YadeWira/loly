@@ -10,9 +10,12 @@ line is **not** reproduced by the modern parser; it is available through the
 native legacy compatibility layer (`loly compat ...` and `argv[0]` aliases,
 § Legacy compatibility).
 
-Status note: the **decoder** core is implemented (`loly_decode` and
+Status note (0.3.0): the **decoder** core is implemented (`loly_decode` and
 `loly_inspect` in `src/c/`), so `x`, `t`, `info` and `list` work on lolz
-v22c4b streams. The **encoder** is a compressing encoder (`loly_encode` in
+v22c4b streams; 0.3.0 adds folder/container handling, embedded OSREP and
+optional external SREP filters inside `.llyc`, live progress, and decoder/
+encoder tuning (see `docs/CONTAINER.md`, `docs/SREP.md`, progress section
+below). The **encoder** is a compressing encoder (`loly_encode` in
 `src/c/`, port of `tools/ref/lolz_refenc.py`, the WP20 special-model
 prototype and the WP22 optimal-parser prototype): type-0 o1/context chunks
 with literals + LZ tokens (classes 1, 2, 3, 4..10, 12..15), cm context
@@ -54,15 +57,18 @@ compatibility).
 ## Build and run
 
 ```sh
-make                 # release build -> build/loly (fpc + gcc, no external libs)
+make                 # release build -> build/loly (fpc + gcc + vendored MIT OSREP, no external libs)
 make debug           # debug build -> build/loly (range/overflow checks stay on)
-make check           # build and run tests/cli/cli_smoke.sh
+make check           # build and run cli_smoke.sh + container_smoke.sh + srep_smoke.sh
 make windows-x64     # Windows x64 cross build -> build/windows-x64/loly.exe
 make clean           # remove build/ (including build/windows-x64) and stray compiler output
 ```
 
 The FreePascal layer owns argument parsing, paths, bounds, atomic output and
 messages; C owns the codec hot paths behind the ABI in `src/c/loly_dec.h`.
+Folders/containers (`.llyc`, v1/v2) are specified in `docs/CONTAINER.md`; the
+embedded OSREP / external SREP dedup filter layer is specified in
+`docs/SREP.md`.
 Windows x64 uses the same CLI/safety layer with a Win32 implementation of
 `loly_sys` (UTF-16 path conversion, `CreateFileW`/`WriteFile`/`FlushFileBuffers`/
 `MoveFileExW` atomic publishing, console Ctrl-C/Break stop events) and the same
@@ -73,13 +79,13 @@ use LF on both platforms.
 ## Commands
 
 ```
-loly a [options] FILE...       compress: FILE -> FILE.lly
-loly x [options] FILE...       decompress: FILE.lly/.loly/.lolz -> FILE (else FILE.out)
-loly t [options] FILE...       test: decode and verify, write nothing
-loly info FILE...              inspect each stream header (human detail)
-loly list FILE...              one-line summary of each stream header
-loly bench [options] FILE...   time encode and decode N runs
-loly selftest                  internal checks of this build
+loly a [options] FILE|DIR...   compress: FILE -> FILE.lly; DIR/filtered FILE -> .llyc container
+loly x [options] FILE...       decompress: raw .lly/.loly/.lolz -> FILE; .llyc -> DIR (else .out)
+loly t [options] FILE...       test: decode and verify (containers: every entry + filter), write nothing
+loly info FILE...              inspect each raw stream header or container summary
+loly list FILE...              one-line raw stream summary or container entries
+loly bench [options] FILE...   time encode and decode N runs (raw streams)
+loly selftest                  internal checks of this build (including container/filter checks)
 loly compat pack|unpack ...    legacy lolz_x64.exe / cls-lolz_*.exe grammar
 loly --version, -V             version, codec core and build details
 loly --help, -h                help text
@@ -94,20 +100,38 @@ loly --help, -h                help text
   only if a build reports capabilities 0).
 - No arguments prints the help text to stdout and exits 2 (family usage
   error). `--help`/`-h` and `--version`/`-V` exit 0.
-- Inputs must be existing regular files; directories and special files are
-  file errors (exit 1). There is no stdin/stdout mode.
+- `a` accepts existing regular files and directories; regular files become raw
+  streams (or single-entry containers when a dedup filter is selected) and
+  directories become `.llyc` containers. `x`, `t`, `info` and `list` take
+  regular files (raw streams or containers, detected by content magic, not by
+  extension). Special files as inputs are file errors (exit 1); symlinks and
+  special files inside a directory being added are skipped with a warning.
+  There is no stdin/stdout mode yet.
 
 ## Names and outputs
 
-- **Compress (`a`)**: `NAME` -> `NAME.lly` in the input's directory (the
-  base name is kept and the directory comes from the input path unless
+- **Compress (`a`)**: a regular `NAME` -> `NAME.lly` in the input's directory
+  (the base name is kept and the directory comes from the input path unless
   `-o`/`--output-dir` says otherwise). `.lly` is loly's own default extension;
-  the current encoder still emits a v22c4b raw stream.
-- **Decompress (`x`)**: strips a case-insensitive `.lly`, `.loly` or `.lolz`
-  suffix from the base name -> `NAME` (only when the basename is longer than
-  the suffix; `.lolz` remains accepted for original lolz streams and `.loly`
-  as an alias). A name with any other suffix gets `.out` appended (`thing.bin`
-  -> `thing.bin.out`).
+  the encoder emits a v22c4b raw stream.
+  - a directory `DIR` -> `DIR.llyc` (a v2 container with relative paths and
+    empty directories);
+  - with `--osrep` or `--srep`, a regular `NAME` -> `NAME.llyc` single-entry
+    container with the filter applied (unfiltered regular files stay raw
+    `.lly`).
+- **Decompress (`x`)**: for raw streams strips a case-insensitive `.lly`,
+  `.loly` or `.lolz` suffix from the base name -> `NAME` (only when the
+  basename is longer than the suffix; `.lolz` remains accepted for original
+  lolz streams and `.loly` as an alias); any other suffix gets `.out` appended
+  (`thing.bin` -> `thing.bin.out`). For a container, strips `.llyc` -> `NAME`
+  directory (or `-o DIR`/`--output-dir=DIR`), extracting entries into a
+  staging directory and publishing it atomically after all entry streams,
+  sizes and SHA-256 values verify; an existing destination is refused unless
+  `-f` (regular-file destination is replaced; existing directory is merged
+  with conflict/type preflight), and symlink entries are never followed.
+- **Detection is by content, not extension**: `.llyc` magic is checked first;
+  renaming a container still lets `x`/`t`/`info`/`list` process it and renaming
+  a raw stream to `.llyc` still decodes as a raw stream.
 - **`-o PATH` / `--output=PATH`**: with one input, `PATH` is the exact output
   file unless it is an existing directory or ends in `/`, in which case the
   default base name is placed inside it. With several inputs, `PATH` must name
@@ -152,12 +176,50 @@ modern CLI (they belong to the legacy compatibility layer).
 | `--json` | a, x, t, info, list, bench | one JSON object per input file, then one summary object; errors still also go to stderr |
 | `-r N`, `--runs=N` | bench | measured runs per file, 1..1000 (default 3); the best encode and decode times are reported |
 | `--` | all | everything after it is an input file |
+| `--osrep[=PARAMS]`, `--osrep:PARAMS` | a | embedded OSREP 0.0.23 filter for container entries; PARAMS is comma `key=value` (`minlen`/`l`, `align`/`a`, `block`/`blocksize`/`b`, `digest`/`hash`); defaults `minlen=512,align=16,block=8M,digest=off`; mutually exclusive with `--srep` |
+| `--srep[=PARAMS]`, `--srep:PARAMS` | a | external SREP driver filter for container entries; PARAMS is whitespace-separated SREP switches from an allowlist (default `-m3`); needs the driver at run time (3.94+ recommended; 3.93a warns) and at decode time |
+| `--srep-path=PATH` | a, x, t | explicit SREP executable (else `srep64`/`srep(.exe)` next to loly, then `PATH`); relative paths become absolute; invalid/missing path is an error |
 
 Validation is strict: unknown commands/options, a value out of range, a
 missing value, an option used with the wrong command, or a malformed size is
 a usage error (exit 2), never silently ignored. Duplicate options use the
 last value, except `--fba` and `--fbb` which clear each other (legacy
 behavior; last one wins).
+
+### Folders, containers and dedup filters
+
+- `loly a DIR` creates a **`.llyc` v2 container**: every regular file entry is
+  an independent complete v22c4b stream; a manifest stores normalized relative
+  UTF-8 paths, original sizes, stored offsets/sizes, a SHA-256 per original
+  file, a manifest SHA-256, and per-container/per-entry filter metadata
+  (`none`, `osrep` or `srep`, canonical params, version). Empty directories are
+  preserved. Version 1 containers (no filters) remain readable, testable and
+  extractable; new writers always write version 2. The full binary layout,
+  bounds and malformed-input rules are in `docs/CONTAINER.md`; filter details
+  are in `docs/SREP.md`.
+- Safe paths on creation and extraction reject absolute paths, `..`, backslash
+  and colon separators/names, control/NUL characters, empty components,
+  duplicate or case-colliding paths, file/directory ancestor conflicts and
+  overlapping streams. Symlinks and special files inside a directory are
+  skipped with `WARNING:` and counted in warnings; they are never followed or
+  stored. Not stored yet: timestamps, modes/permissions, ownership, symlinks,
+  hardlink identity, xattrs.
+- **Filters** are opt-in and only valid in containers: raw `.lly`/`.loly`/
+  `.lolz` files never contain a filter. `--osrep` uses embedded MIT OSREP
+  0.0.23 (v7/`-m6`, in-process, works in full and decoder-only builds, no
+  external binary); `--srep` runs an external SREP executable with isolated
+  temp files, parameter allowlist, version probe and cancellation/cleanup.
+  `loly a --osrep[=PARAMS]` / `--srep[=PARAMS]` on a regular file produces a
+  single-entry `.llyc`; on a directory every file entry uses the filter.
+  `loly x`/`t` decode the v22c4b stream, run the inverse filter and verify the
+  original size and SHA-256 before publishing; a missing/failing driver is a
+  clean error (exit 1) with no automatic fallback; decoding a SREP container
+  needs the SREP driver. `list`/`info` and JSON expose filter metadata.
+- Containers support `-o`/`--output-dir`, `-f`, `-n/--dry-run`, `--json`,
+  `--stats`, `-q`, `--max-output` (on `x`/`t`, limits original bytes),
+  `--threads` and encoder options; `--clean-temps` covers stale temp files, not
+  stale staging directories. No solid/whole-container dedup mode, split
+  volumes or incremental progress for the filter step yet.
 
 ### Decoder options (x, t)
 
@@ -302,8 +364,10 @@ Parser/option mapping:
 The codec progress callback reports the current stage (`input`, `header`,
 `decode`, `encode`, `verify`, `output`, `done`), total input size, processed
 input bytes (monotonic per pass), output bytes, and the current pass
-(`pass`/`pass_count`; the encoder's `auto` parser runs greedy pass 1/2 and
-optimal pass 2/2, and the CLI weights them into overall progress).
+(`pass`/`pass_count`; the encoder's `auto` parser runs greedy and optimal
+passes, plus an optional model-context candidate pass when the tuned candidate
+is applicable, and the CLI weights them into overall progress). Filter input
+preparation for containers emits no incremental progress of its own.
 
 - **Where**: progress is written only to **stderr**, so stdout (including
   `--json` lines and summaries) is never polluted. Final per-file lines,
@@ -359,9 +423,16 @@ optimal pass 2/2, and the CLI weights them into overall progress).
   - `output` when one is applicable (`a`, `x`); `dry_run: true` when `-n`;
   - `error` when `ok` is false; `internal_error: true` when a bug (exit 3)
     occurred;
-  - on successful `info`/`list`: `format_version`, `original_size`,
+  - on successful raw `info`/`list`: `format_version`, `original_size`,
     `stored_bytes`, `block_size`, `dict_size`, `ldmf` (0/1/2 unknown),
     `lmode` (0/1/2 unknown), `threads`, and `preview` when non-empty;
+  - for containers (`a`/`x`/`t`/`info`/`list`): `container: true`,
+    `entry_count`, `file_count`, `dir_count`; when a container manifest was
+    read (`info`/`list`): `container_version`, `original_size` (sum of original
+    file bytes), `stored_bytes` (container file size), `manifest_bytes`,
+    `filter`, `filter_params`, `filter_version`, `options`; `list` additionally
+    includes `entries` with `path`, `kind`, `size`, `stored_size`, `method`,
+    `sha256`, `filter`, `filter_params`, `filter_version`;
   - on successful `bench`: `runs`, `best_encode_ms`, `best_decode_ms`;
   - with `--stats` on `a`/`x`/`t`: `"stats":{"codec_ms":...,"verify_ms":...,
     "write_ms":...,"total_ms":...}` (numeric, three decimals).
@@ -401,6 +472,14 @@ loly a --clean-temps -o out/ a.bin b.bin
 loly a --progress=always data.bin      # progress on stderr even when redirected
 loly x --no-progress pack.lly          # disable progress
 loly a --json --progress=always in.bin # JSON stdout stays clean, progress on stderr
+loly a folder                          # folder tree -> folder.llyc container
+loly a -o out.llyc folder              # custom container path
+loly x folder.llyc                     # extract to folder/ (no clobber without -f)
+loly list folder.llyc                  # entries (path/size/filter/sha256 in --json)
+loly t folder.llyc                     # verify every stream, size and SHA-256
+loly a --osrep data.bin                # single-entry container with embedded OSREP
+loly a --srep --srep-path=./srep64 dir # external SREP driver on every entry
+loly x --srep-path=./srep64 dir.llyc   # decode needs the same SREP driver
 loly bench -r 5 data.bin
 loly selftest
 loly compat pack -mt1 -d16m in.bin out.lolz   # legacy packer grammar
@@ -523,5 +602,8 @@ ignored with a note if given directly.
 matrix, real fixture round-trips, overwrite/paths/errors, CLS.ini
 discovery/floors/overrides, aliases, CLS transfer refusal, simulated
 FreeArc invocation, and optional Wine oracle checks when Wine and the
-reference package are available). `make check` still runs
-`tests/cli/cli_smoke.sh` for the modern CLI.
+reference package are available). `make check` runs the modern CLI smoke
+(`tests/cli/cli_smoke.sh`), the container/folder suite
+(`tests/cli/container_smoke.sh`) and the OSREP/filter suite
+(`tests/cli/srep_smoke.sh`, which also exercises a real external SREP driver
+when `LOLY_TEST_SREP` is set or `srep64`/`srep` is in `PATH`).

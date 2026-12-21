@@ -1,7 +1,7 @@
 # Optional dedup filters: embedded OSREP and external SREP (WP40)
 
 Status: implementation in the `.llyc` container layer (container version 2,
-early 0.3.x line). Raw `.lly`, `.loly` and `.lolz` streams stay unchanged pure
+0.3.0 release). Raw `.lly`, `.loly` and `.lolz` streams stay unchanged pure
 lolz v22c4b; filters run only inside a `.llyc` container pipeline:
 
 ```

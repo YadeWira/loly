@@ -1,6 +1,62 @@
 loly NEWS
 =========
 
+0.3.0 (2026-12-21) — folders, filters, live progress and codec tuning
+---------------------------------------------------------------------
+
+Third release. Adds live progress reporting, a folder/multi-file container (`.llyc`),
+optional OSREP/SREP dedup filters inside containers, encoder ratio improvements and
+decoder hot-path speedups. Raw `.lly`/`.loly`/`.lolz` v22c4b streams remain unchanged.
+
+* **Live progress bar and details** (`--progress=auto|always|never`, `--no-progress`;
+  `a`, `x`, `t`, `bench`): stderr-only progress with TTY ASCII bar (per-file index,
+  percentage, stage, pass, input/output bytes, elapsed, throughput, ETA, overall for
+  multi-file) or plain periodic lines on redirected stderr; `-q` suppresses and `--json`
+  stdout stays clean. C/FPC progress struct extended compatibly (ABI version 2, appended
+  fields) with real processed-input/total-input counters for encoder/decoder, worker
+  aggregation and auto-parser pass metadata.
+* **Folders and multi-file container (`.llyc`, version 2)**: `loly a DIR` creates
+  `DIR.llyc`; `x`/`t`/`list`/`info` detect containers by content magic regardless of
+  extension; preserves empty directories and relative UTF-8 paths; per-entry independent
+  v22c4b streams, manifest with original sizes and SHA-256, manifest hash, safe-path
+  validation (rejects absolute/`..`/backslash/colon/control/duplicate/case-colliding
+  paths), symlink/special-file skipping with warnings, atomic staging extraction with
+  size/SHA-256 verification, merge/`-f` rules, `-n`, `--json`, `--stats`, `--max-output`,
+  `--threads` and encoder options. Version 1 containers remain readable/testable.
+  No solid mode, timestamps, permissions, symlinks, split volumes or streaming I/O yet;
+  legacy temporary staging directories are not covered by `--clean-temps`.
+* **Optional dedup filter pipeline (container only)**: per-container/per-entry filter
+  metadata `none`/`osrep`/`srep`, params and version. Compress = dedup -> v22c4b stream;
+  extract = decode -> inverse dedup -> original-size/SHA-256 verification; `t`/`list`/
+  `info`/JSON show the filter. Raw streams never carry filters and stay pure v22c4b.
+  - **Embedded OSREP 0.0.23 (MIT, vendored under `contrib/osrep/`)**: in-process v7/`-m6`
+    via `osrep_m6` with `--osrep[=PARAMS]`/`--osrep:PARAMS` (minlen/align/block/digest;
+    defaults `minlen=512,align=16,block=8M,digest=off`); works in full and decoder-only
+    Linux/Windows builds, no external binary, self-contained decode. Only `-m6`/v7 API is
+    exposed (not OSREP CLI/v6 modes).
+  - **External SREP driver (optional, not bundled)**: `--srep[=PARAMS]`, `--srep-path=PATH`
+    (or `srep64`/`srep(.exe)` next to loly/PATH), parameter allowlist, version probe with
+    warning below 3.94 (3.93a can emit undecodable archives), isolated temp dirs, child
+    cancellation/cleanup, size caps and captured errors; decoding needs the driver.
+    `libsrep.so`/`srep.dll` integration is not implemented yet; real Windows SREP was not
+    available for runtime testing (driver discovery/missing error tested under Wine).
+* **Encoder ratio improvements**: AUTO-parser model-context candidate (kept only if
+  strictly smaller), skip ldmf bit/blob when no stream has long-distance spans, ldmf
+  copy-B/run descriptor selection and content-defined grid + backward-extension finder.
+  Corpus: quick 20/20 `1,179,121 -> 1,178,345 B` (ratio 0.70851, previously 0.70898);
+  full 71/71 `1,578,779 -> 1,576,802 B` (ratio 0.18524, previously 0.18547); all cases
+  improved or equal, deterministic; extra tuned candidate costs ~1.2x encode time.
+* **Decoder performance**: hot rANS/LZ/ring/output fast paths, guarded SSE2 threshold
+  path with scalar `-mno-sse2` fallback, bulk ring/output operations and length/distance
+  tables; byte-identical output and ASan/UBSan clean on fixtures/large streams. Reported
+  large-stream decode gains ~2.3x–4.4x (e.g. 21 MiB ldmf ~127 -> ~45 ms on the test host).
+* **Verification / binaries**: CLI smoke 206, container smoke 279, srep smoke 285 (326
+  with local SREP 3.93a), compat 277, decoder 112/112, selftest 67; all six targets build
+  (Linux/Windows x64 full, Linux/Windows x86+x64 decoder-only) and pass Wine 10
+  selftests 67/67 plus container/OSREP roundtrips. Release staging in
+  `tools/release/make_release.sh` produces six binaries, Linux/Windows archives (now
+  including `docs/CONTAINER.md` and `docs/SREP.md`) and `SHA256SUMS`.
+
 0.2.0 (2026-12-21) — encoder milestone
 --------------------------------------
 

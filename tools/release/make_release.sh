@@ -82,8 +82,10 @@ chmod 755 "$DIST"/loly-*-linux-*
 for plat in linux windows; do
   stage="$DIST/stage/$plat/loly-$VERSION"
   cp README.md NEWS LICENSE "$stage/"
-  mkdir -p "$stage/docs"
-  cp docs/CLI.md docs/PLATFORMS.md "$stage/docs/"
+  mkdir -p "$stage/docs" "$stage/licenses"
+  cp docs/CLI.md docs/CONTAINER.md docs/SREP.md docs/PLATFORMS.md "$stage/docs/"
+  cp contrib/osrep/LICENSE "$stage/licenses/OSREP-LICENSE"
+  cp contrib/osrep/README.md "$stage/licenses/OSREP-README.md"
 done
 stage_l="$DIST/stage/linux/loly-$VERSION"
 stage_w="$DIST/stage/windows/loly-$VERSION"

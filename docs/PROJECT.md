@@ -10,7 +10,9 @@ Decisions (Wira, 2026-12-20):
   repo; they remain in `/mnt/IA_LAB/agentes/loly/ref` (and the user's archive).
 - Languages: **FreePascal + C**. FreePascal is the main/safety layer (CLI, parsing, bounds
   checks, memory ownership); C is for the speed-critical codec hot paths (and asm later if
-  needed). No external libraries.
+  needed). No external dynamic libraries; OSREP 0.0.23 (MIT) is vendored under
+  `contrib/osrep/` and linked in-process. Optional external SREP is not bundled and is
+  only invoked when a filter explicitly requests it.
 - Working copy of reference material: `/mnt/IA_LAB/agentes/loly/ref/`
   (extracted from `/home/forum/git/loly/lolz22c4b.7z`, sha256
   `ac6730b3041a3a05b62ec6a033e9447f7dc87171751c19704ee10d7eb0093cb6`).
@@ -19,12 +21,14 @@ Decisions (Wira, 2026-12-20):
 - Scope: **lolz v22c4b only**. Reconstructing older lolz versions (`v21a7`, `v22b8o`,
   `v19j`, etc.) is discarded/out of scope (Wira, 2026-12-21); streams from other versions
   are cleanly rejected.
-- Future ideas/backlog (after 0.2.0): see `docs/ROADMAP.md` (live progress bar/details
-  planned for 0.3.0; folder/directory compression and extraction, split volumes,
-  multi-file container, optional srep/OSREP dedup pipeline, encoder/decoder tuning, CLS
-  Windows, optional non-v22c4b extensions). Folder/directory support, progress reporting
-  and the srep/OSREP pipeline design were explicitly requested/agreed with Wira on
-  2026-12-21.
+- 0.3.0 (2026-12-21): live progress (`--progress`/`--no-progress`), folder support and
+  `.llyc` multi-file container (v1/v2), optional OSREP/SREP dedup filters inside containers
+  (raw `.lly`/`.loly`/`.lolz` unchanged), encoder ratio tuning, decoder hot-path speedups.
+  Folder/directory support, progress reporting and the srep/OSREP pipeline design were
+  explicitly requested/agreed with Wira on 2026-12-21.
+- Future ideas/backlog (after 0.3.0): see `docs/ROADMAP.md` (container solid mode/
+  metadata, split volumes, streaming/API, OSREP/SREP refinements, encoder/decoder tuning,
+  CLS Windows, release engineering, optional non-v22c4b extensions).
 - File extension policy (Wira, 2026-12-21): loly's default compressed-output extension
   is **`.lly`**; **`.loly`** is also accepted as an alias/input suffix; original **`.lolz`**
   streams remain accepted for decompression/test/inspection. loly does not promise forever

@@ -15,6 +15,11 @@ sources so releases can ship them alongside the full main binary:
 | Linux x64 decoder-only | `make linux-x64-decoder` | `build/linux-x64-decoder/loly` | decode + inspect |
 | Windows x64 decoder-only | `make windows-x64-decoder` | `build/windows-x64-decoder/loly.exe` | decode + inspect |
 
+All targets link the vendored MIT OSREP 0.0.23 units/objects under
+`contrib/osrep/` in-process (full and decoder-only builds, so `.llyc` OSREP
+containers decode without an encoder or external binary). Optional external
+SREP is invoked only when a container filter explicitly requests it.
+
 The codec stream format and C ABI (`src/c/loly_dec.h`) are identical on all
 platforms; cross-built streams are interchangeable with Linux and with the
 original `lolz v22c4b` Windows binaries.  `make clean` removes every target
@@ -47,7 +52,7 @@ checked configuration is cross-compilation from Linux plus Wine verification.
 make windows-x64                 # -> build/windows-x64/loly.exe
 make clean                       # removes build/ (including build/windows-x64)
 make                             # Linux release -> build/loly
-make check                       # tests/cli/cli_smoke.sh (Linux)
+make check                       # cli_smoke + container_smoke + srep_smoke (Linux)
 ```
 
 The cross build uses completely separate objects, FPC units and output under
@@ -116,8 +121,8 @@ two compile-time defines, in separate build directories:
     pack unavailable)` line; `--version` prints
     `capabilities: decode inspect`, appends `(decoder-only)` to the build
     line and adds `features: decoder-only (decode + inspect; no encoder)`.
-    `selftest` reports `codec capabilities: 5` and still runs all 40 safety
-    checks.  Compat `--version`/`--help` add the decoder-only notes.
+    `selftest` reports `codec capabilities: 5` and runs all 67 checks
+    (including OSREP/container checks; 40 safety checks predate 0.3.0).  Compat `--version`/`--help` add the decoder-only notes.
 - **x64 decoder-only variants**: `linux-x64-decoder` uses the host `fpc`/`gcc`
   and `windows-x64-decoder` reuses the Win64 cross toolchain and flags; both
   add the two decoder-only defines and get their own
@@ -326,7 +331,57 @@ to OS glue:
   `lolz_mono_us()` (`clock_gettime` on POSIX / `QueryPerformanceCounter` on
   Windows).  Full builds and their thread/mutex implementation are unchanged.
 
-## Verification: full builds (2026-12-21, Wine 10)
+## Verification: 0.3.0 (2026-12-21, Wine 10)
+
+Environment: host x86_64 Linux (Debian 13), local i386 toolchain for x86 targets,
+Wine 10 (`WINEDEBUG=-all`) for the Windows binaries, vendored OSREP 0.0.23 under
+`contrib/osrep/` linked into every target (no external dynamic library).
+
+- **Clean builds / Linux tests**: `make clean && make` (zero C warnings; FPC only
+  informational inline notes); `make debug` + `./build/loly selftest` -> **67 checks
+  passed, 0 failed**; `make check` -> `cli_smoke` **206 checks**, `container_smoke`
+  **279 checks**, `srep_smoke` **285 checks** (real external SREP 3.93a run with
+  `LOLY_TEST_SREP=/home/forum/git/srep/bin/srep` -> **326 checks**, including warning
+  and directory roundtrips); `tests/cli/compat_smoke.sh` -> **277 checks**;
+  `tests/run_diff.sh -- tests/decoders/loly.sh` -> **112/112 passed, 0 failed**;
+  encoder quick `--no-oracle` -> **20/20 PASS**, ratio **0.70851** (1,178,345 B).
+- **Linux decoder-only** (`make linux-x64-decoder`, `make linux-x86`): `--version`
+  reports 0.3.0 and capabilities 5 (decode + inspect); `selftest` -> **67/67** each;
+  embedded OSREP decode and v1/v2 container fixtures work without encoder; earlier
+  0.2.0 decoder-only 112-fixture runs remain valid (decoder output code unchanged
+  except optimized hot paths; 0.3.0 main full build passes 112/112).
+- **Windows x64/x86 builds/cross checks**: `make windows-x64`, `make windows-x64-decoder`,
+  `make windows-x86` all built cleanly. Under Wine 10: `--version` reports 0.3.0;
+  `selftest` -> **67/67** for `windows-x64/loly.exe` (capabilities 7), and for both
+  `windows-x64-decoder/loly.exe` and `windows-x86/loly.exe` (capabilities 5).
+  Windows x64 container roundtrip under Wine (`a`/`list`/`t`/`x` on a tree with
+  `sub/empty/`, files, spaces/UTF-8) verified with `diff -r` exact; Windows x64
+  embedded-OSREP single-entry container roundtrip (`a --osrep`/`list`/`t`/`x`)
+  verified byte-identical under Wine. Real Windows SREP executable runtime roundtrip
+  was not available (driver discovery/missing error/cleanup tested; Unix real SREP
+  run above).
+- **Encoder/decoder tuning verification**: WP38 harness results (on the isolated
+  worktree, merged without conflict): full 71/71 `--no-oracle` ratio **0.18524** from
+  1,578,779 -> 1,576,802 B, quick 20/20 0.70851, all cases improved/equal, oracle
+  spot checks exact; WP39 fast paths: 112/112 fixtures, ASan/UBSan clean, scalar
+  `-mno-sse2` and SSE2 outputs identical, large-stream decode ~2.3x–4.4x faster with
+  identical output hashes.
+- **0.3.0 artifacts** (sizes and SHA-256; reproducible from this tree):
+
+| artifact | bytes | sha256 |
+|---|---:|---|
+| `build/loly` (Linux x64 full) | 1,688,288 | `c09e3577c3e4d4b1f8aec538f942763a7a331a1cf6e74b1e5b0f3b058104e5b0` |
+| `build/windows-x64/loly.exe` (Win64 full) | 1,090,560 | `eb6bea53c3f2b284f563f532995d233c3bffe3a851d22be9fb561954a11264df` |
+| `build/linux-x86/loly` (Linux x86 decoder-only) | 1,454,680 | `3ac20a0d2b7cd6366a290ce958dcda277081dc1993db9f5fad06fb205a0c42d0` |
+| `build/windows-x86/loly.exe` (Win32 decoder-only) | 784,384 | `f1dd77f92d9c91716971e4d26e63996729b9b9172567af458c9c5bac2dc870ce` |
+| `build/linux-x64-decoder/loly` (Linux x64 decoder-only) | 1,495,744 | `91bf02c60e2c94fb95021bb21e003b018aa3a68f6bccb118bc764ff17bc35c80` |
+| `build/windows-x64-decoder/loly.exe` (Win64 decoder-only) | 900,096 | `47efc62c5124f2f7557b861c7b888099c425c503259c814a5a613714f3114e5d` |
+
+Binaries grew versus 0.2.0 because embedded OSREP 0.0.23, container/SHA-256/filter
+code and progress UI are linked into every target (decoder-only builds include OSREP
+decode so filtered containers can be extracted without an encoder).
+
+## Verification: 0.2.0 full builds (2026-12-21, Wine 10; historical)
 
 Wine prefix used: `WINEPREFIX=/tmp/loly-wine-wp33` (isolated), `WINEDEBUG=-all`.
 The original-oracle checks used `tools/oracle/oracle.sh` with the same
@@ -362,7 +417,7 @@ for this pass; Wine 10 on Linux was the Windows runtime under test.
   semantics), argv0 alias copies and symlinks for `lolz_x64.exe` /
   `cls-lolz_x64.exe`, compat no-arg banner, clean CLS transfer refusal.
 
-## Verification: decoder-only and 32-bit builds (2026-12-21, Wine 10)
+## Verification: 0.2.0 decoder-only and 32-bit builds (2026-12-21, Wine 10; historical)
 
 Environment: host x86_64 Linux (Debian 13), local i386 toolchain at
 `/mnt/IA_LAB/agentes/loly/toolchain/i386`, Wine 10 with user-owned prefixes
@@ -428,7 +483,7 @@ Linux was the Windows runtime under test.
   decoder-only 112/112; Linux x64 decoder-only 112/112; all three Windows binaries under
   Wine 10 passed `--version` and `selftest` (42/42). The Windows 112/112 runs above were
   recorded on the same decoder/output code before the extension helper change.
-- **Current artifacts** (sizes and SHA-256; reproducible from this tree):
+- **0.2.0 artifacts (historical)** (sizes and SHA-256; reproducible from that tree):
 
 | artifact | bytes | sha256 |
 |---|---:|---|

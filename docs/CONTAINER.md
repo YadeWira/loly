@@ -1,6 +1,6 @@
 # loly container (`.llyc`), folder support and dedup filters
 
-Status: container version 2 (0.3.x line, WP37 + WP40). This is a separate,
+Status: container version 2 (0.3.0 release, WP37 + WP40). This is a separate,
 versioned container format for multiple files and directories with an
 optional per-container dedup filter layer; it does **not** change the raw
 lolz v22c4b stream format or the existing `.lly` / `.loly` / `.lolz`
