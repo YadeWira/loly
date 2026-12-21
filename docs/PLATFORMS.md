@@ -14,6 +14,9 @@ sources so releases can ship them alongside the full main binary:
 | Windows x86 (32-bit, decoder-only) | `make windows-x86` | `build/windows-x86/loly.exe` (PE32) | decode + inspect |
 | Linux x64 decoder-only | `make linux-x64-decoder` | `build/linux-x64-decoder/loly` | decode + inspect |
 | Windows x64 decoder-only | `make windows-x64-decoder` | `build/windows-x64-decoder/loly.exe` | decode + inspect |
+| Linux x64 static full | `make static-linux-x64` | `build/static-linux-x64/loly` (static ELF64) | decode + encode + inspect |
+| Linux x64 static decoder-only | `make static-linux-x64-decoder` | `build/static-linux-x64-decoder/loly` (static ELF64) | decode + inspect |
+| Linux x86 static decoder-only | `make static-linux-x86` | `build/static-linux-x86/loly` (static ELF32) | decode + inspect |
 
 All targets link the vendored MIT OSREP 0.0.23 units/objects under
 `contrib/osrep/` in-process (full and decoder-only builds, so `.llyc` OSREP
@@ -26,8 +29,8 @@ explicitly requests it.
 The codec stream format and C ABI (`src/c/loly_dec.h`) are identical on all
 platforms; cross-built streams are interchangeable with Linux and with the
 original `lolz v22c4b` Windows binaries.  `make clean` removes every target
-including `build/linux-x86`, `build/windows-x86`, `build/linux-x64-decoder`
-and `build/windows-x64-decoder`.
+including `build/linux-x86`, `build/windows-x86`, `build/linux-x64-decoder`,
+`build/windows-x64-decoder` and the static `build/static-linux-*` trees.
 
 ## Build requirements
 
@@ -36,6 +39,28 @@ Linux host build (unchanged):
 - `fpc` 3.2.2 tested, `gcc` (C99), POSIX `make`/shell, no external libraries.
 - `make`, `make debug`, `make check`, `make clean` keep their original
   semantics.
+- Static Linux targets additionally need static libc/libgcc archives
+  (`libc6-dev`; for `static-linux-x86`: `gcc-multilib`/`libc6-dev-i386` plus
+  the i386 FPC toolchain) and GNU `ld`.  `make check_static` verifies the
+  static x64 full/decoder binaries (`file`, `ldd`, `selftest`).
+- `tools/release/check_repro.sh` (also `make check_repro`) needs Python-free
+  POSIX tools (`make`, `sha256sum`, `cmp`, `tar`, `gzip`, `zip`); the default
+  check builds Linux x64 and Windows x64, so it also needs the Win64
+  toolchain.  `SOURCE_DATE_EPOCH` defaults to `1797811200`
+  (`2026-12-21T00:00:00Z`) and can be overridden in the environment.
+
+macOS host build (Homebrew; CI job `macos` in `.github/workflows/ci.yml`):
+
+- `brew install fpc gcc` on a macOS runner with Xcode command-line tools;
+  `make` builds the host release binary and `./build/loly selftest` runs the
+  same 80 self-checks.  The workflow uses `macos-latest` (an Apple Silicon
+  runner at the time of writing): this depends on a Homebrew FPC bottle for
+  the runner architecture and a matching host target.  The macOS job has not
+  been executed in this Linux verification environment; only the host
+  release/selftest is covered (no Windows/i386/static/repro jobs).  Unix code
+  that uses Linux-only `renameat2` is guarded with `{$ifdef linux}` and falls
+  back to `link()`+`unlink()` / `rename()` on other Unix targets (see
+  `loly_sys.pas`).
 
 Windows x64 cross build on Linux:
 
@@ -80,6 +105,151 @@ Linux (`-std=c99 -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes
 The produced PE32+ executable imports only Windows system DLLs (`kernel32`,
 `msvcrt`, `oleaut32`, `user32` from FPC RTL plus the C `kernel32`/`msvcrt`
 import tables).  No mingw DLLs or external runtime are required.
+
+Windows linking now passes `-k-static -k--no-insert-timestamp` explicitly:
+the mingw import/static libraries (`libgcc.a`, `libmingwex.a`, `libmsvcrt.a`,
+`libkernel32.a`) are linked statically, no winpthreads runtime is used
+(`loly.lpr` includes `cthreads` only on Unix, and its C threads use Win32
+APIs), and FPC's internal PE linker writes a zero COFF timestamp
+(`Time/Date` displays as 1969-12-31/1970-01-01 depending on the viewer's local
+timezone).  `make windows-x64` and `make windows-x64-decoder` import only
+`kernel32.dll`, `msvcrt.dll`, `oleaut32.dll` and `user32.dll`; verify with:
+
+```sh
+LC_ALL=C objdump -p build/windows-x64/loly.exe | grep -E 'Time/Date|DLL Name'
+LC_ALL=C objdump -p build/windows-x64/loly.exe | \
+  awk '/DLL Name:/ {print tolower($NF)}' | sort -u
+# kernel32.dll, msvcrt.dll, oleaut32.dll, user32.dll (no libgcc/winpthread DLLs)
+```
+
+The generated `build/windows-x64*/loly_win_objs.inc` now stores C object paths
+relative to the repository root (`build/.../obj/*.o`) instead of absolute
+`realpath()` paths, so the generated file itself is path-independent.
+
+## Static Linux builds
+
+`make static-linux-x64`, `make static-linux-x64-decoder` and
+`make static-linux-x86` link the FPC RTL, the C codec objects and glibc/libgcc
+fully statically into non-PIE ELF executables (separate build trees under
+`build/static-linux-*`, so normal dynamic targets are unaffected):
+
+```sh
+make static-linux-x64                  # -> build/static-linux-x64/loly
+make static-linux-x64-decoder          # -> build/static-linux-x64-decoder/loly
+make static-linux-x86                  # -> build/static-linux-x86/loly (i386 toolchain)
+make check_static                      # builds x64 static binaries + file/ldd/selftest
+```
+
+Implementation details:
+
+- FPC links with `-Xt -k--no-pie -Xs` and GNU ld (via FPC's external linker on
+  these targets).  glibc 2.34+ static startup expects
+  `_dl_relocate_static_pie` (normally provided by `crt1.o`); FPC uses its own
+  `si_c.o`, so each static build generates a two-line
+  `build/static-linux-*/static_stub.c` -> `static_stub.o` defining that empty
+  helper.  The i386 target also passes the 32-bit `crti.o`/`crtn.o` from
+  `gcc -m32 -print-file-name=...` (`_init`/`_fini` are missing from FPC's
+  generated i386 link script) and uses `-k-lgcc -k-lpthread`.
+- C objects use `-fno-pie` plus the usual release/deterministic flags
+  (`-ffile-prefix-map`, `-fdebug-prefix-map`, `-fno-ident`).
+- `static-linux-x86` is decoder-only by design (same as `linux-x86`); the x64
+  static targets are full and decoder-only respectively.
+- Verification: `file` reports `statically linked`, `ldd` reports
+  `not a dynamic executable` (exit non-zero), `readelf -l` has no `INTERP`
+  program header and `readelf -d` reports no dynamic section; the binaries
+  run `selftest` (80/80 checks), static x64 full roundtrips a 1 MiB random
+  input with `--threads=4` byte-identically, and static x86 decodes a packed
+  fixture byte-exactly.
+- Caveats: static glibc emits the known linker warning from FPC `cthreads`
+  (`Using 'dlopen' in statically linked applications requires at runtime the
+  shared libraries from the glibc version used for linking`).  Pthreads work
+  because they are built into static libc; optional **shared-library** SREP
+  (`libsrep.so` via `dlopen`) is not guaranteed in a static binary and
+  inherits glibc's static-`dlopen`/NSS limitations.  The external SREP
+  executable path (`fork`/`exec` of `srep`) is unaffected; `loly` itself does
+  no network/DNS/user-database lookups, so NSS modules are not involved.
+  Static binaries still depend on the kernel/glibc ABI they were built
+  against (built here on Debian 13 glibc 2.41).  The I386 static target needs
+  32-bit static libc (`libc6-dev-i386`/`gcc-multilib`).
+
+## Reproducible builds (`SOURCE_DATE_EPOCH`)
+
+The Makefile exports `SOURCE_DATE_EPOCH ?= 1797811200`
+(`2026-12-21T00:00:00Z`) and applies deterministic flags to every release
+C/FPC build:
+
+- C: `-ffile-prefix-map=$(CURDIR)=. -fdebug-prefix-map=$(CURDIR)=. -fno-ident`
+  in addition to the existing strict/release flags (mapping normalizes source
+  paths in debug info and `__FILE__`).
+- FPC: explicit `-Xs` on all release/static targets (so stripping does not
+  depend on a host `/etc/fpc.cfg`), `-k-static -k--no-insert-timestamp` on
+  Windows (PE timestamp 0), and relative C-object paths in
+  `loly_win_objs.inc`.
+- Release packaging (`tools/release/make_release.sh`): `umask 022`,
+  `LC_ALL=C`, `TZ=UTC0`, staged directories/files normalized to `755`/`644`
+  (binaries `755`), every staged entry `touch -d "@$SOURCE_DATE_EPOCH"`;
+  Linux archive built as a sorted GNU tar stream (`--sort=name --format=gnu
+  --mtime=@$SOURCE_DATE_EPOCH --owner=0 --group=0 --numeric-owner`) piped
+  through `gzip -9 -n`; Windows archive built from an `LC_ALL=C sort`ed file
+  list with `zip -X -q -D -@`; `SHA256SUMS` uses the fixed explicit artifact
+  list under `LC_ALL=C`.  `SOURCE_DATE_EPOCH` must be an unsigned integer;
+  ZIP timestamps use the DOS epoch range (1980-2107, so keep the epoch in
+  that range), tar/gzip accept the full range and gzip headers always carry
+  MTIME 0 with no filename.
+- `tools/release/check_repro.sh [--all] [--release] [--keep] [TARGET...]`
+  (also `make check_repro`) builds each selected target twice from clean
+  source copies in two different absolute paths (`build-a/...` and
+  `build-b-with-a-longer-path/...`), with the same `SOURCE_DATE_EPOCH`, and
+  requires identical bytes/SHA-256.  Default targets are `linux-x64` and
+  `windows-x64`; `--all` adds decoder-only x64/x86, x86 decoder-only and the
+  static Linux x64/x86 targets.  `--release` also runs
+  `make_release.sh --no-build --dist DIR` in two different absolute paths
+  (requiring the six normal `build/` artifacts) and compares the tar.gz, zip
+  and `SHA256SUMS`.
+- Verification commands:
+
+```sh
+make check_repro
+tools/release/check_repro.sh --release linux-x64
+SOURCE_DATE_EPOCH=1704067200 tools/release/make_release.sh --no-build --dist /tmp/out
+```
+
+  WP47 results (same host toolchain: FPC 3.2.2, gcc 14.2.0, mingw-w64 12.0,
+  GNU ld/binutils; see the WP47 verification section for hashes): default
+  `make check_repro` **PASS** for `linux-x64` and `windows-x64`; `--release`
+  **PASS** for `loly-0.0.0-repro-linux.tar.gz`, `loly-0.0.0-repro-windows.zip`
+  and `SHA256SUMS`; custom `SOURCE_DATE_EPOCH=1704067200` produced 2024-01-01
+  zip timestamps and 2023-12-31 19:00 local tar display (2024-01-01 UTC) with
+  gzip header MTIME 0.
+
+Limitations: bit-for-bit identity is verified for the same OS/toolchain
+versions (different gcc/FPC/mingw-w64/binutils versions or distro-patched FPC RTL
+objects can change code/headers, e.g. GCC version strings or linker layouts);
+the binaries themselves currently embed no timestamp (no `__DATE__`/`__TIME__`
+in sources) so they do not vary with `SOURCE_DATE_EPOCH`, while archive
+metadata does.  Static targets are covered by `--all`; cross-distribution
+signature/attestation is out of scope.  `dist/SHA256SUMS` lists SHA-256 for
+every directly downloadable binary and both archives (fixed order); verify
+with `(cd dist && sha256sum -c SHA256SUMS)`.  No signing key or signature is
+required now; optional future provenance could use unsigned GitHub artifact
+attestations or detached signatures without changing build inputs.
+
+## CI matrix (`.github/workflows/ci.yml`)
+
+No repository secrets are required; actions are pinned to `actions/checkout@v4`
+as before; only public apt/Homebrew packages are installed.
+
+| job | runner | coverage |
+|---|---|---|
+| `linux-x64` | `ubuntu-latest` | release `make`, `make check`, `compat_smoke` (277), debug+selftest, decoder differential fixtures (112/112), x64 decoder-only selftest, static x64 + `check_static` |
+| `windows-x64` | `ubuntu-latest` | apt core `fp-compiler fp-units-rtl fp-units-win-rtl mingw-w64`, optional Wine step (`continue-on-error`); builds `windows-x64` + `windows-x64-decoder`; checks `Time/Date` and DLL import whitelist via `objdump -p`; Wine selftest if `wine` is available |
+| `linux-windows-x86-decoder` | `ubuntu-latest` | adds i386 arch, core `fpc-source gcc-multilib libc6-dev-i386 libc6:i386 mingw-w64`, optional Wine (`wine wine32:i386`, `continue-on-error`); `tools/toolchain/setup_i386.sh` into `$RUNNER_TEMP`; builds `linux-x86`, `windows-x86`, `static-linux-x86`; Linux x86 selftest + static `file`/`ldd` + `loly32.sh` differential fixtures; imports check + Wine selftest for `windows-x86/loly.exe` if Wine is available |
+| `repro-static` | `ubuntu-latest` | apt `fp-compiler fp-units-rtl fp-units-win-rtl mingw-w64`; `make check_repro` (two-path Linux+Win64 build comparison) and `make check_static` |
+| `macos` | `macos-latest` | `brew install fpc gcc`; host `make` (uses Homebrew GCC if present) + `./build/loly selftest`; note Apple Silicon runner assumption and local Linux-untested status above |
+
+The workflow keeps the existing Linux job's steps and adds the broader
+platform/reproducibility jobs; it has been syntax-checked with PyYAML locally
+(no `actionlint` installed on the verification host).
 
 ## Decoder-only build mode (`LOLY_DECODER_ONLY`)
 
@@ -339,6 +509,80 @@ to OS glue:
   so Win32 decoder-only executables need no winpthreads runtime and only call
   `lolz_mono_us()` (`clock_gettime` on POSIX / `QueryPerformanceCounter` on
   Windows).  Full builds and their thread/mutex implementation are unchanged.
+
+## Verification: WP47 builds, static, reproducibility, CI (2026-12-21)
+
+Environment: isolated worktree `/tmp/loly-wp47` (branch `wp47-builds-ci`,
+base `e52ba0f`), host x86_64 Linux (Debian 13), FPC 3.2.2
+(`3.2.2+dfsg-46`), GCC 14.2.0-19, mingw-w64 12.0, GNU ld/binutils, Wine 10
+(`WINEPREFIX=/tmp/loly-wp47-wine`, `WINEDEBUG=-all`) and the local i386
+toolchain at `/mnt/IA_LAB/agentes/loly/toolchain/i386`.
+
+- **Clean builds**: `make clean && make` (Linux x64 release),
+  `make debug` + selftest, `make windows-x64`, `make windows-x64-decoder`,
+  `make linux-x64-decoder`, `make linux-x86`, `make windows-x86`,
+  `make static-linux-x64`, `make static-linux-x64-decoder` and
+  `make static-linux-x86` all succeeded with no C warnings (FPC emitted its
+  usual informational inline notes; static links emit glibc's known
+  `dlopen` warning from `cthreads`).  `make check_static` passed.
+- **Tests** (Linux release build): `make check` -> `cli_smoke` **216 checks**,
+  `container_smoke` **396 checks**, `srep_smoke` **505 checks** (external
+  SREP executable and shared-library tests skipped without env);
+  `tests/cli/compat_smoke.sh` -> **277 checks**; `tests/run_diff.sh --
+  tests/decoders/loly.sh` -> **112/112 passed, 0 failed**; all selftests
+  report **80 checks passed, 0 failed** (`build/loly`, static full,
+  static x64 decoder, static x86 decoder).
+- **Windows under Wine 10**: `build/windows-x64/loly.exe` (capabilities 7),
+  `build/windows-x64-decoder/loly.exe` (5) and `build/windows-x86/loly.exe`
+  (5) all report `selftest: 80 checks passed, 0 failed`.  PE inspection
+  (`LC_ALL=C objdump -p`) shows `Time/Date` zero (epoch) and imports only
+  `kernel32.dll`, `msvcrt.dll`, `oleaut32.dll`, `user32.dll` (no
+  libgcc/winpthread/mingw runtime DLLs) for all three.
+- **Static Linux binaries**: `file` reports `statically linked` for
+  `build/static-linux-x64/loly`, `build/static-linux-x64-decoder/loly` and
+  `build/static-linux-x86/loly`; `ldd` reports non-dynamic (`not a dynamic
+  executable`, exit 1), `readelf -l` has no `INTERP` header and `readelf -d`
+  has no dynamic section.  Static x64 full roundtripped 1 MiB random data
+  with `--threads=4` byte-identically; static x86 decoded fixture
+  `core_content_dds_dxt1_8320.lolz` byte-exactly.
+- **Reproducibility**: `make check_repro` (`tools/release/check_repro.sh`)
+  built `linux-x64` and `windows-x64` twice in different absolute paths and
+  matched (`PASS linux-x64 195fb533...`, `PASS windows-x64 141aa0cd...`).
+  `tools/release/check_repro.sh --release linux-x64` matched
+  `loly-0.0.0-repro-linux.tar.gz`, `loly-0.0.0-repro-windows.zip` and
+  `SHA256SUMS` across two packaging paths (`PASS` lines in the run log;
+  default `SOURCE_DATE_EPOCH=1797811200`).  A packaging smoke run with
+  `SOURCE_DATE_EPOCH=1704067200` produced zip timestamps `2024-01-01 00:00`
+  and tar entries at that epoch (local display `2023-12-31 19:00`, UTC
+  `2024-01-01 00:00`), while gzip header bytes remained
+  `1f 8b 08 00 00 00 00 00 02 03` (MTIME 0, no name).
+  `tools/release/check_repro.sh --all` passed all 9 target pairs with the
+  digests in the table below (`linux-x64`, `windows-x64`,
+  `linux-x64-decoder`, `windows-x64-decoder`, `linux-x86`, `windows-x86`,
+  `static-linux-x64`, `static-linux-x64-decoder`, `static-linux-x86`).
+- **Release smoke (scratch only)**: `tools/release/make_release.sh
+  --no-build --dist /tmp/loly-wp47-release-smoke` (version 0.3.0) produced all
+  six binaries, both archives and `SHA256SUMS`; `sha256sum -c SHA256SUMS`
+  passed for all 8 entries; `/tmp/loly-wp47/dist` was untouched (no release
+  assets created in the repository).  `--no-build` with `--dist` works from
+  two different absolute paths.
+- **CI workflow syntax**: `.github/workflows/ci.yml` parsed successfully with
+  PyYAML (`jobs`: `linux-x64`, `windows-x64`, `linux-windows-x86-decoder`,
+  `repro-static`, `macos`).  `actionlint` was not installed locally; GitHub
+  runner execution (notably the macOS Homebrew FPC/architecture job) was not
+  performed in this environment.
+
+| artifact | bytes | sha256 |
+|---|---:|---|
+| `build/loly` (Linux x64 full) | 1,737,952 | `195fb5337afaf43a34b0119ea034a104af74e6318f871f31556fb40a513a8c01` |
+| `build/windows-x64/loly.exe` (Win64 full) | 1,155,584 | `141aa0cd5ef17dc92fb9bbf75595ca11a6c246013774d80284fda218dc7730dd` |
+| `build/linux-x64-decoder/loly` | 1,545,408 | `1ab26843c83c259680056b936ccab4a5e5755d239de03351f93517dd24042efe` |
+| `build/windows-x64-decoder/loly.exe` | 965,120 | `6b61e01552f86f050ae0a0c9da31ed22e4674b5f4185dec78a56fc36d0181f53` |
+| `build/linux-x86/loly` | 1,494,312 | `55344f1172ecafbdac44ac7e7760536e5c92bad68386f893da95534422841ba9` |
+| `build/windows-x86/loly.exe` | 836,608 | `08ec6095cce7bc60561e59374cda94036007ca925e4db6f6d2dc84b17318d15c` |
+| `build/static-linux-x64/loly` | 2,510,264 | `7d3d80f5909023aa9f7048ed0986c95fb8acdf302d0256a205c64705554bfcc8` |
+| `build/static-linux-x64-decoder/loly` | 2,211,224 | `3cdabbceb286b4a03b0ec3dc6e10fb855cd0f38c3b10c4b0c0797e512df7ffde` |
+| `build/static-linux-x86/loly` | 2,157,456 | `a807e429600b4c6d8ec55052b0e908c673b61e3d09d33ce45a64df745cd1cb8e` |
 
 ## Verification: 0.3.0 (2026-12-21, Wine 10)
 

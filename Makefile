@@ -7,8 +7,17 @@
 #   make windows-x86        Win32 decoder-only      -> build/windows-x86/loly.exe
 #   make linux-x64-decoder  Linux x64 decoder-only  -> build/linux-x64-decoder/loly
 #   make windows-x64-decoder Win64 decoder-only     -> build/windows-x64-decoder/loly.exe
-#   make clean              remove build/ and stray compiler output
+#   make static-linux-x64   static Linux x64 full   -> build/static-linux-x64/loly
+#   make static-linux-x64-decoder static Linux x64 decoder-only -> build/static-linux-x64-decoder/loly
+#   make static-linux-x86   static Linux i386 decoder-only -> build/static-linux-x86/loly
 #   make check              build and run tests/cli/cli_smoke.sh
+#   make check_repro        rebuild in two clean paths and compare SHA-256
+#   make check_static       verify static Linux x64 binaries (file/ldd/selftest)
+#
+# Reproducible builds: SOURCE_DATE_EPOCH defaults to 1797811200
+# (2026-12-21T00:00:00Z) and is exported for compilers/packaging; release C
+# objects use -ffile-prefix-map/-fdebug-prefix-map/-fno-ident and release FPC
+# targets pass -Xs explicitly (Windows PE: -k-static, timestamp zero).
 #
 # Requirements: fpc (3.2.2 tested), gcc (C99), POSIX make/shell. No external
 # libraries. Every src/c/*.c (except the decoder-only encoder stub) is
@@ -21,12 +30,22 @@
 # LOLY_I386_TOOLCHAIN (or X86_FPC/X86_LINUX_RTL/X86_WIN32_RTL/X86_CC/
 # X86_WIN_CC) if it is installed elsewhere.  Decoder-only targets compile a
 # subset of src/c with -DLOLY_DECODER_ONLY and FPC with -dLOLY_DECODER_ONLY
-# (no encoder modules, no winpthreads).
+# (no encoder modules, no winpthreads).  Static Linux targets also need the
+# static libc/libgcc archives (libc6-dev / gcc-multilib for i386) and link
+# with GNU ld --no-pie via FPC -Xt.
 
 CC      ?= gcc
 FPC     ?= fpc
 BUILD   ?= build
 SRC     ?= src
+
+# Fixed default timestamp for reproducible builds; override in the environment
+# (the release script uses the same default).
+SOURCE_DATE_EPOCH ?= 1797811200
+export SOURCE_DATE_EPOCH
+# Normalize source paths in C debug info/__FILE__ and drop GCC .ident comment.
+REPRO_CFLAGS := -ffile-prefix-map=$(CURDIR)=. -fdebug-prefix-map=$(CURDIR)=. \
+                -fno-ident
 
 WIN_CC  ?= x86_64-w64-mingw32-gcc
 WIN_FPC ?= fpc
@@ -68,14 +87,14 @@ C_WARN := -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes \
 ifeq ($(MODE),debug)
   OBJ_DIR       := $(BUILD)/debug/obj
   FPC_UNIT_DIR  := $(BUILD)/debug/fpc
-  CFLAGS        := -std=c99 -O0 -g3 -DDEBUG $(C_WARN) -Isrc/c
+  CFLAGS        := -std=c99 -O0 -g3 -DDEBUG $(C_WARN) $(REPRO_CFLAGS) -Isrc/c
   FPCFLAGS      := -Mobjfpc -Sh -O- -gl -Cr -Co -Ct -Ci -Sa -dLOLY_DEBUG
 else
   OBJ_DIR       := $(BUILD)/release/obj
   FPC_UNIT_DIR  := $(BUILD)/release/fpc
   CFLAGS        := -std=c99 -O3 -g -DNDEBUG $(C_WARN) -fno-strict-aliasing \
-                   -fstack-protector-strong -D_FORTIFY_SOURCE=2 -Isrc/c
-  FPCFLAGS      := -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa
+                   -fstack-protector-strong -D_FORTIFY_SOURCE=2 $(REPRO_CFLAGS) -Isrc/c
+  FPCFLAGS      := -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa -Xs
 endif
 
 C_OBJS := $(patsubst $(C_SRC)/%.c,$(OBJ_DIR)/%.o,$(C_FILES))
@@ -91,10 +110,13 @@ WIN_C_OBJS   := $(patsubst $(C_SRC)/%.c,$(WIN_OBJ_DIR)/%.o,$(C_FILES))
 # internal linker does not retain; __USE_MINGW_ANSI_STDIO=0 uses msvcrt's
 # C99 vsnprintf wrapper without pulling extra mingwex/atexit dependencies.
 WIN_CFLAGS   := -std=c99 -O3 -g -DNDEBUG $(C_WARN) -fno-strict-aliasing \
-                -mcmodel=small -D__USE_MINGW_ANSI_STDIO=0 -Isrc/c
+                -mcmodel=small -D__USE_MINGW_ANSI_STDIO=0 $(REPRO_CFLAGS) -Isrc/c
 WIN_LIBDIR   := $(dir $(shell $(WIN_CC) -print-file-name=libkernel32.a))
 WIN_GCCLIBDIR := $(dir $(shell $(WIN_CC) -print-file-name=libgcc.a))
-WIN_FPCFLAGS := -Twin64 -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa \
+# -k-static: static libgcc/import libraries only (no mingw runtime DLLs);
+# -k--no-insert-timestamp: deterministic PE COFF timestamp (FPC writes 0).
+WIN_FPCFLAGS := -Twin64 -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa -Xs \
+                -k-static -k--no-insert-timestamp \
                 -Fu$(FPC_SRC) -Fu$(OSREP_DIR) -FU$(WIN_UNIT_DIR) -FE$(WIN_BUILD) \
                 -Fi$(WIN_BUILD) -Fl$(WIN_LIBDIR) -Fl$(WIN_GCCLIBDIR)
 
@@ -106,7 +128,7 @@ X86_C_OBJS    := $(patsubst $(C_SRC)/%.c,$(X86_OBJ_DIR)/%.o,$(C_DEC_ONLY_FILES))
 X86_LINK_OBJS := $(foreach o,$(X86_C_OBJS),-k$(o))
 X86_CFLAGS    := -m32 -std=c99 -O3 -g -DNDEBUG -DLOLY_DECODER_ONLY $(C_WARN) \
                  -fno-strict-aliasing -fstack-protector-strong \
-                 -D_FORTIFY_SOURCE=2 -Isrc/c
+                 -D_FORTIFY_SOURCE=2 $(REPRO_CFLAGS) -Isrc/c
 X86_LIBGCCDIR := $(dir $(shell $(X86_CC) -m32 -print-libgcc-file-name))
 X86_FPCFLAGS  := -n -Tlinux -Pi386 -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa \
                  -Xs -dLOLY_DECODER_ONLY -Fu$(X86_LINUX_RTL) -Fu$(FPC_SRC) -Fu$(OSREP_DIR) \
@@ -121,11 +143,12 @@ WINX_UNIT_DIR := $(WINX_BUILD)/fpc
 WINX_OBJS_INC := $(WINX_BUILD)/loly_win_objs.inc
 WINX_C_OBJS   := $(patsubst $(C_SRC)/%.c,$(WINX_OBJ_DIR)/%.o,$(C_DEC_ONLY_FILES))
 WINX_CFLAGS   := -std=c99 -O3 -g -DNDEBUG -DLOLY_DECODER_ONLY $(C_WARN) \
-                 -fno-strict-aliasing -D__USE_MINGW_ANSI_STDIO=0 -Isrc/c
+                 -fno-strict-aliasing -D__USE_MINGW_ANSI_STDIO=0 $(REPRO_CFLAGS) -Isrc/c
 WINX_LIBDIR   := $(dir $(shell $(X86_WIN_CC) -print-file-name=libkernel32.a))
 WINX_GCCLIBDIR := $(dir $(shell $(X86_WIN_CC) -print-file-name=libgcc.a))
 WINX_FPCFLAGS := -n -Twin32 -Pi386 -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa \
-                 -Xs -dLOLY_DECODER_ONLY -Fu$(X86_WIN32_RTL) -Fu$(FPC_SRC) -Fu$(OSREP_DIR) \
+                 -Xs -k-static -k--no-insert-timestamp \
+                 -dLOLY_DECODER_ONLY -Fu$(X86_WIN32_RTL) -Fu$(FPC_SRC) -Fu$(OSREP_DIR) \
                  -FU$(WINX_UNIT_DIR) -FE$(WINX_BUILD) -Fi$(WINX_BUILD) \
                  -Fl$(WINX_LIBDIR) -Fl$(WINX_GCCLIBDIR)
 
@@ -137,7 +160,7 @@ LX64D_C_OBJS   := $(patsubst $(C_SRC)/%.c,$(LX64D_OBJ_DIR)/%.o,$(C_DEC_ONLY_FILE
 LX64D_LINK_OBJS := $(foreach o,$(LX64D_C_OBJS),-k$(o))
 LX64D_CFLAGS   := -std=c99 -O3 -g -DNDEBUG -DLOLY_DECODER_ONLY $(C_WARN) \
                   -fno-strict-aliasing -fstack-protector-strong \
-                  -D_FORTIFY_SOURCE=2 -Isrc/c
+                  -D_FORTIFY_SOURCE=2 $(REPRO_CFLAGS) -Isrc/c
 LX64D_FPCFLAGS := -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa -Xs \
                   -dLOLY_DECODER_ONLY \
                   -Fu$(FPC_SRC) -Fu$(OSREP_DIR) -FU$(LX64D_UNIT_DIR) -FE$(LX64D_BUILD)
@@ -149,13 +172,66 @@ WX64D_UNIT_DIR := $(WX64D_BUILD)/fpc
 WX64D_OBJS_INC := $(WX64D_BUILD)/loly_win_objs.inc
 WX64D_C_OBJS   := $(patsubst $(C_SRC)/%.c,$(WX64D_OBJ_DIR)/%.o,$(C_DEC_ONLY_FILES))
 WX64D_CFLAGS   := $(WIN_CFLAGS) -DLOLY_DECODER_ONLY
-WX64D_FPCFLAGS := -Twin64 -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa \
+WX64D_FPCFLAGS := -Twin64 -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa -Xs \
+                 -k-static -k--no-insert-timestamp \
                  -dLOLY_DECODER_ONLY -Fu$(FPC_SRC) -Fu$(OSREP_DIR) -FU$(WX64D_UNIT_DIR) \
                  -FE$(WX64D_BUILD) -Fi$(WX64D_BUILD) \
                  -Fl$(WIN_LIBDIR) -Fl$(WIN_GCCLIBDIR)
 
+# ---- Static Linux x64 full -------------------------------------------------
+# Fully static (FPC RTL + C codec + libc.a) non-PIE ELF.  glibc 2.34+ static
+# startup references _dl_relocate_static_pie (normally supplied by crt1.o);
+# FPC uses its own si_c.o, so a tiny generated stub defines it.
+SLX64_BUILD    := $(BUILD)/static-linux-x64
+SLX64_OBJ_DIR  := $(SLX64_BUILD)/obj
+SLX64_UNIT_DIR := $(SLX64_BUILD)/fpc
+SLX64_C_OBJS   := $(patsubst $(C_SRC)/%.c,$(SLX64_OBJ_DIR)/%.o,$(C_FILES))
+SLX64_LINK_OBJS := $(foreach o,$(SLX64_C_OBJS),-k$(o))
+SLX64_STUB_O   := $(SLX64_BUILD)/static_stub.o
+SLX64_CFLAGS   := -std=c99 -O3 -g -DNDEBUG $(C_WARN) \
+                  -fno-strict-aliasing -fstack-protector-strong \
+                  -D_FORTIFY_SOURCE=2 -fno-pie $(REPRO_CFLAGS) -Isrc/c
+SLX64_FPCFLAGS := -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa -Xs \
+                  -Fu$(FPC_SRC) -Fu$(OSREP_DIR) -FU$(SLX64_UNIT_DIR) \
+                  -FE$(SLX64_BUILD)
+
+# ---- Static Linux x64 decoder-only ----------------------------------------
+SLX64D_BUILD    := $(BUILD)/static-linux-x64-decoder
+SLX64D_OBJ_DIR  := $(SLX64D_BUILD)/obj
+SLX64D_UNIT_DIR := $(SLX64D_BUILD)/fpc
+SLX64D_C_OBJS   := $(patsubst $(C_SRC)/%.c,$(SLX64D_OBJ_DIR)/%.o,$(C_DEC_ONLY_FILES))
+SLX64D_LINK_OBJS := $(foreach o,$(SLX64D_C_OBJS),-k$(o))
+SLX64D_STUB_O   := $(SLX64D_BUILD)/static_stub.o
+SLX64D_CFLAGS   := -std=c99 -O3 -g -DNDEBUG -DLOLY_DECODER_ONLY $(C_WARN) \
+                   -fno-strict-aliasing -fstack-protector-strong \
+                   -D_FORTIFY_SOURCE=2 -fno-pie $(REPRO_CFLAGS) -Isrc/c
+SLX64D_FPCFLAGS := -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa -Xs \
+                   -dLOLY_DECODER_ONLY \
+                   -Fu$(FPC_SRC) -Fu$(OSREP_DIR) -FU$(SLX64D_UNIT_DIR) \
+                   -FE$(SLX64D_BUILD)
+
+# ---- Static Linux i386 decoder-only ---------------------------------------
+# i386 glibc static startup also needs crti.o/crtn.o (_init/_fini), which
+# FPC's generated link script does not include for this target.
+SX86_BUILD    := $(BUILD)/static-linux-x86
+SX86_OBJ_DIR  := $(SX86_BUILD)/obj
+SX86_UNIT_DIR := $(SX86_BUILD)/fpc
+SX86_C_OBJS   := $(patsubst $(C_SRC)/%.c,$(SX86_OBJ_DIR)/%.o,$(C_DEC_ONLY_FILES))
+SX86_LINK_OBJS := $(foreach o,$(SX86_C_OBJS),-k$(o))
+SX86_STUB_O   := $(SX86_BUILD)/static_stub.o
+SX86_CRTI     := $(shell $(X86_CC) -m32 -print-file-name=crti.o)
+SX86_CRTN     := $(shell $(X86_CC) -m32 -print-file-name=crtn.o)
+SX86_CFLAGS   := -m32 -std=c99 -O3 -g -DNDEBUG -DLOLY_DECODER_ONLY $(C_WARN) \
+                 -fno-strict-aliasing -fstack-protector-strong \
+                 -D_FORTIFY_SOURCE=2 -fno-pie $(REPRO_CFLAGS) -Isrc/c
+SX86_FPCFLAGS := -n -Tlinux -Pi386 -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa -Xs \
+                 -dLOLY_DECODER_ONLY -Fu$(X86_LINUX_RTL) -Fu$(FPC_SRC) -Fu$(OSREP_DIR) \
+                 -FU$(SX86_UNIT_DIR) -FE$(SX86_BUILD)
+
 .PHONY: all release debug windows-x64 linux-x86 windows-x86 \
-        linux-x64-decoder windows-x64-decoder clean check _build FORCE
+        linux-x64-decoder windows-x64-decoder \
+        static-linux-x64 static-linux-x64-decoder static-linux-x86 \
+        clean check check_repro check_static _build FORCE
 
 all: release
 
@@ -191,7 +267,8 @@ $(WIN_OBJS_INC): $(WIN_C_OBJS)
 	@( printf '{$$linklib mingwex}\n'; printf '{$$linklib msvcrt}\n'; \
 	   printf '{$$linklib kernel32}\n'; printf '{$$linklib gcc}\n'; \
 	   for o in $(WIN_C_OBJS); do \
-	     printf '{$$L %s}\n' "$$(realpath "$$o")"; \
+	     p=$$(realpath "$$o"); p=$${p#$(CURDIR)/}; \
+	     printf '{$$L %s}\n' "$$p"; \
 	   done ) > $@
 
 # ---- Linux i386 decoder-only ----------------------------------------------
@@ -225,7 +302,8 @@ $(WINX_OBJS_INC): $(WINX_C_OBJS)
 	@( printf '{$$linklib mingwex}\n'; printf '{$$linklib msvcrt}\n'; \
 	   printf '{$$linklib kernel32}\n'; printf '{$$linklib gcc}\n'; \
 	   for o in $(WINX_C_OBJS); do \
-	     printf '{$$L %s}\n' "$$(realpath "$$o")"; \
+	     p=$$(realpath "$$o"); p=$${p#$(CURDIR)/}; \
+	     printf '{$$L %s}\n' "$$p"; \
 	   done ) > $@
 
 # ---- Linux x64 decoder-only -----------------------------------------------
@@ -256,13 +334,87 @@ $(WX64D_OBJS_INC): $(WX64D_C_OBJS)
 	@( printf '{$$linklib mingwex}\n'; printf '{$$linklib msvcrt}\n'; \
 	   printf '{$$linklib kernel32}\n'; printf '{$$linklib gcc}\n'; \
 	   for o in $(WX64D_C_OBJS); do \
-	     printf '{$$L %s}\n' "$$(realpath "$$o")"; \
+	     p=$$(realpath "$$o"); p=$${p#$(CURDIR)/}; \
+	     printf '{$$L %s}\n' "$$p"; \
 	   done ) > $@
+
+# ---- Static Linux x64 full ------------------------------------------------
+static-linux-x64: $(SLX64_C_OBJS) $(SLX64_STUB_O)
+	@test -d "$(SLX64_UNIT_DIR)" || mkdir -p "$(SLX64_UNIT_DIR)"
+	@test -d "$(SLX64_BUILD)" || mkdir -p "$(SLX64_BUILD)"
+	@rm -f "$(SLX64_BUILD)/loly"
+	$(FPC) $(SLX64_FPCFLAGS) -Xt -k--no-pie -k$(SLX64_STUB_O) \
+	  $(SLX64_LINK_OBJS) -o$(SLX64_BUILD)/loly $(FPC_MAIN)
+
+$(SLX64_OBJ_DIR)/%.o: $(C_SRC)/%.c $(C_HEADERS)
+	@test -d "$(@D)" || mkdir -p "$(@D)"
+	$(CC) $(SLX64_CFLAGS) -c $< -o $@
+
+$(SLX64_STUB_O): Makefile
+	@test -d "$(@D)" || mkdir -p "$(@D)"
+	@printf '/* generated for static glibc startup */\nvoid _dl_relocate_static_pie(void) {}\n' \
+	  > $(@D)/static_stub.c
+	$(CC) -c -O2 -fno-pic -fno-pie $(@D)/static_stub.c -o $@
+
+# ---- Static Linux x64 decoder-only ----------------------------------------
+static-linux-x64-decoder: $(SLX64D_C_OBJS) $(SLX64D_STUB_O)
+	@test -d "$(SLX64D_UNIT_DIR)" || mkdir -p "$(SLX64D_UNIT_DIR)"
+	@test -d "$(SLX64D_BUILD)" || mkdir -p "$(SLX64D_BUILD)"
+	@rm -f "$(SLX64D_BUILD)/loly"
+	$(FPC) $(SLX64D_FPCFLAGS) -Xt -k--no-pie -k$(SLX64D_STUB_O) \
+	  $(SLX64D_LINK_OBJS) -o$(SLX64D_BUILD)/loly $(FPC_MAIN)
+
+$(SLX64D_OBJ_DIR)/%.o: $(C_SRC)/%.c $(C_HEADERS)
+	@test -d "$(@D)" || mkdir -p "$(@D)"
+	$(CC) $(SLX64D_CFLAGS) -c $< -o $@
+
+$(SLX64D_STUB_O): Makefile
+	@test -d "$(@D)" || mkdir -p "$(@D)"
+	@printf '/* generated for static glibc startup */\nvoid _dl_relocate_static_pie(void) {}\n' \
+	  > $(@D)/static_stub.c
+	$(CC) -c -O2 -fno-pic -fno-pie $(@D)/static_stub.c -o $@
+
+# ---- Static Linux i386 decoder-only ---------------------------------------
+static-linux-x86: $(SX86_C_OBJS) $(SX86_STUB_O)
+	@test -x "$(X86_FPC)" || { echo "ERROR: i386 FPC not found at $(X86_FPC) (set LOLY_I386_TOOLCHAIN or run tools/toolchain/setup_i386.sh)" >&2; exit 1; }
+	@test -f "$(SX86_CRTI)" || { echo "ERROR: 32-bit crti.o not found at $(SX86_CRTI) (install gcc-multilib/libc6-dev-i386)" >&2; exit 1; }
+	@test -f "$(SX86_CRTN)" || { echo "ERROR: 32-bit crtn.o not found at $(SX86_CRTN) (install gcc-multilib/libc6-dev-i386)" >&2; exit 1; }
+	@test -d "$(SX86_UNIT_DIR)" || mkdir -p "$(SX86_UNIT_DIR)"
+	@test -d "$(SX86_BUILD)" || mkdir -p "$(SX86_BUILD)"
+	@rm -f "$(SX86_BUILD)/loly"
+	$(X86_FPC) $(SX86_FPCFLAGS) -Xt -k--no-pie -k$(SX86_STUB_O) \
+	  -k$(SX86_CRTI) -k$(SX86_CRTN) $(SX86_LINK_OBJS) \
+	  -Fl"$(X86_LIBGCCDIR)" -k-lgcc -k-lpthread \
+	  -o$(SX86_BUILD)/loly $(FPC_MAIN)
+
+$(SX86_OBJ_DIR)/%.o: $(C_SRC)/%.c $(C_HEADERS)
+	@test -d "$(@D)" || mkdir -p "$(@D)"
+	$(X86_CC) $(SX86_CFLAGS) -c $< -o $@
+
+$(SX86_STUB_O): Makefile
+	@test -d "$(@D)" || mkdir -p "$(@D)"
+	@printf '/* generated for static glibc startup */\nvoid _dl_relocate_static_pie(void) {}\n' \
+	  > $(@D)/static_stub.c
+	$(X86_CC) -m32 -c -O2 -fno-pic -fno-pie $(@D)/static_stub.c -o $@
 
 check: all
 	tests/cli/cli_smoke.sh
 	tests/cli/container_smoke.sh
 	tests/cli/srep_smoke.sh
+
+check_static: static-linux-x64 static-linux-x64-decoder
+	@file "$(SLX64_BUILD)/loly" | grep -q 'statically linked'
+	@file "$(SLX64D_BUILD)/loly" | grep -q 'statically linked'
+	@if ldd "$(SLX64_BUILD)/loly" >/dev/null 2>&1; then \
+	   echo "ERROR: $(SLX64_BUILD)/loly is dynamically linked" >&2; exit 1; fi
+	@if ldd "$(SLX64D_BUILD)/loly" >/dev/null 2>&1; then \
+	   echo "ERROR: $(SLX64D_BUILD)/loly is dynamically linked" >&2; exit 1; fi
+	@$(SLX64_BUILD)/loly selftest >/dev/null
+	@$(SLX64D_BUILD)/loly selftest >/dev/null
+	@echo "static Linux x64 checks passed"
+
+check_repro:
+	tools/release/check_repro.sh
 
 clean:
 	rm -rf $(BUILD)

@@ -5,7 +5,7 @@ on:
   pull_request:
 
 jobs:
-  build-test:
+  linux-x64:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,5 +23,124 @@ jobs:
         run: tests/run_diff.sh -- tests/decoders/loly.sh
       - name: Linux x64 decoder-only build
         run: make linux-x64-decoder && ./build/linux-x64-decoder/loly selftest
+      - name: Static Linux x64 builds and checks
+        run: make check_static
       - name: Rebuild release for consistency
         run: make
+
+  windows-x64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install FreePascal and mingw-w64
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fp-compiler fp-units-rtl fp-units-win-rtl mingw-w64
+      - name: Install Wine (optional for selftests)
+        continue-on-error: true
+        run: sudo apt-get install -y wine || echo "wine install failed; selftest will be skipped"
+      - name: Build Windows x64 targets
+        run: |
+          make windows-x64
+          make windows-x64-decoder
+      - name: Verify Windows x64 PE imports and determinism
+        run: |
+          for f in build/windows-x64/loly.exe build/windows-x64-decoder/loly.exe; do
+            echo "== $f"
+            file "$f"
+            LC_ALL=C objdump -p "$f" | grep -E 'Time/Date|DLL Name'
+            LC_ALL=C objdump -p "$f" | awk '/DLL Name:/ {print tolower($NF)}' | sort -u > /tmp/loly-imports.txt
+            cat /tmp/loly-imports.txt
+            if grep -Ev '^(kernel32|msvcrt|oleaut32|user32)\.dll$' /tmp/loly-imports.txt; then
+              echo "ERROR: unexpected DLL import in $f" >&2
+              exit 1
+            fi
+          done
+      - name: Wine selftest (Windows x64)
+        run: |
+          if command -v wine >/dev/null 2>&1; then
+            export WINEPREFIX="$RUNNER_TEMP/wine-x64"
+            export WINEDEBUG=-all
+            mkdir -p "$WINEPREFIX"
+            wine build/windows-x64/loly.exe selftest
+            wine build/windows-x64-decoder/loly.exe selftest
+          else
+            echo "wine not available; skipping Wine selftest"
+          fi
+
+  linux-windows-x86-decoder:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install i386 and mingw-w64 toolchain prerequisites
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y fp-compiler fp-units-rtl fpc-source \
+            gcc-multilib libc6-dev-i386 libc6:i386 mingw-w64
+      - name: Install Wine (optional for selftests)
+        continue-on-error: true
+        run: sudo apt-get install -y wine wine32:i386 || echo "wine install failed; selftest will be skipped"
+      - name: Set up local i386 FreePascal toolchain
+        run: TOOLCHAIN_DIR="$RUNNER_TEMP/i386-toolchain" tools/toolchain/setup_i386.sh
+      - name: Build Linux and Windows x86 decoder-only targets
+        run: |
+          make LOLY_I386_TOOLCHAIN="$RUNNER_TEMP/i386-toolchain" linux-x86 windows-x86
+      - name: Linux x86 selftest and static build
+        run: |
+          ./build/linux-x86/loly selftest
+          make LOLY_I386_TOOLCHAIN="$RUNNER_TEMP/i386-toolchain" static-linux-x86
+          file build/static-linux-x86/loly
+          if ldd build/static-linux-x86/loly >/dev/null 2>&1; then
+            echo "ERROR: build/static-linux-x86/loly is dynamically linked" >&2
+            exit 1
+          fi
+          ./build/static-linux-x86/loly selftest
+      - name: Decoder differential fixtures (Linux x86)
+        run: tests/run_diff.sh -- tests/decoders/loly32.sh
+      - name: Wine selftest (Windows x86)
+        run: |
+          if command -v wine >/dev/null 2>&1; then
+            export WINEPREFIX="$RUNNER_TEMP/wine-x86"
+            export WINEDEBUG=-all
+            mkdir -p "$WINEPREFIX"
+            file build/windows-x86/loly.exe
+            LC_ALL=C objdump -p build/windows-x86/loly.exe | grep -E 'Time/Date|DLL Name'
+            LC_ALL=C objdump -p build/windows-x86/loly.exe | \
+              awk '/DLL Name:/ {print tolower($NF)}' | sort -u > /tmp/loly-imports-x86.txt
+            if grep -Ev '^(kernel32|msvcrt|oleaut32|user32)\.dll$' /tmp/loly-imports-x86.txt; then
+              echo "ERROR: unexpected DLL import in build/windows-x86/loly.exe" >&2
+              exit 1
+            fi
+            wine build/windows-x86/loly.exe selftest
+          else
+            echo "wine not available; skipping Wine selftest"
+          fi
+
+  repro-static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install FreePascal and mingw-w64
+        run: sudo apt-get update && sudo apt-get install -y fp-compiler fp-units-rtl fp-units-win-rtl mingw-w64
+      - name: Reproducible Linux x64 and Windows x64 builds
+        run: make check_repro
+      - name: Static Linux x64 checks
+        run: make check_static
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install FreePascal and GCC (Homebrew)
+        run: brew update && brew install fpc gcc
+      - name: Build (release)
+        run: |
+          GCC_BIN=$(ls "$(brew --prefix gcc)"/bin/gcc-[0-9]* 2>/dev/null | head -1 || true)
+          if [ -n "$GCC_BIN" ]; then
+            make CC="$GCC_BIN"
+          else
+            make
+          fi
+      - name: Selftest
+        run: ./build/loly selftest

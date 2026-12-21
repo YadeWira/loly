@@ -863,7 +863,7 @@ begin
 end;
 {$endif}
 
-{$ifdef UNIX}
+{$ifdef linux}
 const
   AT_FDCWD = -100;
   RENAME_NOREPLACE = 1;
@@ -886,6 +886,7 @@ var
 {$endif}
 begin
   {$ifdef UNIX}
+  {$ifdef linux}
   if renameat2(AT_FDCWD, PChar(a), AT_FDCWD, PChar(b), RENAME_NOREPLACE) = 0 then
   begin
     code := 0;
@@ -898,6 +899,7 @@ begin
     Exit(False);
   end;
   { ENOSYS / EINVAL / EXDEV etc.: try link() below }
+  {$endif}
   if fpLink(PChar(a), PChar(b)) = 0 then
   begin
     code := 0;
@@ -1044,6 +1046,7 @@ begin
   Result := False;
   errMsg := '';
   {$ifdef UNIX}
+  {$ifdef linux}
   if renameat2(AT_FDCWD, PChar(src), AT_FDCWD, PChar(dst), RENAME_NOREPLACE) = 0 then
   begin
     Result := True;
@@ -1055,6 +1058,7 @@ begin
     errMsg := 'output already exists (use -f to replace): ' + dst;
     Exit;
   end;
+  {$endif}
   if EntryExists(dst) or EntryIsSymlinkNoFollow(dst) then
   begin
     errMsg := 'output already exists (use -f to replace): ' + dst;

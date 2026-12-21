@@ -75,6 +75,7 @@ any component if the tree lives elsewhere:
 
 ```sh
 LOLY_I386_TOOLCHAIN=/path/to/i386 make linux-x86 windows-x86
+LOLY_I386_TOOLCHAIN=/path/to/i386 make static-linux-x86   # fully static i386 decoder-only
 # or override individual tools:
 X86_FPC=... X86_LINUX_RTL=... X86_WIN32_RTL=... X86_CC=... X86_WIN_CC=... make ...
 ```
