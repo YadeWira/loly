@@ -13,10 +13,14 @@ PREFIX="${LOLY_WINE_PREFIX:-/tmp/loly-wine}"
 export WINEPREFIX="$PREFIX"
 export WINEDEBUG="${WINEDEBUG:--all}"
 
+wpath() {
+  winepath -w "$1"
+}
+
 case "${1:-}" in
   pack)
     [ $# -ge 3 ] || { echo "usage: $0 pack <input> <output> [options...]" >&2; exit 2; }
-    in="$2"; out="$3"; shift 3
+    in="$(wpath "$2")"; out="$(wpath "$3")"; shift 3
     if [ $# -eq 0 ]; then set -- -mt1 -d16m; fi
     mkdir -p "$PREFIX"
     if command -v flock >/dev/null 2>&1; then
@@ -28,7 +32,7 @@ case "${1:-}" in
     ;;
   unpack)
     [ $# -eq 3 ] || { echo "usage: $0 unpack <input.lolz> <output>" >&2; exit 2; }
-    in="$2"; out="$3"
+    in="$(wpath "$2")"; out="$(wpath "$3")"
     mkdir -p "$PREFIX"
     if command -v flock >/dev/null 2>&1; then
       exec flock "$PREFIX/../loly-wine-$(echo "$PREFIX" | cksum | cut -d' ' -f1).lock" \
