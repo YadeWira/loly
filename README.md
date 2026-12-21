@@ -55,8 +55,8 @@ ratio/speed vs the original. The **native FPC legacy compatibility layer**
 `lolz_x64.exe`/`cls-lolz_x64.exe`, `CLS.ini`/`arc.ini`, direct ABI calls) passes
 `tests/cli/compat_smoke.sh` 277/277 checks; Python prototype + CLS protocol mock remain as
 reference. Remaining after 0.2.0: Windows CLS transfer worker/DLL, minor encoder tuning
-gaps (older lolz versions are out of scope: only v22c4b is targeted). Details:
-[[Progress|wiki Progress]].
+gaps (older lolz versions are out of scope: only v22c4b is targeted). Future ideas are
+listed in [docs/ROADMAP.md](docs/ROADMAP.md). Details: [[Progress|wiki Progress]].
 
 ```sh
 make                        # build/loly (FreePascal + C, no external libraries)

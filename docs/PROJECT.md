@@ -19,6 +19,8 @@ Decisions (Wira, 2026-12-20):
 - Scope: **lolz v22c4b only**. Reconstructing older lolz versions (`v21a7`, `v22b8o`,
   `v19j`, etc.) is discarded/out of scope (Wira, 2026-12-21); streams from other versions
   are cleanly rejected.
+- Future ideas/backlog (after 0.2.0): see `docs/ROADMAP.md` (split volumes, multi-file
+  container, encoder/decoder tuning, CLS Windows, optional non-v22c4b extensions).
 
 ## Fidelity and improvement policy
 

@@ -1,0 +1,79 @@
+# loly roadmap / future ideas
+
+Status: ideas and work items **after** the 0.2.0 encoder milestone, unless marked
+in progress. Nothing here is a compatibility promise; item order/scope can change with
+Wira's priorities. Only lolz **v22c4b** is in scope (older lolz versions are discarded).
+
+## In progress for 0.2.0 (Wave 12)
+
+- Cross-platform binaries following the lolz philosophy: x64 main binary (encode +
+  decode) for Linux and Windows; x86 decoder-only binaries for Linux and Windows
+  (plus x64 decoder-only builds if cheap).
+- Release packaging: archive names, `SHA256SUMS`, tarballs/zips; CI updates;
+  verification under Wine (and Windows VMs where feasible).
+
+## After 0.2.0
+
+### CLI / container features
+
+- **Split streams (volumes)**: `loly a --split=SIZE` writing
+  `name.lolz.001`, `.002`, … and `x`/`t` auto-reading contiguous parts; concatenated
+  parts are still one valid v22c4b stream (original decoder can read the concatenation).
+  No codec/format change; atomic per-part writes and clean gaps/errors.
+- **Multi-file container**: a separate loly container format (e.g. `.loly`, distinct
+  from raw `.lolz` streams) with magic/version, manifest (normalized names, sizes,
+  BLAKE3/SHA-256, method), safe extraction (path traversal/symlink/limits/overwrite
+  rules). Start with per-entry independent streams (parallel, random access, per-entry
+  verification); optional `--solid` mode later for better ratio across similar files.
+  Original lolz reads only the raw streams, not the container.
+- **Streaming stdin/stdout** and pipes for the modern CLI.
+- **Public library/API** beyond the C ABI: documented C/Pascal library package, examples;
+  later optional codec plugins/integration (FreeArc-ex / zpaq-std / 7-Zip) if wanted.
+
+### Encoder optimizations (beyond 0.2.0)
+
+- Class 0 (rep length-1) and class 11 (rolz) tokens; extra literal models; expose
+  model-context knobs (`-bc/-bm/-bll/-blr/-blo`).
+- Price-optimal token selection inside special-model (DXT/raw) chunks; finer detector
+  segmentation and automatic width-hint estimation.
+- ldmf: select copy-B/run descriptor commands where smaller; better grid finder tuning.
+- More level tuning/benchmark-driven presets; ratio/speed improvements within v22c4b.
+
+### Decoder / codec performance
+
+- Multithreaded decoder (currently single-threaded) and SIMD/assembly hot-path
+  acceleration; cache/memory tuning for very large dictionaries and thread counts.
+- More fuzz/sanitizer campaigns (decoder + encoder) and long-run robustness testing.
+
+### Windows / compatibility
+
+- **CLS transfer mode on Windows**: Win32 worker executable implementing the CLS v0.10
+  named-events/mappings protocol for `unarc.exe`/Inno Setup, optional 32-bit
+  `cls-lolz.dll` exporting `ClsMain`; tested on Windows 7/10/x86 VMs. Currently the
+  native compat layer detects and cleanly rejects this mode on Linux.
+- Windows file-mode polish: ACL/owner preservation if needed, long-path handling,
+  Windows VM test matrix, x86/x64 alias packaging.
+- Broader FreeArc/unarc integration tests with real Windows tooling.
+
+### Release engineering
+
+- Reproducible/static builds for all targets; platform CI matrix (Linux/Windows, x64/x86);
+  checksums and signature/attestation options; zips/tarballs with README/NEWS/LICENSE.
+- Package-manager/homebrew/apt-style manifests if useful.
+
+### Optional extensions (non-v22c4b-compatible by design)
+
+If ever wanted, keep them in a **separate container/layer or future format version** so
+raw v22c4b stream compatibility stays intact:
+- integrity/authentication (checksums/signatures; v22c4b itself has no CRC),
+- metadata container (file names, modes, timestamps) — overlaps with the multi-file
+  container above,
+- format extensions for newer models/features beyond v22c4b.
+
+## Explicitly out of scope
+
+- Reconstructing older lolz versions (`v21a7`, `v22b8o`, `v19j`, etc.): discarded; only
+  v22c4b is targeted (streams from other versions are cleanly rejected).
+- Reproducing original decoder crash/hang bugs; exact byte-identical encoder output
+  (the encoder aims for valid, compatible, good-ratio streams and fixes/improvements are
+  welcome).
