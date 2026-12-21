@@ -9,7 +9,7 @@ unit loly_cli;
 interface
 
 uses
-  SysUtils, ctypes, loly_defs, loly_util, loly_capi;
+  SysUtils, ctypes, loly_defs, loly_util, loly_capi, loly_filter;
 
 procedure PrintHelp(code: Integer);
 procedure PrintVersion;
@@ -94,6 +94,18 @@ begin
   WriteLn('  --fbb=N                feedback threshold B, 0..4096 (clears --fba)');
   WriteLn('  Explicit encoder options override the values of --level.');
   WriteLn;
+  WriteLn('container filters (a; .llyc only; raw .lly/.loly/.lolz streams stay v22c4b):');
+  WriteLn('  --osrep                dedup entries with embedded OSREP 0.0.23 (v7/-m6, in-process)');
+  WriteLn('  --osrep=PARAMS         PARAMS comma list: minlen=32..65536, align=1..4096,');
+  WriteLn('                         block=SIZE (64K..256M), digest=on|off; --osrep:PARAMS accepted');
+  WriteLn('                         defaults: minlen=512,align=16,block=8M,digest=off');
+  WriteLn('  --srep                 dedup entries with external SREP driver (default -m3)');
+  WriteLn('  --srep=PARAMS          SREP encode switches (e.g. --srep=''-m3 -l64 -c64''); paths rejected');
+  WriteLn('  --srep-path=PATH       SREP executable (else srep64/srep(.exe) next to loly or in PATH)');
+  WriteLn('  filtered regular FILE -> FILE.llyc (single-entry container); DIR -> DIR.llyc');
+  WriteLn('  --osrep and --srep are exclusive (exit 2); SREP 3.94+ recommended (3.93a warns);');
+  WriteLn('  decoding a filtered container needs the embedded OSREP or the SREP driver.');
+  WriteLn;
   WriteLn('bench option:');
   WriteLn('  -r N, --runs=N         measured runs, 1..', MAX_BENCH_RUNS, ' (default 3; best used)');
   WriteLn;
@@ -142,6 +154,7 @@ begin
   WriteLn('features: decoder-only (decode + inspect; no encoder)');
   {$endif}
   WriteLn('compat: native legacy lolz_x64.exe / cls-lolz_*.exe CLI (loly compat pack|unpack)');
+  WriteLn('container filters: ', OsrepVersionString, ' embedded (v7/-m6); SREP external driver (optional)');
   Flush(Output);
 end;
 
@@ -155,6 +168,9 @@ var
   b: Integer;
   sv: QWord;
   effOH: Integer;
+  osrepGiven, srepGiven: Boolean;
+  fTmp: TFilterInfo;
+  errTmp: string;
 
   procedure UsageError(const msg: string);
   begin
@@ -262,6 +278,8 @@ var
 
 begin
   InitOptions(opts);
+  osrepGiven := False;
+  srepGiven := False;
   SetLength(args, ParamCount + 1);
   for n := 0 to ParamCount do
     args[n] := ParamStr(n);
@@ -452,6 +470,56 @@ begin
       opts.Codec.AnyGiven := True;
     end
 
+    else if a = '--osrep' then
+    begin
+      if srepGiven then
+        UsageError('--osrep and --srep are mutually exclusive');
+      if not MakeOsrepFilter('', False, fTmp, errTmp) then
+        UsageError('--osrep: ' + errTmp);
+      opts.Filter := fTmp;
+      opts.FilterSet := True;
+      osrepGiven := True;
+    end
+    else if (Copy(a, 1, 8) = '--osrep=') or (Copy(a, 1, 8) = '--osrep:') then
+    begin
+      v := Copy(a, 9, MaxInt);
+      if srepGiven then
+        UsageError('--osrep and --srep are mutually exclusive');
+      if not MakeOsrepFilter(v, True, fTmp, errTmp) then
+        UsageError('--osrep: ' + errTmp);
+      opts.Filter := fTmp;
+      opts.FilterSet := True;
+      osrepGiven := True;
+    end
+    else if a = '--srep' then
+    begin
+      if osrepGiven then
+        UsageError('--osrep and --srep are mutually exclusive');
+      if not MakeSrepFilter('', False, fTmp, errTmp) then
+        UsageError('--srep: ' + errTmp);
+      opts.Filter := fTmp;
+      opts.FilterSet := True;
+      srepGiven := True;
+    end
+    else if (Copy(a, 1, 7) = '--srep=') or (Copy(a, 1, 7) = '--srep:') then
+    begin
+      v := Copy(a, 8, MaxInt);
+      if osrepGiven then
+        UsageError('--osrep and --srep are mutually exclusive');
+      if not MakeSrepFilter(v, True, fTmp, errTmp) then
+        UsageError('--srep: ' + errTmp);
+      opts.Filter := fTmp;
+      opts.FilterSet := True;
+      srepGiven := True;
+    end
+    else if MatchValue('--srep-path', v) then
+    begin
+      if v = '' then
+        UsageError('--srep-path needs a non-empty path');
+      opts.SrepPath := v;
+      opts.SrepPathGiven := True;
+    end
+
     { Helpful refusals for glued or old-style spellings. }
     else if Copy(a, 1, 3) = '-th' then
       UsageError('"' + a + '": write -th N (separate value)')
@@ -499,6 +567,13 @@ begin
 
   if opts.Codec.AnyGiven and (opts.Command <> cmdAdd) then
     UsageError('encoder parameter options are for a');
+  if opts.FilterSet and (opts.Command <> cmdAdd) then
+    UsageError('filter options --osrep/--srep are for a');
+  if osrepGiven and srepGiven then
+    UsageError('--osrep and --srep are mutually exclusive');
+  if opts.SrepPathGiven and
+     not (opts.Command in [cmdAdd, cmdExtract, cmdTest]) then
+    UsageError('--srep-path is for a, x and t');
 
   if opts.Codec.OS_ >= 0 then
   begin

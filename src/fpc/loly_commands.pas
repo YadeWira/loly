@@ -22,7 +22,7 @@ function RunCommand(const opts: TOptions): Integer;
 implementation
 
 uses
-  ctypes, Classes, loly_sha256;
+  ctypes, Classes, loly_sha256, loly_filter;
 
 type
   TStrArray = array of string;
@@ -74,7 +74,7 @@ type
     DirCount: Integer;
   end;
 
-  TSinkMode = (smDiscard, smAtomic, smCompare);
+  TSinkMode = (smDiscard, smAtomic, smCompare, smMemory);
 
   PSinkState = ^TSinkState;
   TAtomicOutPtr = ^TAtomicOut;
@@ -84,6 +84,8 @@ type
     CompareFd: cint;
     CompareOffset: QWord;
     OutCount: QWord;
+    MemOut: string;
+    MemCap: QWord;
     ErrMsg: string;
     HashEnabled: Boolean;
     HashCtx: TSha256Ctx;
@@ -405,7 +407,7 @@ var
   st: PSinkState;
   tmpBuf: array[0..4095] of Byte;
   done, chunk, got: csize_t;
-  k: Integer;
+  k, oldLen: Integer;
   errMsg: string;
   off: SizeInt;
 begin
@@ -473,19 +475,44 @@ begin
         end;
         Result := cint(LOLY_OK);
       end;
+    smMemory:
+      begin
+        if (st^.MemCap <> 0) and
+           ((QWord(len) > st^.MemCap) or
+            (st^.OutCount > st^.MemCap - QWord(len))) then
+        begin
+          st^.ErrMsg := 'decoded output exceeds maximum size';
+          Exit(cint(LOLY_ERR_FILE));
+        end;
+        if QWord(len) > QWord(High(SizeInt)) - QWord(Length(st^.MemOut)) then
+        begin
+          st^.ErrMsg := 'decoded output is too large for this build';
+          Exit(cint(LOLY_ERR_FILE));
+        end;
+        oldLen := Length(st^.MemOut);
+        SetLength(st^.MemOut, oldLen + SizeInt(len));
+        Move(data^, st^.MemOut[oldLen + 1], SizeInt(len));
+        Inc(st^.OutCount, QWord(len));
+        if st^.HashEnabled then
+          Sha256Update(st^.HashCtx, data, QWord(len));
+        Result := cint(LOLY_OK);
+      end;
   else
     Result := cint(LOLY_ERR_INTERNAL);
   end;
 end;
 
 procedure SetupSink(var sink: TlolySink; var st: TSinkState; mode: TSinkMode;
-  atomicPtr: TAtomicOutPtr; hashEnabled: Boolean = False);
+  atomicPtr: TAtomicOutPtr; hashEnabled: Boolean = False;
+  memCap: QWord = 0);
 begin
   st.Mode := mode;
   st.AtomicPtr := atomicPtr;
   st.CompareFd := -1;
   st.CompareOffset := 0;
   st.OutCount := 0;
+  st.MemOut := '';
+  st.MemCap := memCap;
   st.ErrMsg := '';
   st.HashEnabled := hashEnabled;
   if hashEnabled then
@@ -577,7 +604,8 @@ var
 begin
   if opts.Command = cmdAdd then
   begin
-    if EntryIsDirectory(input) and not EntryIsSymlinkNoFollow(input) then
+    if (opts.Filter.Kind <> FILTER_NONE) or
+       (EntryIsDirectory(input) and not EntryIsSymlinkNoFollow(input)) then
       base := ContainerOutputName(input)
     else
       base := AOutputName(input);
@@ -928,6 +956,152 @@ begin
   Result := True;
 end;
 
+function ReadFdWhole(fd: cint; expectedSize: QWord; out data: string;
+  out errMsg: string): Boolean;
+var
+  total, chunk: QWord;
+  got: csize_t;
+  buf: array[0..65535] of Byte;
+  soft: SizeInt;
+begin
+  Result := False;
+  errMsg := '';
+  data := '';
+  if expectedSize > QWord(High(SizeInt)) then
+  begin
+    errMsg := 'file is too large for this build';
+    Exit;
+  end;
+  SetLength(data, SizeInt(expectedSize));
+  total := 0;
+  while total < expectedSize do
+  begin
+    chunk := expectedSize - total;
+    if chunk > QWord(SizeOf(buf)) then chunk := QWord(SizeOf(buf));
+    if not ReadFd(fd, buf[0], csize_t(chunk), got, errMsg) then
+    begin
+      errMsg := 'read failed: ' + errMsg;
+      Exit;
+    end;
+    if got = 0 then
+    begin
+      errMsg := 'file changed while reading (shorter than expected)';
+      Exit;
+    end;
+    soft := SizeInt(total) + 1;
+    Move(buf[0], data[soft], SizeInt(got));
+    Inc(total, QWord(got));
+  end;
+  if not ReadFd(fd, buf[0], 1, got, errMsg) then
+  begin
+    errMsg := 'read failed: ' + errMsg;
+    Exit;
+  end;
+  if got > 0 then
+  begin
+    errMsg := 'file changed while reading (larger than expected)';
+    Exit;
+  end;
+  Result := True;
+end;
+
+function DecodeStreamToMemory(const data: string; threads: Integer; maxOut: QWord;
+  out decoded: string; out outCount: QWord; out errMsg: string;
+  out stats: TlolyCodecStats): cint;
+var
+  st: TSinkState;
+  sink: TlolySink;
+  inp: TlolyInput;
+  decOpts: TlolyDecOptions;
+  cerr: TlolyError;
+  stC: cint;
+begin
+  SetupSink(sink, st, smMemory, nil, False, maxOut);
+  InitInput(inp);
+  inp.kind := LOLY_IN_BUFFER;
+  if Length(data) > 0 then
+    inp.data := PByte(PAnsiChar(data))
+  else
+    inp.data := nil;
+  inp.size := csize_t(Length(data));
+  inp.offset := 0;
+  FillDecOptions(threads, False, maxOut, decOpts);
+  InitStats(stats);
+  InitError(cerr);
+  stC := loly_decode(@inp, @sink, @decOpts, @stats, @cerr);
+  decoded := st.MemOut;
+  outCount := st.OutCount;
+  if stC = LOLY_OK then
+  begin
+    errMsg := '';
+    if st.ErrMsg <> '' then errMsg := st.ErrMsg;
+  end
+  else
+    errMsg := CErrorText(cerr, stC, st.ErrMsg);
+  Result := stC;
+end;
+
+function DecodeFilteredEntry(const e: TContainerEntry; const streamData: string;
+  threads: Integer; srepPath: string; out output: string; out errMsg: string;
+  out codecUs: QWord): Boolean;
+var
+  filter: TFilterInfo;
+  cap, outCount: QWord;
+  filtered, derr, filterErr: string;
+  stC: cint;
+  stats: TlolyCodecStats;
+  digest: TSha256Digest;
+  t0: QWord;
+begin
+  Result := False;
+  output := '';
+  errMsg := '';
+  codecUs := 0;
+  filter.Kind := e.FilterKind;
+  filter.Params := e.FilterParams;
+  filter.Version := e.FilterVersion;
+  if not FilterDecodeCap(filter, e.Size, cap, errMsg) then Exit;
+  t0 := MonoUs;
+  stC := DecodeStreamToMemory(streamData, threads, cap, filtered, outCount,
+    derr, stats);
+  Inc(codecUs, MonoUs - t0);
+  if stC <> LOLY_OK then
+  begin
+    errMsg := derr;
+    Exit;
+  end;
+  if stats.output_bytes <> outCount then
+  begin
+    errMsg := 'codec reported decoded size ' + IntToStr(stats.output_bytes) +
+      ' B, sink got ' + IntToStr(outCount) + ' B';
+    Exit;
+  end;
+  t0 := MonoUs;
+  if not ApplyFilterInverse(filter, filtered, srepPath, e.Size, output,
+    filterErr) then
+  begin
+    Inc(codecUs, MonoUs - t0);
+    errMsg := filterErr;
+    Exit;
+  end;
+  Inc(codecUs, MonoUs - t0);
+  if QWord(Length(output)) <> e.Size then
+  begin
+    errMsg := 'decoded size mismatch (expected ' + IntToStr(e.Size) +
+      ' B, got ' + IntToStr(Length(output)) + ' B)';
+    output := '';
+    Exit;
+  end;
+  digest := Sha256OfString(output);
+  if not DigestsEqual(digest, e.Sha256) then
+  begin
+    errMsg := 'SHA-256 checksum mismatch';
+    output := '';
+    Exit;
+  end;
+  Result := True;
+end;
+
 procedure FillContainerOptions(const opts: TOptions;
   var opt: TContainerOptions);
 begin
@@ -986,8 +1160,8 @@ function CheckContainerEntries(fd: cint; const cont: TContainer;
 var
   i: Integer;
   e: TContainerEntry;
-  data, derr: string;
-  cap, outCount: QWord;
+  data, derr, tmpOut: string;
+  cap, outCount, entryUs: QWord;
   digest: TSha256Digest;
   stats: TlolyCodecStats;
   stC: cint;
@@ -1011,29 +1185,43 @@ begin
       errMsg := 'entry "' + e.Name + '": ' + derr;
       Exit;
     end;
-    if e.Size < High(QWord) then
-      cap := e.Size + 1
+    if e.FilterKind <> FILTER_NONE then
+    begin
+      if not DecodeFilteredEntry(e, data, opts.Threads, opts.SrepPath,
+        tmpOut, derr, entryUs) then
+      begin
+        errMsg := 'entry "' + e.Name + '": ' + derr;
+        Exit;
+      end;
+      Inc(codecUs, entryUs);
+      tmpOut := '';
+    end
     else
-      cap := 0;
-    t0 := MonoUs;
-    stC := DecodeStreamData(data, opts.Threads, cap, smDiscard, nil, True,
-      outCount, digest, derr, stats);
-    Inc(codecUs, MonoUs - t0);
-    if stC <> LOLY_OK then
     begin
-      errMsg := 'entry "' + e.Name + '": ' + derr;
-      Exit;
-    end;
-    if (outCount <> e.Size) or (stats.output_bytes <> e.Size) then
-    begin
-      errMsg := 'entry "' + e.Name + '": decoded size mismatch (expected ' +
-        IntToStr(e.Size) + ' B, got ' + IntToStr(outCount) + ' B)';
-      Exit;
-    end;
-    if not DigestsEqual(digest, e.Sha256) then
-    begin
-      errMsg := 'entry "' + e.Name + '": SHA-256 checksum mismatch';
-      Exit;
+      if e.Size < High(QWord) then
+        cap := e.Size + 1
+      else
+        cap := 0;
+      t0 := MonoUs;
+      stC := DecodeStreamData(data, opts.Threads, cap, smDiscard, nil, True,
+        outCount, digest, derr, stats);
+      Inc(codecUs, MonoUs - t0);
+      if stC <> LOLY_OK then
+      begin
+        errMsg := 'entry "' + e.Name + '": ' + derr;
+        Exit;
+      end;
+      if (outCount <> e.Size) or (stats.output_bytes <> e.Size) then
+      begin
+        errMsg := 'entry "' + e.Name + '": decoded size mismatch (expected ' +
+          IntToStr(e.Size) + ' B, got ' + IntToStr(outCount) + ' B)';
+        Exit;
+      end;
+      if not DigestsEqual(digest, e.Sha256) then
+      begin
+        errMsg := 'entry "' + e.Name + '": SHA-256 checksum mismatch';
+        Exit;
+      end;
     end;
     if e.Size > High(QWord) - totalOut then
     begin
@@ -1315,6 +1503,10 @@ var
   manifestSha: TSha256Digest;
   files, dirs, i: Integer;
   seenNames: TStringList;
+  filterInfo: TFilterInfo;
+  filterActive, singleFile: Boolean;
+  srepResolved, srepVersion, singleRel, singleLname, errTmp: string;
+  idxSingle: Integer;
 
   procedure AddEntry(const e: TContainerEntry);
   begin
@@ -1339,6 +1531,7 @@ var
     cerr: TlolyError;
     stC: cint;
     t0: QWord;
+    origData, filteredData: string;
   begin
     if failMsg <> '' then Exit;
     fd := -1;
@@ -1353,11 +1546,6 @@ var
       Exit;
     end;
     try
-      if not HashFdAndRewind(fd, size, digest, err2) then
-      begin
-        failMsg := 'entry "' + rel + '": ' + err2;
-        Exit;
-      end;
       e.Kind := CONTAINER_KIND_FILE;
       e.Name := rel;
       e.Size := size;
@@ -1365,16 +1553,60 @@ var
       e.StoredSize := 0;
       e.Method := CONTAINER_METHOD_LOLZ;
       e.Flags := 0;
-      e.Sha256 := digest;
+      e.FilterKind := filterInfo.Kind;
+      e.FilterParams := filterInfo.Params;
+      e.FilterVersion := filterInfo.Version;
+      origData := '';
+      filteredData := '';
+      if filterInfo.Kind = FILTER_NONE then
+      begin
+        if not HashFdAndRewind(fd, size, digest, err2) then
+        begin
+          failMsg := 'entry "' + rel + '": ' + err2;
+          Exit;
+        end;
+        e.Sha256 := digest;
+      end
+      else
+      begin
+        if not ReadFdWhole(fd, size, origData, err2) then
+        begin
+          failMsg := 'entry "' + rel + '": ' + err2;
+          Exit;
+        end;
+        digest := Sha256OfString(origData);
+        e.Sha256 := digest;
+        t0 := MonoUs;
+        if not ApplyFilterForward(filterInfo, origData, srepResolved,
+          filteredData, err2) then
+        begin
+          failMsg := 'entry "' + rel + '": filter failed: ' + err2;
+          Exit;
+        end;
+        Inc(res.CodecUs, MonoUs - t0);
+      end;
 
       if opts.DryRun then
         SetupSink(encSink, encState, smDiscard, nil)
       else
         SetupSink(encSink, encState, smAtomic, @a);
       InitInput(inp);
-      inp.kind := LOLY_IN_FD;
-      inp.fd := fd;
-      inp.size := size;
+      if filterInfo.Kind = FILTER_NONE then
+      begin
+        inp.kind := LOLY_IN_FD;
+        inp.fd := fd;
+        inp.size := size;
+      end
+      else
+      begin
+        inp.kind := LOLY_IN_BUFFER;
+        if Length(filteredData) > 0 then
+          inp.data := PByte(PAnsiChar(filteredData))
+        else
+          inp.data := nil;
+        inp.size := csize_t(Length(filteredData));
+        inp.offset := 0;
+      end;
       FillEncOptions(opts, encOpts);
       InitStats(stats);
       InitError(cerr);
@@ -1470,6 +1702,9 @@ var
         e.Method := CONTAINER_METHOD_NONE;
         e.Flags := 0;
         FillChar(e.Sha256, SizeOf(e.Sha256), 0);
+        e.FilterKind := FILTER_NONE;
+        e.FilterParams := '';
+        e.FilterVersion := '';
         AddEntry(e);
         Walk(rel);
         Continue;
@@ -1486,9 +1721,37 @@ var
   t0, verifyStart: QWord;
 begin
   res.IsContainer := True;
+  singleFile := not EntryIsDirectory(input);
+  filterInfo.Kind := FILTER_NONE;
+  filterInfo.Params := '';
+  filterInfo.Version := '';
+  filterActive := opts.Filter.Kind <> FILTER_NONE;
+  srepResolved := '';
+  if filterActive then
+  begin
+    filterInfo.Kind := opts.Filter.Kind;
+    filterInfo.Params := opts.Filter.Params;
+    if filterInfo.Kind = FILTER_OSREP then
+      filterInfo.Version := OsrepVersionString
+    else if filterInfo.Kind = FILTER_SREP then
+    begin
+      if not EnsureSrepReady(opts.SrepPath, srepResolved, srepVersion,
+        errMsg) then
+      begin
+        res.ErrorMsg := errMsg;
+        Exit;
+      end;
+      filterInfo.Version := srepVersion;
+    end
+    else
+    begin
+      res.ErrorMsg := 'unsupported filter';
+      Exit;
+    end;
+  end;
   dest := ResolveDest(opts, input);
   res.OutputName := dest;
-  if PathIsWithin(dest, input) then
+  if (not singleFile) and PathIsWithin(dest, input) then
   begin
     res.ErrorMsg := 'output path is inside the input directory: ' + dest;
     Exit;
@@ -1525,7 +1788,27 @@ begin
         Exit;
       end;
     end;
-    Walk('');
+    if singleFile then
+    begin
+      singleRel := BaseNameOf(TrimTrailingSeparators(input));
+      if not ValidateContainerPath(singleRel, errTmp) then
+      begin
+        failMsg := 'cannot store path "' + singleRel + '": ' + errTmp;
+      end
+      else
+      begin
+        singleLname := LowerCase(singleRel);
+        if seenNames.Find(singleLname, idxSingle) then
+          failMsg := 'duplicate or case-colliding path "' + singleRel + '"'
+        else
+        begin
+          seenNames.Add(singleLname);
+          EncodeOne(singleRel, input);
+        end;
+      end;
+    end
+    else
+      Walk('');
     res.InBytes := totalInput;
     res.OriginalSize := totalInput;
     if StopRequested then HaltIfStopped;
@@ -1536,7 +1819,7 @@ begin
       Exit;
     end;
     SetLength(entries, entryCount);
-    if not SerializeManifest(entries, opt, manifestData, errMsg) then
+    if not SerializeManifest(entries, opt, filterInfo, manifestData, errMsg) then
     begin
       if a.Active then AtomicAbort(a);
       res.ErrorMsg := errMsg;
@@ -1578,6 +1861,17 @@ begin
     res.FileCount := files;
     res.DirCount := dirs;
     res.OutBytes := totalSize;
+    res.HasCont := True;
+    res.Cont.Version := CONTAINER_VERSION;
+    res.Cont.Flags := 0;
+    res.Cont.FileSize := totalSize;
+    res.Cont.ManifestOffset := currentOffset;
+    res.Cont.ManifestSize := QWord(Length(manifestData));
+    res.Cont.EntryCount := entryCount;
+    res.Cont.Opt := opt;
+    res.Cont.FilterKind := filterInfo.Kind;
+    res.Cont.FilterParams := filterInfo.Params;
+    res.Cont.FilterVersion := filterInfo.Version;
     if opts.DryRun then
     begin
       res.Ok := True;
@@ -1638,8 +1932,8 @@ var
   cerr: TlolyError;
   digest: TSha256Digest;
   stC: cint;
-  t0: QWord;
-  srcPath, dstPath: string;
+  t0, entryUs: QWord;
+  srcPath, dstPath, origData: string;
 begin
   res.IsContainer := True;
   dest := ResolveContainerDest(opts, input);
@@ -1654,6 +1948,8 @@ begin
     res.ErrorMsg := errMsg;
     Exit;
   end;
+  res.HasCont := True;
+  res.Cont := cont;
   CountContainerEntries(cont, files, dirs);
   res.EntryCount := Length(cont.Entries);
   res.FileCount := files;
@@ -1723,6 +2019,52 @@ begin
       begin
         res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
         Exit;
+      end;
+      if e.FilterKind <> FILTER_NONE then
+      begin
+        if not DecodeFilteredEntry(e, streamData, opts.Threads, opts.SrepPath,
+          origData, errMsg, entryUs) then
+        begin
+          res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
+          Exit;
+        end;
+        Inc(res.CodecUs, entryUs);
+        if StopRequested then HaltIfStopped;
+        FillChar(fa, SizeOf(fa), 0);
+        fa.Fd := -1;
+        if not AtomicBegin(fa, target, errMsg) then
+        begin
+          res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
+          Exit;
+        end;
+        try
+          if Length(origData) > 0 then
+            if not AtomicWrite(fa, origData[1], csize_t(Length(origData)),
+              errMsg) then
+            begin
+              AtomicAbort(fa);
+              res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
+              Exit;
+            end;
+          if StopRequested then
+          begin
+            AtomicAbort(fa);
+            HaltIfStopped;
+          end;
+          t0 := MonoUs;
+          if not AtomicCommit(fa, False, opts.NoSync, errMsg) then
+          begin
+            res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
+            Exit;
+          end;
+          Inc(res.WriteUs, MonoUs - t0);
+        finally
+          if fa.Active then AtomicAbort(fa);
+        end;
+        Inc(res.OutBytes, e.Size);
+        streamData := '';
+        origData := '';
+        Continue;
       end;
       FillChar(fa, SizeOf(fa), 0);
       fa.Fd := -1;
@@ -1899,6 +2241,8 @@ begin
     res.ErrorMsg := errMsg;
     Exit;
   end;
+  res.HasCont := True;
+  res.Cont := cont;
   CountContainerEntries(cont, files, dirs);
   res.EntryCount := Length(cont.Entries);
   res.FileCount := files;
@@ -1993,6 +2337,11 @@ begin
     Exit;
   end;
   if EntryIsDirectory(input) then
+  begin
+    ProcessAddContainer(opts, state, input, res);
+    Exit;
+  end;
+  if opts.Filter.Kind <> FILTER_NONE then
   begin
     ProcessAddContainer(opts, state, input, res);
     Exit;
@@ -2474,6 +2823,9 @@ begin
     JsonAddQWord(o, 'stored_size', e.StoredSize);
     JsonAddQWord(o, 'method', QWord(e.Method));
     JsonAddStr(o, 'sha256', Sha256Hex(e.Sha256));
+    JsonAddStr(o, 'filter', FilterName(e.FilterKind));
+    JsonAddStr(o, 'filter_params', e.FilterParams);
+    JsonAddStr(o, 'filter_version', e.FilterVersion);
     if i > 0 then Result := Result + ',';
     Result := Result + JsonLine(o);
   end;
@@ -2500,6 +2852,12 @@ begin
     FormatSize(res.Cont.FileSize), ')');
   WriteLn('  manifest_bytes: ', res.Cont.ManifestSize, ' B');
   WriteLn('  method: per-entry ', LOLY_FORMAT_NAME, ' ', LOLY_FORMAT_TAG, ' stream');
+  WriteLn('  filter: ', FilterName(res.Cont.FilterKind));
+  if res.Cont.FilterKind <> FILTER_NONE then
+  begin
+    WriteLn('  filter_params: ', res.Cont.FilterParams);
+    WriteLn('  filter_version: ', res.Cont.FilterVersion);
+  end;
   WriteLn('  options: level ', OptIntText(res.Cont.Opt.Level),
     ', threads ', res.Cont.Opt.Threads,
     ', lmode ', OptIntText(res.Cont.Opt.LMode),
@@ -2514,14 +2872,20 @@ var
   e: TContainerEntry;
 begin
   WriteLn(res.FileName, ': loly container, ', res.EntryCount, ' entries (',
-    res.FileCount, ' files, ', res.DirCount, ' directories)');
+    res.FileCount, ' files, ', res.DirCount, ' directories), filter ',
+    FilterName(res.Cont.FilterKind));
   for i := 0 to Length(res.Cont.Entries) - 1 do
   begin
     e := res.Cont.Entries[i];
     if e.Kind = CONTAINER_KIND_DIR then
       WriteLn('  d  ', e.Name, '/')
     else
-      WriteLn('  f  ', e.Size, ' B  stored ', e.StoredSize, ' B  ', e.Name);
+    begin
+      Write('  f  ', e.Size, ' B  stored ', e.StoredSize, ' B  ', e.Name);
+      if e.FilterKind <> FILTER_NONE then
+        Write('  [', FilterName(e.FilterKind), ']');
+      WriteLn;
+    end;
   end;
 end;
 
@@ -2604,6 +2968,9 @@ begin
         JsonAddQWord(o, 'original_size', res.OriginalSize);
         JsonAddQWord(o, 'stored_bytes', res.Cont.FileSize);
         JsonAddQWord(o, 'manifest_bytes', res.Cont.ManifestSize);
+        JsonAddStr(o, 'filter', FilterName(res.Cont.FilterKind));
+        JsonAddStr(o, 'filter_params', res.Cont.FilterParams);
+        JsonAddStr(o, 'filter_version', res.Cont.FilterVersion);
         JsonAddRaw(o, 'options', ContainerOptionsJson(res.Cont.Opt));
         if res.Command = cmdList then
           JsonAddRaw(o, 'entries', ContainerEntriesJson(res.Cont));
@@ -2951,6 +3318,74 @@ var
     end;
   end;
 
+  procedure FilterChecks;
+  var
+    f: TFilterInfo;
+    canon, err, inp, filt, outp: string;
+    cap: QWord;
+    okAll: Boolean;
+    k: Integer;
+  begin
+    Check('filter names',
+      (FilterName(FILTER_NONE) = 'none') and
+      (FilterName(FILTER_OSREP) = 'osrep') and
+      (FilterName(FILTER_SREP) = 'srep'), 'filter names');
+    Check('osrep version text',
+      (OsrepVersionString = 'OSREP 0.0.23'), OsrepVersionString);
+
+    Check('osrep default filter', MakeOsrepFilter('', False, f, err) and
+      (f.Kind = FILTER_OSREP) and
+      (f.Params = 'minlen=512,align=16,block=8388608,digest=off'),
+      f.Params + ' ' + err);
+    Check('osrep params override', MakeOsrepFilter(
+      'minlen=64,align=1,block=64K,digest=on', True, f, err) and
+      (f.Params = 'minlen=64,align=1,block=65536,digest=on'),
+      f.Params + ' ' + err);
+    Check('osrep params reject range',
+      not MakeOsrepFilter('minlen=5', True, f, err), 'minlen=5');
+    Check('osrep params reject key',
+      not MakeOsrepFilter('bogus=1', True, f, err), 'bogus=1');
+
+    Check('srep default filter', MakeSrepFilter('', False, f, err) and
+      (f.Kind = FILTER_SREP) and (f.Params = '-m3'),
+      f.Params + ' ' + err);
+    Check('srep params canonical', ParseSrepParams(' -m3  -l64 -c64 ',
+      canon, err) and (canon = '-m3 -l64 -c64'), canon + ' ' + err);
+    Check('srep params reject option', not ParseSrepParams('-delete',
+      canon, err), '-delete');
+    Check('srep params reject path', not ParseSrepParams('/bin/sh',
+      canon, err), '/bin/sh');
+
+    inp := '';
+    for k := 1 to 100 do
+      inp := inp + 'ABCDEFGH' + '0123456789';
+    f.Kind := FILTER_OSREP;
+    f.Params := 'minlen=512,align=16,block=8388608,digest=off';
+    f.Version := OsrepVersionString;
+    err := '';
+    okAll := ApplyFilterForward(f, inp, '', filt, err);
+    Check('osrep forward', okAll and (Length(filt) > 0), err);
+    if okAll then
+    begin
+      err := '';
+      okAll := ApplyFilterInverse(f, filt, '', QWord(Length(inp)), outp, err);
+      Check('osrep inverse', okAll, err);
+      if okAll then
+        Check('osrep roundtrip', outp = inp, 'content differs');
+      Check('osrep decode cap', FilterDecodeCap(f, QWord(Length(inp)),
+        cap, err) and (cap >= QWord(Length(filt))), err);
+    end;
+    err := '';
+    okAll := ApplyFilterForward(f, '', '', filt, err);
+    Check('osrep empty forward', okAll and (Length(filt) > 0), err);
+    if okAll then
+    begin
+      err := '';
+      okAll := ApplyFilterInverse(f, filt, '', 0, outp, err);
+      Check('osrep empty inverse', okAll and (outp = ''), err);
+    end;
+  end;
+
 begin
   passed := 0;
   failed := 0;
@@ -3012,6 +3447,7 @@ begin
   Check('temp name reject suffix', not ParseLolyTempName('.loly-tmp-1-2.bak', tmpPid, tmpSeq), '');
 
   AtomicChecks;
+  FilterChecks;
 
   caps := loly_codec_capabilities;
   p := loly_codec_version;

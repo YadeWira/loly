@@ -53,6 +53,13 @@ const
   DEFAULT_LEVEL = 3;
   MAX_BENCH_RUNS = 1000;
 
+  { Optional .llyc container dedup filters (WP40, docs/SREP.md). }
+  FILTER_NONE = 0;
+  FILTER_OSREP = 1;
+  FILTER_SREP = 2;
+  FILTER_MAX_PARAMS_LEN = 4096;
+  FILTER_MAX_VERSION_LEN = 256;
+
   IO_CHUNK_SIZE = 65536;
 
 type
@@ -60,6 +67,12 @@ type
               cmdBench, cmdSelftest);
 
   TProgressMode = (pmAuto, pmAlways, pmNever);
+
+  TFilterInfo = record
+    Kind: LongWord;       { FILTER_NONE, FILTER_OSREP or FILTER_SREP }
+    Params: string;       { canonical filter parameters (empty for none) }
+    Version: string;      { implementation/format version (empty for none) }
+  end;
 
   TCodecOptions = record
     Level: Integer;        { -1 = preset default }
@@ -108,6 +121,12 @@ type
     RunsGiven: Boolean;
 
     Codec: TCodecOptions;
+
+    { .llyc container dedup filter selection (a: --osrep/--srep). }
+    Filter: TFilterInfo;
+    FilterSet: Boolean;     { --osrep or --srep was given explicitly }
+    SrepPath: string;       { --srep-path=PATH (optional) }
+    SrepPathGiven: Boolean;
   end;
 
 function CommandName(c: TCommand): string;
@@ -157,6 +176,12 @@ begin
   o.Codec.FBA := -1;
   o.Codec.FBB := -1;
   o.Codec.AnyGiven := False;
+  o.Filter.Kind := FILTER_NONE;
+  o.Filter.Params := '';
+  o.Filter.Version := '';
+  o.FilterSet := False;
+  o.SrepPath := '';
+  o.SrepPathGiven := False;
 end;
 
 procedure AddInput(var o: TOptions; const s: string);

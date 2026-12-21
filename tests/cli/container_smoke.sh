@@ -171,7 +171,7 @@ expect_stdout_lacks "link-to-hello" "list skips symlink"
 
 run info "$RUN/tree.llyc"
 expect_rc 0 "info container"
-expect_stdout_has "format: loly container (version 1)" "info format"
+expect_stdout_has "format: loly container (version 2)" "info format"
 expect_stdout_has "entries: 9 (5 files, 4 directories)" "info entries"
 expect_stdout_has "original_size: $EXPECTED_TOTAL B" "info original size"
 expect_stdout_has "manifest_bytes:" "info manifest size"
@@ -181,7 +181,7 @@ run list --json "$RUN/tree.llyc"
 expect_rc 0 "list json"
 json_check "$OUT" "list json"
 expect_stdout_has '"container":true' "list json container"
-expect_stdout_has '"container_version":1' "list json version"
+expect_stdout_has '"container_version":2' "list json version"
 expect_stdout_has '"entry_count":9' "list json entry count"
 expect_stdout_has '"file_count":5' "list json file count"
 expect_stdout_has '"dir_count":4' "list json dir count"
@@ -410,7 +410,7 @@ expect_rc 0 "list content-detected container"
 expect_stdout_has "loly container, 9 entries" "list renamed container"
 run info "$WORK/renamed.bin"
 expect_rc 0 "info content-detected container"
-expect_stdout_has "loly container (version 1)" "info renamed container"
+expect_stdout_has "loly container (version 2)" "info renamed container"
 run t "$WORK/renamed.bin"
 expect_rc 0 "t content-detected container"
 run x -n --json "$WORK/renamed.bin"
@@ -461,80 +461,84 @@ import hashlib, struct, sys
 base, out, mode, arg = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 b = bytearray(open(base, 'rb').read())
 t = len(b) - 80
-magic, mo, ms, ts, ec, sha = (bytes(b[t:t+8]),
-    struct.unpack_from('<Q', b, t+8)[0],
-    struct.unpack_from('<Q', b, t+16)[0],
-    struct.unpack_from('<Q', b, t+24)[0],
-    struct.unpack_from('<Q', b, t+32)[0],
-    bytes(b[t+40:t+72]))
-assert magic == b'LLYCEOF1'
+magic = bytes(b[t:t+8])
+assert magic == b'LLYCEOF2', magic
+assert struct.unpack_from('<I', b, 8)[0] == 2
+mo, ms, ts, ec = struct.unpack_from('<QQQQ', b, t+8)
 man = bytearray(b[mo:mo+ms])
+assert struct.unpack_from('<I', man, 0)[0] == 2
 n = struct.unpack_from('<I', man, 4)[0]
-pos = 64
+fid, plen, vlen, res2 = struct.unpack_from('<IIII', man, 64)
+assert res2 == 0
+pos = 80
+gparams = bytes(man[pos:pos+plen]); pos += plen
+gver = bytes(man[pos:pos+vlen]); pos += vlen
 entries = []
 for _ in range(n):
-    fixed = bytearray(man[pos:pos+72])
+    fixed = bytearray(man[pos:pos+84]); pos += 84
     nlen = struct.unpack_from('<I', fixed, 4)[0]
-    name = bytes(man[pos+72:pos+72+nlen])
-    entries.append((fixed, name))
-    pos += 72 + nlen
+    epl, evl = struct.unpack_from('<II', fixed, 76)
+    name = bytes(man[pos:pos+nlen]); pos += nlen
+    ep = bytes(man[pos:pos+epl]); pos += epl
+    ev = bytes(man[pos:pos+evl]); pos += evl
+    entries.append((fixed, name, ep, ev))
 assert pos == len(man)
 
 if mode == 'name':
     idx = int(arg.split('=', 1)[0])
     newname = arg.split('=', 1)[1].encode('utf-8')
-    fixed, _ = entries[idx]
+    fixed, _, ep, ev = entries[idx]
     struct.pack_into('<I', fixed, 4, len(newname))
-    entries[idx] = (fixed, newname)
+    entries[idx] = (fixed, newname, ep, ev)
 elif mode == 'dup':
-    fixed, _old = entries[1]
+    fixed, _old, ep, ev = entries[1]
     newname = entries[0][1]
     struct.pack_into('<I', fixed, 4, len(newname))
-    entries[1] = (fixed, newname)
+    entries[1] = (fixed, newname, ep, ev)
 elif mode == 'casecollide':
-    # entry 0 is a dir "another empty dir"; entry 1 is "empty-dir".
     newname = entries[0][1].upper()
-    fixed, _old = entries[1]
+    fixed, _old, ep, ev = entries[1]
     struct.pack_into('<I', fixed, 4, len(newname))
-    entries[1] = (fixed, newname)
+    entries[1] = (fixed, newname, ep, ev)
 elif mode == 'kind':
     idx = int(arg)
-    fixed, name = entries[idx]
+    fixed, name, ep, ev = entries[idx]
     struct.pack_into('<I', fixed, 0, 0)  # change dir -> file
 elif mode == 'ancestor':
-    # Rename the dir "nested" (entry 4) aside and the file "hello.txt"
-    # (entry 3) to "nested", so a file becomes an ancestor directory.
-    fixed, _old = entries[4]
+    fixed, _old, ep, ev = entries[4]
     nn = b'nested2'
     struct.pack_into('<I', fixed, 4, len(nn))
-    entries[4] = (fixed, nn)
-    fixed, _old = entries[3]
+    entries[4] = (fixed, nn, ep, ev)
+    fixed, _old, ep, ev = entries[3]
     nn = b'nested'
     struct.pack_into('<I', fixed, 4, len(nn))
-    entries[3] = (fixed, nn)
+    entries[3] = (fixed, nn, ep, ev)
 elif mode == 'emptyname':
     idx = int(arg)
-    fixed, name = entries[idx]
+    fixed, name, ep, ev = entries[idx]
     struct.pack_into('<I', fixed, 4, 0)
-    entries[idx] = (fixed, b'')
+    entries[idx] = (fixed, b'', ep, ev)
 elif mode == 'hugelen':
     idx = int(arg)
-    fixed, name = entries[idx]
+    fixed, name, ep, ev = entries[idx]
     struct.pack_into('<I', fixed, 4, 0xFFFFFFFF)
+    entries[idx] = (fixed, name, ep, ev)
 elif mode == 'badkind':
     idx = int(arg)
-    fixed, name = entries[idx]
+    fixed, name, ep, ev = entries[idx]
     struct.pack_into('<I', fixed, 0, 2)
 else:
     raise SystemExit('unknown mode')
 
 newman = bytearray(man[:64])
-for fixed, name in entries:
-    newman += fixed + name
+newman += struct.pack('<IIII', fid, len(gparams), len(gver), 0)
+newman += gparams + gver
+for fixed, name, ep, ev in entries:
+    newman += fixed + name + ep + ev
 newsha = hashlib.sha256(newman).digest()
 new_total = mo + len(newman) + 80
 trailer = bytearray()
-trailer += b'LLYCEOF1'
+trailer += b'LLYCEOF2'
 trailer += struct.pack('<QQQQ', mo, len(newman), new_total, n)
 trailer += newsha
 trailer += struct.pack('<Q', 0)
@@ -609,8 +613,87 @@ run t "$WORK/bad-dirconflict.llyc"; expect_stderr_has "is used as a directory bu
 expect_no_temps "$WORK" "malicious tampering outputs"
 expect_no_temps "$WORK" "malicious containers"
 
+# --- backward compatibility: version 1 containers -------------------------
+V1FIX="$ROOT/tests/fixtures/containers/v1_single.llyc"
+if [ -f "$V1FIX" ]; then
+  run list "$V1FIX"
+  expect_rc 0 "list v1 fixture"
+  expect_stdout_has "loly container, 1 entries (1 files, 0 directories), filter none" "list v1 fixture header"
+  expect_stdout_has "zero_1.bin" "list v1 fixture entry"
+  run info --json "$V1FIX"
+  expect_rc 0 "info v1 fixture json"
+  json_check "$OUT" "info v1 fixture json"
+  expect_stdout_has '"container_version":1' "info v1 fixture version"
+  expect_stdout_has '"filter":"none"' "info v1 fixture filter"
+  run t "$V1FIX"
+  expect_rc 0 "t v1 fixture"
+  expect_stdout_has "v1_single.llyc: OK  1 B decoded" "t v1 fixture output"
+  run x -o "$WORK/v1-extract" "$V1FIX"
+  expect_rc 0 "x v1 fixture"
+  if cmp -s "$ROOT/tests/fixtures/inputs/zero_1.bin" "$WORK/v1-extract/zero_1.bin"; then ok; else fail "x v1 fixture content"; fi
+  expect_no_temps "$WORK" "x v1 fixture"
+else
+  fail "missing v1 fixture $V1FIX"
+fi
+
+# Convert the unfiltered v2 tree container into a multi-entry v1 container
+# (old header/manifest/trailer layout, no filter metadata) and read/extract it.
+cat > "$WORK/v2_to_v1.py" <<'PY'
+import hashlib, struct, sys
+src, dst = sys.argv[1], sys.argv[2]
+b = open(src, 'rb').read()
+assert b[:8] == b'LOLYCTN\x1a' and struct.unpack_from('<I', b, 8)[0] == 2
+t = len(b) - 80
+assert b[t:t+8] == b'LLYCEOF2'
+mo, ms, ts, ec = struct.unpack_from('<QQQQ', b, t+8)
+man = b[mo:mo+ms]
+assert struct.unpack_from('<I', man, 0)[0] == 2
+n = struct.unpack_from('<I', man, 4)[0]
+fid, plen, vlen, res2 = struct.unpack_from('<IIII', man, 64)
+assert fid == 0 and plen == 0 and vlen == 0 and res2 == 0
+pos = 80
+entries = []
+for _ in range(n):
+    fixed = bytearray(man[pos:pos+84]); pos += 84
+    nlen = struct.unpack_from('<I', fixed, 4)[0]
+    epl, evl = struct.unpack_from('<II', fixed, 76)
+    assert epl == 0 and evl == 0
+    name = man[pos:pos+nlen]; pos += nlen
+    entries.append((fixed[:72], name))
+assert pos == len(man)
+v1man = bytearray(man[:64])
+struct.pack_into('<I', v1man, 0, 1)
+for fixed, name in entries:
+    v1man += fixed + name
+header = b'LOLYCTN\x1a' + struct.pack('<IIQQ', 1, 0, 32, 0)
+total = mo + len(v1man) + 80
+trailer = b'LLYCEOF1' + struct.pack('<QQQQ', mo, len(v1man), total, n)
+trailer += hashlib.sha256(v1man).digest() + struct.pack('<Q', 0)
+open(dst, 'wb').write(header + b[32:mo] + bytes(v1man) + trailer)
+PY
+python3 -I "$WORK/v2_to_v1.py" "$RUN/tree.llyc" "$WORK/tree-v1.llyc" || fail "convert tree to v1"
+run list "$WORK/tree-v1.llyc"
+expect_rc 0 "list converted v1 tree"
+expect_stdout_has "loly container, 9 entries (5 files, 4 directories), filter none" "list converted v1 header"
+run info --json "$WORK/tree-v1.llyc"
+expect_rc 0 "info converted v1 tree"
+json_check "$OUT" "info converted v1 json"
+expect_stdout_has '"container_version":1' "info converted v1 version"
+expect_stdout_has '"filter":"none"' "info converted v1 filter"
+run t --stats "$WORK/tree-v1.llyc"
+expect_rc 0 "t converted v1 tree"
+expect_stdout_has "tree-v1.llyc: OK  $EXPECTED_TOTAL B decoded" "t converted v1 output"
+run x -q -o "$WORK/v1-tree-extract" "$WORK/tree-v1.llyc"
+expect_rc 0 "x converted v1 tree"
+for rel in hello.txt empty.bin "nested/name with spaces.txt" "nested/deep/café-ü 日本.txt" nested/binary.dat; do
+  if cmp -s "$RUN/tree/$rel" "$WORK/v1-tree-extract/$rel"; then ok; else fail "x converted v1 content: $rel"; fi
+done
+expect_dir "$WORK/v1-tree-extract/empty-dir" "x converted v1 empty dir"
+expect_no_temps "$WORK" "x converted v1 tree"
+
 # --- final report ---------------------------------------------------------
 if [ "$FAILS" -ne 0 ]; then
+
   echo "container_smoke: $FAILS of $CHECKS checks failed" >&2
   exit 1
 fi

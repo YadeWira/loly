@@ -40,6 +40,7 @@ X86_CC         ?= gcc
 X86_WIN_CC     ?= i686-w64-mingw32-gcc
 
 FPC_SRC   := $(SRC)/fpc
+OSREP_DIR := contrib/osrep
 C_SRC     := $(SRC)/c
 FPC_MAIN  := $(FPC_SRC)/loly.lpr
 FPC_UNITS := $(wildcard $(FPC_SRC)/*.pas)
@@ -94,7 +95,7 @@ WIN_CFLAGS   := -std=c99 -O3 -g -DNDEBUG $(C_WARN) -fno-strict-aliasing \
 WIN_LIBDIR   := $(dir $(shell $(WIN_CC) -print-file-name=libkernel32.a))
 WIN_GCCLIBDIR := $(dir $(shell $(WIN_CC) -print-file-name=libgcc.a))
 WIN_FPCFLAGS := -Twin64 -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa \
-                -Fu$(FPC_SRC) -FU$(WIN_UNIT_DIR) -FE$(WIN_BUILD) \
+                -Fu$(FPC_SRC) -Fu$(OSREP_DIR) -FU$(WIN_UNIT_DIR) -FE$(WIN_BUILD) \
                 -Fi$(WIN_BUILD) -Fl$(WIN_LIBDIR) -Fl$(WIN_GCCLIBDIR)
 
 # ---- Linux i386 decoder-only (ELF32) --------------------------------------
@@ -108,7 +109,7 @@ X86_CFLAGS    := -m32 -std=c99 -O3 -g -DNDEBUG -DLOLY_DECODER_ONLY $(C_WARN) \
                  -D_FORTIFY_SOURCE=2 -Isrc/c
 X86_LIBGCCDIR := $(dir $(shell $(X86_CC) -m32 -print-libgcc-file-name))
 X86_FPCFLAGS  := -n -Tlinux -Pi386 -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa \
-                 -Xs -dLOLY_DECODER_ONLY -Fu$(X86_LINUX_RTL) -Fu$(FPC_SRC) \
+                 -Xs -dLOLY_DECODER_ONLY -Fu$(X86_LINUX_RTL) -Fu$(FPC_SRC) -Fu$(OSREP_DIR) \
                  -FU$(X86_UNIT_DIR) -FE$(X86_BUILD)
 
 # ---- Windows i386 decoder-only (PE32) -------------------------------------
@@ -124,7 +125,7 @@ WINX_CFLAGS   := -std=c99 -O3 -g -DNDEBUG -DLOLY_DECODER_ONLY $(C_WARN) \
 WINX_LIBDIR   := $(dir $(shell $(X86_WIN_CC) -print-file-name=libkernel32.a))
 WINX_GCCLIBDIR := $(dir $(shell $(X86_WIN_CC) -print-file-name=libgcc.a))
 WINX_FPCFLAGS := -n -Twin32 -Pi386 -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa \
-                 -Xs -dLOLY_DECODER_ONLY -Fu$(X86_WIN32_RTL) -Fu$(FPC_SRC) \
+                 -Xs -dLOLY_DECODER_ONLY -Fu$(X86_WIN32_RTL) -Fu$(FPC_SRC) -Fu$(OSREP_DIR) \
                  -FU$(WINX_UNIT_DIR) -FE$(WINX_BUILD) -Fi$(WINX_BUILD) \
                  -Fl$(WINX_LIBDIR) -Fl$(WINX_GCCLIBDIR)
 
@@ -139,7 +140,7 @@ LX64D_CFLAGS   := -std=c99 -O3 -g -DNDEBUG -DLOLY_DECODER_ONLY $(C_WARN) \
                   -D_FORTIFY_SOURCE=2 -Isrc/c
 LX64D_FPCFLAGS := -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa -Xs \
                   -dLOLY_DECODER_ONLY \
-                  -Fu$(FPC_SRC) -FU$(LX64D_UNIT_DIR) -FE$(LX64D_BUILD)
+                  -Fu$(FPC_SRC) -Fu$(OSREP_DIR) -FU$(LX64D_UNIT_DIR) -FE$(LX64D_BUILD)
 
 # ---- Windows x64 decoder-only (cross build) -------------------------------
 WX64D_BUILD    := $(BUILD)/windows-x64-decoder
@@ -149,7 +150,7 @@ WX64D_OBJS_INC := $(WX64D_BUILD)/loly_win_objs.inc
 WX64D_C_OBJS   := $(patsubst $(C_SRC)/%.c,$(WX64D_OBJ_DIR)/%.o,$(C_DEC_ONLY_FILES))
 WX64D_CFLAGS   := $(WIN_CFLAGS) -DLOLY_DECODER_ONLY
 WX64D_FPCFLAGS := -Twin64 -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa \
-                 -dLOLY_DECODER_ONLY -Fu$(FPC_SRC) -FU$(WX64D_UNIT_DIR) \
+                 -dLOLY_DECODER_ONLY -Fu$(FPC_SRC) -Fu$(OSREP_DIR) -FU$(WX64D_UNIT_DIR) \
                  -FE$(WX64D_BUILD) -Fi$(WX64D_BUILD) \
                  -Fl$(WIN_LIBDIR) -Fl$(WIN_GCCLIBDIR)
 
@@ -168,7 +169,7 @@ _build: $(C_OBJS)
 	@test -d "$(OBJ_DIR)" || mkdir -p "$(OBJ_DIR)"
 	@test -d "$(FPC_UNIT_DIR)" || mkdir -p "$(FPC_UNIT_DIR)"
 	@test -d "$(BUILD)" || mkdir -p "$(BUILD)"
-	$(FPC) $(FPCFLAGS) -Fu$(FPC_SRC) -FU$(FPC_UNIT_DIR) -FE$(BUILD) \
+	$(FPC) $(FPCFLAGS) -Fu$(FPC_SRC) -Fu$(OSREP_DIR) -FU$(FPC_UNIT_DIR) -FE$(BUILD) \
 	  -o$(OUT) $(LINK_OBJS) $(FPC_MAIN)
 
 $(OBJ_DIR)/%.o: $(C_SRC)/%.c $(C_HEADERS)
@@ -261,6 +262,7 @@ $(WX64D_OBJS_INC): $(WX64D_C_OBJS)
 check: all
 	tests/cli/cli_smoke.sh
 	tests/cli/container_smoke.sh
+	tests/cli/srep_smoke.sh
 
 clean:
 	rm -rf $(BUILD)

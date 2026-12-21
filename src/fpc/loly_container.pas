@@ -1,21 +1,26 @@
 {
-  loly_container -- loly multi-file container format (.llyc), version 1.
+  loly_container -- loly multi-file container format (.llyc), version 2.
 
   Layout (all integers little-endian; see docs/CONTAINER.md):
 
     header (32 bytes at offset 0)
       magic[8] = "LOLYCTN" + 0x1A
-      u32 version = 1, u32 flags = 0
+      u32 version = 2, u32 flags = 0
       u64 header_size = 32, u64 reserved = 0
     payload: one independent lolz v22c4b stream per regular file entry,
-      stored sequentially in manifest order (offset >= 32, < manifest_offset)
+      stored sequentially in manifest order (offset >= 32, < manifest_offset);
+      the stream holds the filter output (or the original bytes for none)
     manifest (manifest_offset, manifest_size bytes)
-      64-byte header (version, entry count, encoder options)
-      entries: fixed 72-byte header + UTF-8 relative name bytes
+      80-byte header (version, entry count, encoder options, filter metadata)
+      filter params/version bytes, then entries: fixed 84-byte header + UTF-8
+      relative name bytes + per-entry filter params/version bytes
     trailer (80 bytes at EOF)
-      end magic "LLYCEOF1"
+      end magic "LLYCEOF2"
       u64 manifest_offset, manifest_size, total_size, entry_count
       u8 manifest_sha256[32], u64 reserved = 0
+
+  Version 1 containers (64-byte manifest header, 72-byte entries, end magic
+  "LLYCEOF1", no filter metadata) remain readable/extractable.
 
   This unit owns the binary layout, bounds checks and safe path validation;
   command orchestration lives in loly_commands.pas.
@@ -32,14 +37,19 @@ uses
 const
   CONTAINER_MAGIC: array[0..7] of Char =
     ('L', 'O', 'L', 'Y', 'C', 'T', 'N', #$1A);
-  CONTAINER_END_MAGIC: array[0..7] of Char =
+  CONTAINER_END_MAGIC_V1: array[0..7] of Char =
     ('L', 'L', 'Y', 'C', 'E', 'O', 'F', '1');
+  CONTAINER_END_MAGIC_V2: array[0..7] of Char =
+    ('L', 'L', 'Y', 'C', 'E', 'O', 'F', '2');
   CONTAINER_EXT = '.llyc';
-  CONTAINER_VERSION = 1;
+  CONTAINER_VERSION = 2;
+  CONTAINER_VERSION_V1 = 1;
   CONTAINER_HEADER_SIZE = 32;
   CONTAINER_TRAILER_SIZE = 80;
-  CONTAINER_MANIFEST_HEADER_SIZE = 64;
-  CONTAINER_ENTRY_FIXED_SIZE = 72;
+  CONTAINER_MANIFEST_HEADER_SIZE_V1 = 64;
+  CONTAINER_MANIFEST_HEADER_SIZE_V2 = 80;
+  CONTAINER_ENTRY_FIXED_SIZE_V1 = 72;
+  CONTAINER_ENTRY_FIXED_SIZE_V2 = 84;
   CONTAINER_MAX_MANIFEST_SIZE = QWord(64) * 1024 * 1024;
   CONTAINER_MAX_ENTRIES = 1000000;
   CONTAINER_MAX_NAME_LEN = 4096;
@@ -61,6 +71,9 @@ type
     Method: LongWord;
     Flags: LongWord;
     Sha256: TSha256Digest;
+    FilterKind: LongWord;
+    FilterParams: string;
+    FilterVersion: string;
   end;
   TContainerEntries = array of TContainerEntry;
 
@@ -87,6 +100,9 @@ type
     EntryCount: LongWord;
     Entries: TContainerEntries;
     Opt: TContainerOptions;
+    FilterKind: LongWord;
+    FilterParams: string;
+    FilterVersion: string;
   end;
 
 function IsContainerMagic(const header: string): Boolean;
@@ -99,7 +115,8 @@ function ReadContainerStream(fd: cint; const e: TContainerEntry;
   out data: string; out errMsg: string): Boolean;
 function BuildContainerHeader(out data: string): Boolean;
 function SerializeManifest(const entries: TContainerEntries;
-  const opt: TContainerOptions; out data: string; out errMsg: string): Boolean;
+  const opt: TContainerOptions; const filter: TFilterInfo;
+  out data: string; out errMsg: string): Boolean;
 function BuildContainerTrailer(manifestOffset, manifestSize, totalSize,
   entryCount: QWord; const manifestSha: TSha256Digest;
   out data: string): Boolean;
@@ -486,34 +503,76 @@ begin
   if i < hi then SortOffsets(idxs, i, hi, entries);
 end;
 
-function ParseManifest(const data: string; const trailerCount: QWord;
-  var cont: TContainer; out errMsg: string): Boolean;
+function ValidFilterMetaString(const s: string; maxLen: Integer;
+  allowEmpty: Boolean; out errMsg: string): Boolean;
+var
+  i, c: Integer;
+begin
+  Result := False;
+  errMsg := '';
+  if Length(s) > maxLen then
+  begin
+    errMsg := 'filter metadata is too long';
+    Exit;
+  end;
+  if (Length(s) = 0) and (not allowEmpty) then
+  begin
+    errMsg := 'filter metadata is missing';
+    Exit;
+  end;
+  for i := 1 to Length(s) do
+  begin
+    c := Ord(s[i]);
+    if (c = 0) or (c < 32) or (c = 127) then
+    begin
+      errMsg := 'filter metadata contains a control character';
+      Exit;
+    end;
+  end;
+  Result := True;
+end;
+
+function ParseManifest(const data: string; containerVersion: LongWord;
+  const trailerCount: QWord; var cont: TContainer; out errMsg: string): Boolean;
 var
   pos: SizeInt;
   v32: LongWord;
-  i, nameLen, offsetCount: Integer;
+  i, nameLen, offsetCount, headerSize, fixedSize: Integer;
   e: TContainerEntry;
-  name: string;
+  name, params, ver: string;
   manVersion, entryCount: LongWord;
+  filterId, gParamsLen, gVerLen, eFilterId, eParamsLen, eVerLen: LongWord;
   idxs: TIntArray;
   prevEnd, off, sz: QWord;
 begin
   Result := False;
   errMsg := '';
-  if Length(data) < CONTAINER_MANIFEST_HEADER_SIZE then
+  if containerVersion = CONTAINER_VERSION_V1 then
+  begin
+    headerSize := CONTAINER_MANIFEST_HEADER_SIZE_V1;
+    fixedSize := CONTAINER_ENTRY_FIXED_SIZE_V1;
+    manVersion := 1;
+  end
+  else
+  begin
+    headerSize := CONTAINER_MANIFEST_HEADER_SIZE_V2;
+    fixedSize := CONTAINER_ENTRY_FIXED_SIZE_V2;
+    manVersion := 2;
+  end;
+  if Length(data) < headerSize then
   begin
     errMsg := 'malformed container: manifest is too short';
     Exit;
   end;
   pos := 0;
-  if not TakeU32(data, pos, manVersion) then
+  if not TakeU32(data, pos, v32) then
   begin
     errMsg := 'malformed container: truncated manifest header';
     Exit;
   end;
-  if manVersion <> 1 then
+  if v32 <> manVersion then
   begin
-    errMsg := 'unsupported manifest version ' + IntToStr(manVersion);
+    errMsg := 'unsupported manifest version ' + IntToStr(v32);
     Exit;
   end;
   if not TakeU32(data, pos, entryCount) then
@@ -531,8 +590,8 @@ begin
     errMsg := 'malformed container: too many entries';
     Exit;
   end;
-  if QWord(entryCount) * QWord(CONTAINER_ENTRY_FIXED_SIZE + 1) >
-     QWord(Length(data) - CONTAINER_MANIFEST_HEADER_SIZE) then
+  if QWord(entryCount) * QWord(fixedSize + 1) >
+     QWord(Length(data) - headerSize) then
   begin
     errMsg := 'malformed container: manifest too small for entry count';
     Exit;
@@ -555,19 +614,100 @@ begin
   cont.Opt.OH := U32ToInt(v32);
   if not TakeU32(data, pos, v32) then Exit;
   cont.Opt.OS_ := U32ToInt(v32);
-  if not TakeU32(data, pos, v32) then Exit; { flags }
+  if not TakeU32(data, pos, v32) then Exit;
   if v32 <> 0 then
   begin
     errMsg := 'malformed container: unsupported manifest flags';
     Exit;
   end;
-  if not TakeU32(data, pos, v32) then Exit; { reserved }
+  if not TakeU32(data, pos, v32) then Exit;
   if v32 <> 0 then
   begin
     errMsg := 'malformed container: nonzero manifest reserved field';
     Exit;
   end;
-  if pos <> CONTAINER_MANIFEST_HEADER_SIZE then
+  cont.FilterKind := FILTER_NONE;
+  cont.FilterParams := '';
+  cont.FilterVersion := '';
+  if containerVersion <> CONTAINER_VERSION_V1 then
+  begin
+    if not TakeU32(data, pos, filterId) or
+       not TakeU32(data, pos, gParamsLen) or
+       not TakeU32(data, pos, gVerLen) or
+       not TakeU32(data, pos, v32) then
+    begin
+      errMsg := 'malformed container: truncated manifest header';
+      Exit;
+    end;
+    if v32 <> 0 then
+    begin
+      errMsg := 'malformed container: nonzero manifest reserved field';
+      Exit;
+    end;
+    if filterId > FILTER_SREP then
+    begin
+      errMsg := 'malformed container: unsupported filter ' +
+        IntToStr(filterId);
+      Exit;
+    end;
+    if gParamsLen > LongWord(FILTER_MAX_PARAMS_LEN) then
+    begin
+      errMsg := 'malformed container: filter parameters are too long';
+      Exit;
+    end;
+    if gVerLen > LongWord(FILTER_MAX_VERSION_LEN) then
+    begin
+      errMsg := 'malformed container: filter version is too long';
+      Exit;
+    end;
+    if pos <> headerSize then
+    begin
+      errMsg := 'malformed container: manifest header size mismatch';
+      Exit;
+    end;
+    if QWord(pos) + QWord(gParamsLen) + QWord(gVerLen) >
+       QWord(Length(data)) then
+    begin
+      errMsg := 'malformed container: truncated filter metadata';
+      Exit;
+    end;
+    params := Copy(data, pos + 1, SizeInt(gParamsLen));
+    Inc(pos, SizeInt(gParamsLen));
+    ver := Copy(data, pos + 1, SizeInt(gVerLen));
+    Inc(pos, SizeInt(gVerLen));
+    if filterId = FILTER_NONE then
+    begin
+      if (gParamsLen <> 0) or (gVerLen <> 0) then
+      begin
+        errMsg := 'malformed container: filter metadata for filter none';
+        Exit;
+      end;
+    end
+    else
+    begin
+      if (gParamsLen = 0) or (gVerLen = 0) then
+      begin
+        errMsg := 'malformed container: missing filter metadata';
+        Exit;
+      end;
+    end;
+    if not ValidFilterMetaString(params, FILTER_MAX_PARAMS_LEN,
+      filterId = FILTER_NONE, errMsg) then
+    begin
+      errMsg := 'malformed container: ' + errMsg;
+      Exit;
+    end;
+    if not ValidFilterMetaString(ver, FILTER_MAX_VERSION_LEN,
+      filterId = FILTER_NONE, errMsg) then
+    begin
+      errMsg := 'malformed container: ' + errMsg;
+      Exit;
+    end;
+    cont.FilterKind := filterId;
+    cont.FilterParams := params;
+    cont.FilterVersion := ver;
+  end;
+  if (containerVersion = CONTAINER_VERSION_V1) and (pos <> headerSize) then
   begin
     errMsg := 'malformed container: manifest header size mismatch';
     Exit;
@@ -576,11 +716,15 @@ begin
   SetLength(cont.Entries, entryCount);
   for i := 0 to entryCount - 1 do
   begin
-    if pos + CONTAINER_ENTRY_FIXED_SIZE > Length(data) then
+    if pos + fixedSize > Length(data) then
     begin
       errMsg := 'malformed container: truncated entry header';
       Exit;
     end;
+    FillChar(e, SizeOf(e), 0);
+    e.FilterKind := FILTER_NONE;
+    e.FilterParams := '';
+    e.FilterVersion := '';
     if not TakeU32(data, pos, e.Kind) then
     begin
       errMsg := 'malformed container: truncated entry header';
@@ -621,6 +765,35 @@ begin
     end;
     Move(data[pos + 1], e.Sha256[0], 32);
     Inc(pos, 32);
+    eFilterId := FILTER_NONE;
+    eParamsLen := 0;
+    eVerLen := 0;
+    if containerVersion <> CONTAINER_VERSION_V1 then
+    begin
+      if not TakeU32(data, pos, eFilterId) or
+         not TakeU32(data, pos, eParamsLen) or
+         not TakeU32(data, pos, eVerLen) then
+      begin
+        errMsg := 'malformed container: truncated entry header';
+        Exit;
+      end;
+      if eFilterId > FILTER_SREP then
+      begin
+        errMsg := 'malformed container: unsupported entry filter ' +
+          IntToStr(eFilterId);
+        Exit;
+      end;
+      if eParamsLen > LongWord(FILTER_MAX_PARAMS_LEN) then
+      begin
+        errMsg := 'malformed container: entry filter parameters are too long';
+        Exit;
+      end;
+      if eVerLen > LongWord(FILTER_MAX_VERSION_LEN) then
+      begin
+        errMsg := 'malformed container: entry filter version is too long';
+        Exit;
+      end;
+    end;
     if pos + nameLen > Length(data) then
     begin
       errMsg := 'malformed container: truncated entry name';
@@ -628,7 +801,37 @@ begin
     end;
     name := Copy(data, pos + 1, nameLen);
     Inc(pos, nameLen);
+    params := '';
+    ver := '';
+    if containerVersion <> CONTAINER_VERSION_V1 then
+    begin
+      if QWord(pos) + QWord(eParamsLen) + QWord(eVerLen) >
+         QWord(Length(data)) then
+      begin
+        errMsg := 'malformed container: truncated entry filter metadata';
+        Exit;
+      end;
+      params := Copy(data, pos + 1, SizeInt(eParamsLen));
+      Inc(pos, SizeInt(eParamsLen));
+      ver := Copy(data, pos + 1, SizeInt(eVerLen));
+      Inc(pos, SizeInt(eVerLen));
+      if not ValidFilterMetaString(params, FILTER_MAX_PARAMS_LEN,
+        eFilterId = FILTER_NONE, errMsg) then
+      begin
+        errMsg := 'malformed container: ' + errMsg;
+        Exit;
+      end;
+      if not ValidFilterMetaString(ver, FILTER_MAX_VERSION_LEN,
+        eFilterId = FILTER_NONE, errMsg) then
+      begin
+        errMsg := 'malformed container: ' + errMsg;
+        Exit;
+      end;
+    end;
     e.Name := name;
+    e.FilterKind := eFilterId;
+    e.FilterParams := params;
+    e.FilterVersion := ver;
 
     if not ValidateContainerPath(e.Name, errMsg) then
     begin
@@ -648,6 +851,12 @@ begin
         errMsg := 'malformed container: invalid directory entry';
         Exit;
       end;
+      if (containerVersion <> CONTAINER_VERSION_V1) and
+         ((eFilterId <> FILTER_NONE) or (eParamsLen <> 0) or (eVerLen <> 0)) then
+      begin
+        errMsg := 'malformed container: directory entry with filter metadata';
+        Exit;
+      end;
     end
     else if e.Kind = CONTAINER_KIND_FILE then
     begin
@@ -664,6 +873,19 @@ begin
       begin
         errMsg := 'malformed container: entry stream out of bounds';
         Exit;
+      end;
+      if containerVersion <> CONTAINER_VERSION_V1 then
+      begin
+        if eFilterId <> cont.FilterKind then
+        begin
+          errMsg := 'malformed container: entry filter mismatch';
+          Exit;
+        end;
+        if (params <> cont.FilterParams) or (ver <> cont.FilterVersion) then
+        begin
+          errMsg := 'malformed container: entry filter metadata mismatch';
+          Exit;
+        end;
       end;
     end
     else
@@ -718,9 +940,8 @@ var
   v64: QWord;
   version, flags, headerSize, reserved: QWord;
   manOff, manSize, totalSize, entryCount: QWord;
-  manSha: TSha256Digest;
-  digest: TSha256Digest;
-  i: Integer;
+  manSha, digest: TSha256Digest;
+  i, minManSize: Integer;
 begin
   Result := False;
   errMsg := '';
@@ -733,6 +954,9 @@ begin
   cont.EntryCount := 0;
   cont.Entries := nil;
   FillChar(cont.Opt, SizeOf(cont.Opt), 0);
+  cont.FilterKind := FILTER_NONE;
+  cont.FilterParams := '';
+  cont.FilterVersion := '';
   if fileSize < CONTAINER_HEADER_SIZE then
   begin
     errMsg := 'truncated container';
@@ -744,12 +968,6 @@ begin
     errMsg := 'not a loly container';
     Exit;
   end;
-  if fileSize < CONTAINER_HEADER_SIZE + CONTAINER_MANIFEST_HEADER_SIZE +
-                 CONTAINER_TRAILER_SIZE then
-  begin
-    errMsg := 'truncated container';
-    Exit;
-  end;
 
   pos := 8;
   if not TakeU32(hdr, pos, v32) then
@@ -758,9 +976,19 @@ begin
     Exit;
   end;
   version := v32;
-  if version <> CONTAINER_VERSION then
+  if (version <> CONTAINER_VERSION_V1) and (version <> CONTAINER_VERSION) then
   begin
     errMsg := 'unsupported container version ' + IntToStr(version);
+    Exit;
+  end;
+  if version = CONTAINER_VERSION_V1 then
+    minManSize := CONTAINER_MANIFEST_HEADER_SIZE_V1
+  else
+    minManSize := CONTAINER_MANIFEST_HEADER_SIZE_V2;
+  if fileSize < CONTAINER_HEADER_SIZE + QWord(minManSize) +
+                 CONTAINER_TRAILER_SIZE then
+  begin
+    errMsg := 'truncated container';
     Exit;
   end;
   if not TakeU32(hdr, pos, v32) then
@@ -789,11 +1017,24 @@ begin
   if not ReadExactAtFd(fd, fileSize - CONTAINER_TRAILER_SIZE,
                        CONTAINER_TRAILER_SIZE, trl, errMsg) then Exit;
   for i := 0 to 7 do
-    if trl[i + 1] <> CONTAINER_END_MAGIC[i] then
+  begin
+    if version = CONTAINER_VERSION_V1 then
     begin
-      errMsg := 'malformed or truncated container: bad trailer magic';
-      Exit;
+      if trl[i + 1] <> CONTAINER_END_MAGIC_V1[i] then
+      begin
+        errMsg := 'malformed or truncated container: bad trailer magic';
+        Exit;
+      end;
+    end
+    else
+    begin
+      if trl[i + 1] <> CONTAINER_END_MAGIC_V2[i] then
+      begin
+        errMsg := 'malformed or truncated container: bad trailer magic';
+        Exit;
+      end;
     end;
+  end;
   pos := 8;
   if not TakeU64(trl, pos, manOff) or
      not TakeU64(trl, pos, manSize) or
@@ -826,7 +1067,7 @@ begin
     errMsg := 'malformed container: manifest offset out of range';
     Exit;
   end;
-  if (manSize < CONTAINER_MANIFEST_HEADER_SIZE) or
+  if (manSize < QWord(minManSize)) or
      (manSize > CONTAINER_MAX_MANIFEST_SIZE) then
   begin
     errMsg := 'malformed container: manifest size out of range';
@@ -851,15 +1092,15 @@ begin
     Exit;
   end;
 
-  cont.Version := version;
+  cont.Version := LongWord(version);
   cont.Flags := LongWord(flags);
   cont.FileSize := fileSize;
   cont.ManifestOffset := manOff;
   cont.ManifestSize := manSize;
   cont.ManifestSha := manSha;
 
-  { ParseManifest bounds-checks offset calculations against ManifestOffset. }
-  if not ParseManifest(manifestData, entryCount, cont, errMsg) then
+  if not ParseManifest(manifestData, LongWord(version), entryCount, cont,
+    errMsg) then
   begin
     cont.Entries := nil;
     Exit;
@@ -911,12 +1152,14 @@ begin
 end;
 
 function SerializeManifest(const entries: TContainerEntries;
-  const opt: TContainerOptions; out data: string; out errMsg: string): Boolean;
+  const opt: TContainerOptions; const filter: TFilterInfo;
+  out data: string; out errMsg: string): Boolean;
 var
   total, need: QWord;
-  i, nameLen: Integer;
+  i, nameLen, paramsLen, verLen: Integer;
   pos: SizeInt;
   e: TContainerEntry;
+  metaErr: string;
 begin
   Result := False;
   errMsg := '';
@@ -926,17 +1169,91 @@ begin
     errMsg := 'too many entries for container';
     Exit;
   end;
+  if filter.Kind > FILTER_SREP then
+  begin
+    errMsg := 'unsupported filter';
+    Exit;
+  end;
+  if not ValidFilterMetaString(filter.Params, FILTER_MAX_PARAMS_LEN,
+    filter.Kind = FILTER_NONE, metaErr) then
+  begin
+    errMsg := 'invalid filter parameters: ' + metaErr;
+    Exit;
+  end;
+  if not ValidFilterMetaString(filter.Version, FILTER_MAX_VERSION_LEN,
+    filter.Kind = FILTER_NONE, metaErr) then
+  begin
+    errMsg := 'invalid filter version: ' + metaErr;
+    Exit;
+  end;
+  if (filter.Kind = FILTER_NONE) and
+     ((filter.Params <> '') or (filter.Version <> '')) then
+  begin
+    errMsg := 'filter none must not carry metadata';
+    Exit;
+  end;
+  if (filter.Kind <> FILTER_NONE) and
+     ((filter.Params = '') or (filter.Version = '')) then
+  begin
+    errMsg := 'filter metadata is missing';
+    Exit;
+  end;
   if not ValidateEntryListPaths(entries, errMsg) then Exit;
-  total := CONTAINER_MANIFEST_HEADER_SIZE;
   for i := 0 to Length(entries) - 1 do
   begin
-    nameLen := Length(entries[i].Name);
+    e := entries[i];
+    if e.Kind = CONTAINER_KIND_DIR then
+    begin
+      if (e.FilterKind <> FILTER_NONE) or (e.FilterParams <> '') or
+         (e.FilterVersion <> '') then
+      begin
+        errMsg := 'internal error: directory entry with filter metadata';
+        Exit;
+      end;
+    end
+    else if e.Kind = CONTAINER_KIND_FILE then
+    begin
+      if (e.FilterKind <> filter.Kind) or
+         (e.FilterParams <> filter.Params) or
+         (e.FilterVersion <> filter.Version) then
+      begin
+        errMsg := 'internal error: entry filter metadata mismatch';
+        Exit;
+      end;
+    end
+    else
+    begin
+      errMsg := 'internal error: unknown entry kind';
+      Exit;
+    end;
+  end;
+  total := CONTAINER_MANIFEST_HEADER_SIZE_V2;
+  need := QWord(Length(filter.Params)) + QWord(Length(filter.Version));
+  if total > High(QWord) - need then
+  begin
+    errMsg := 'manifest too large';
+    Exit;
+  end;
+  Inc(total, need);
+  for i := 0 to Length(entries) - 1 do
+  begin
+    e := entries[i];
+    nameLen := Length(e.Name);
     if (nameLen < 1) or (nameLen > CONTAINER_MAX_NAME_LEN) then
     begin
       errMsg := 'invalid entry name length';
       Exit;
     end;
-    need := QWord(CONTAINER_ENTRY_FIXED_SIZE) + QWord(nameLen);
+    paramsLen := Length(e.FilterParams);
+    verLen := Length(e.FilterVersion);
+    if (paramsLen > FILTER_MAX_PARAMS_LEN) or
+       (verLen > FILTER_MAX_VERSION_LEN) then
+    begin
+      errMsg := 'entry filter metadata is too long';
+      Exit;
+    end;
+    need := QWord(CONTAINER_ENTRY_FIXED_SIZE_V2) + QWord(nameLen) +
+      QWord(paramsLen) + QWord(verLen);
     if total > High(QWord) - need then
     begin
       errMsg := 'manifest too large';
@@ -957,7 +1274,7 @@ begin
 
   SetLength(data, SizeInt(total));
   pos := 0;
-  PutU32(data, pos, 1); { manifest version }
+  PutU32(data, pos, 2); { manifest version }
   PutU32(data, pos, LongWord(Length(entries)));
   PutU32(data, pos, IntToU32(opt.Level));
   PutU32(data, pos, opt.Threads);
@@ -971,16 +1288,24 @@ begin
   PutU32(data, pos, IntToU32(opt.OS_));
   PutU32(data, pos, 0); { flags }
   PutU32(data, pos, 0); { reserved }
-  if pos <> CONTAINER_MANIFEST_HEADER_SIZE then
+  PutU32(data, pos, filter.Kind);
+  PutU32(data, pos, LongWord(Length(filter.Params)));
+  PutU32(data, pos, LongWord(Length(filter.Version)));
+  PutU32(data, pos, 0); { reserved2 }
+  if pos <> CONTAINER_MANIFEST_HEADER_SIZE_V2 then
   begin
     errMsg := 'internal error: manifest header size';
     Exit;
   end;
+  PutBytes(data, pos, filter.Params, Length(filter.Params));
+  PutBytes(data, pos, filter.Version, Length(filter.Version));
 
   for i := 0 to Length(entries) - 1 do
   begin
     e := entries[i];
     nameLen := Length(e.Name);
+    paramsLen := Length(e.FilterParams);
+    verLen := Length(e.FilterVersion);
     PutU32(data, pos, e.Kind);
     PutU32(data, pos, LongWord(nameLen));
     PutU64(data, pos, e.Size);
@@ -989,7 +1314,12 @@ begin
     PutU32(data, pos, e.Method);
     PutU32(data, pos, e.Flags);
     PutDigest(data, pos, e.Sha256);
+    PutU32(data, pos, e.FilterKind);
+    PutU32(data, pos, LongWord(paramsLen));
+    PutU32(data, pos, LongWord(verLen));
     PutBytes(data, pos, e.Name, nameLen);
+    PutBytes(data, pos, e.FilterParams, paramsLen);
+    PutBytes(data, pos, e.FilterVersion, verLen);
   end;
   if SizeInt(pos) <> Length(data) then
   begin
@@ -1011,7 +1341,7 @@ begin
   SetLength(data, CONTAINER_TRAILER_SIZE);
   FillChar(data[1], CONTAINER_TRAILER_SIZE, 0);
   for i := 0 to 7 do
-    data[i + 1] := CONTAINER_END_MAGIC[i];
+    data[i + 1] := CONTAINER_END_MAGIC_V2[i];
   pos := 8;
   PutU64(data, pos, manifestOffset);
   PutU64(data, pos, manifestSize);
