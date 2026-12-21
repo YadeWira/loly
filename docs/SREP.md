@@ -32,7 +32,8 @@ loly a --osrep:PARAMS ...
 loly a --srep [options] FILE|DIR...   # external SREP driver, default -m3
 loly a --srep=PARAMS ...
 loly a --srep:PARAMS ...
-loly a --srep-path=PATH ...           # optional SREP executable
+loly a --osrep=mode=m3 PARAMS ...     # embedded OSREP v6 (-m0..-m5/-mx)
+loly a --srep-path=PATH ...           # optional SREP executable or shared library
 loly x/t --srep-path=PATH CONTAINER...  # decode SREP-filtered container
 ```
 
@@ -56,18 +57,22 @@ loly x/t --srep-path=PATH CONTAINER...  # decode SREP-filtered container
   containers. `--max-output` limits original bytes, not the intermediate
   filter output. Progress covers the filter pipeline too: `filter osrep
   read+hash NAME` while reading/hashing, `filter osrep NAME #k pass p/3` with
-  per-pass byte/percentage/elapsed/rate/ETA for the three OSREP passes, and
-  `unfilter osrep NAME #k` plus `unfilter osrep sha256` during `x`/`t`.
-  Codec stages of a filtered container are tagged `[osrep]` (or `[srep]`) in
-  every progress line/bar by default. The external SREP driver exposes no
-  internal progress; a static
-  `filter srep`/`unfilter srep` stage line is shown while it runs.
+  per-pass byte/percentage/elapsed/rate/ETA for the three OSREP m6 passes
+  (`pass p/1` for the single-pass v6 modes), and `unfilter osrep NAME #k`
+  plus `unfilter osrep sha256` during `x`/`t`. Codec stages of a filtered
+  container are tagged `[osrep]` (or `[srep]`) in every progress line/bar by
+  default. The external SREP executable exposes no internal progress; a
+  static `filter srep`/`unfilter srep` stage line is shown while it runs and
+  refreshed (elapsed/status) about twice per second while waiting; an
+  in-process SREP library call shows the static line until it returns.
 - Usage examples:
 
 ```sh
-loly a --osrep big.bin                 # -> big.bin.llyc (OSREP defaults)
-loly a --osrep=minlen=64,align=1,block=64K,digest=on dir -o dir.llyc
+loly a --osrep big.bin                 # -> big.bin.llyc (OSREP m6 defaults)
+loly a --osrep=mode=m3,minlen=8,block=64K,digest=on dir -o dir.llyc
+loly a --osrep=mode=m1,dup=on data.bin # v6 dedup method, DUPR meta
 loly a --srep --srep-path=/opt/srep/bin/srep64 dir
+loly a --srep --srep-path=/opt/srep/libsrep.so data.bin -o data.llyc
 loly a --srep="-m3 -l64 -c64" --srep-path=./srep data.bin -o data.llyc
 loly t --srep-path=./srep data.llyc
 loly x --srep-path=./srep -o out data.llyc
@@ -87,72 +92,149 @@ reported as an error (exit 1) and no output is created.
   (upstream `/home/forum/git/omega-srep`, MIT); see
   `contrib/osrep/README.md` for the file list and attribution. No SREP code
   is included.
-- API used: `OsrepM6Encode` / `OsrepM6OrigSize` / `OsrepM6Decode` from
-  `osrep_m6.pas` (memory-to-memory `.osr` **v7**, method `-m6`). It is
-  in-process, calls no external binary, keeps decode self-contained, and has
-  no global state. Native helper objects are linked by the FPC units
-  (`osrep_lr`, `osrep_match`, `osrep_vhash_nh`, `osrep_crc_native` for Linux
-  x86_64/x86/arm64 and Windows x64/x86 in the vendored package; the units pick
-  the target object at compile time). The Makefile adds `-Fucontrib/osrep`
-  for full, decoder-only, Linux and Windows targets.
-- Defaults (matching OSREP `-m6` defaults: `-l512 --align=16`, blocks 8 MiB,
-  no digest):
+- API used:
+  - mode `m6`: `OsrepM6Encode` / `OsrepM6OrigSize` / `OsrepM6Decode` from
+    `osrep_m6.pas` (memory-to-memory `.osr` **v7**, method `-m6`);
+  - modes `m0..m5`: `EncodeToStream` from `osrep_encoder.pas`, `TArchiveReader`
+    from `osrep_decoder.pas` and `BuildDedup` from `osrep_dedup.pas` over
+    in-memory `TStream`/`TBytes` (`.osr` **v6**), with the same vendored
+    units/objects. No external binary, no global state, no temp files.
+  Native helper objects are linked by the FPC units (`osrep_lr`,
+  `osrep_match`, `osrep_vhash_nh`, `osrep_crc_native`, `osrep_cdc` for Linux
+  x86_64/x86/arm64 and Windows x64/x86 in the vendored package; the units
+  pick the target object at compile time). The Makefile adds
+  `-Fucontrib/osrep` for full, decoder-only, Linux and Windows targets.
+- Mode selection: `mode=m6` is the default (v7 / `-m6`). Old containers
+  without a `mode=` key also mean `m6`. The v6 methods are `mode=m0`..`m5`
+  (suffix spellings `m0f`..`m5o` and alias `mx` = `m5` are accepted and
+  canonicalized to `m0`..`m5`):
 
-  | parameter | default | range | meaning |
-  |---|---|---|---|
-  | `minlen` (alias `l`) | 512 | 32..65536 | shortest match |
-  | `align` (alias `a`) | 16 | 1..4096 | match lengths are multiples of this |
-  | `block` (aliases `blocksize`, `b`) | 8M | 64K..256M | literal block size |
-  | `digest` (alias `hash`) | `off` | `on`/`off` (`1`/`0`, true/false) | VHASH-128 per block (CRC-32C is always present) |
+  | mode | format | meaning |
+  |---|---|---|
+  | `m6` | v7 | default long-range method (whole-input match table) |
+  | `m0` | v6 | stored v6 stream (no LZ, no dedup); with `dup=on`, dedup+store |
+  | `m1` | v6 | fixed-window content-defined dedup (8 KiB average) + store |
+  | `m2` | v6 | order-1 content-defined dedup (~64 KiB average) + store |
+  | `m3` | v6 | greedy hash-chain match finder |
+  | `m4` | v6 | m3 + one-byte lazy matching |
+  | `m5` (`mx`) | v6 | m4 + deeper chain (twice `chain`, capped at 256) |
 
-  `PARAMS` is a comma-separated `key=value` list. Canonical stored form is
-  `minlen=512,align=16,block=8388608,digest=off` (keys/order normalized;
-  `block` accepts binary size suffixes). Unknown keys, out-of-range values,
-  empty values and empty lists are usage errors (exit 2).
+- Parameters (`--osrep=PARAMS`, comma-separated `key=value`):
+  - m6 (defaults match OSREP `-m6`: `-l512 --align=16`, blocks 8 MiB, no
+    digest; canonical form unchanged from 0.3.0):
+
+    | parameter | default | range | meaning |
+    |---|---|---|---|
+    | `minlen` (alias `l`) | 512 | 32..65536 | shortest match |
+    | `align` (alias `a`) | 16 | 1..4096 | match lengths are multiples of this |
+    | `block` (aliases `blocksize`, `b`) | 8M | 64K..256M | literal block size |
+    | `digest` (alias `hash`) | `off` | `on`/`off` (`1`/`0`, true/false) | VHASH-128 per block (CRC-32C is always present) |
+
+  - v6 (`mode=m0..m5`), defaults matching OSREP `-m0`..`-m5`:
+
+    | parameter | default | range | meaning |
+    |---|---|---|---|
+    | `minlen` (alias `l`) | 4 | 4..65536 | minimum match (stored/dedup m0..m2 ignore it) |
+    | `block` (aliases `blocksize`, `b`) | 8M | 4K..256M | literal block size |
+    | `digest` (alias `hash`) | `on` | `on`/`off` | VHASH-128 per block |
+    | `stride` | 1 | 1..4294967295 | hash insertion stride (`-c`) |
+    | `chain` | 16 | 1..4294967295 | hash chain depth (`-a`) |
+    | `threads` | 0 | 0..64 | encoder worker threads (`0` = auto, up to 8) |
+    | `seed` | 0 | unsigned decimal QWord | deterministic VHASH seed (`--seed=N`) |
+    | `dup` | off (on for m1/m2) | `on`/`off` | `-dup` pre-pass before encoding; m1/m2 always dedup (`dup=off` rejected, dedup is implicit) |
+
+  - Canonical stored form: m6 stays
+    `minlen=512,align=16,block=8388608,digest=off` (keys/order normalized,
+    no `mode=` key); v6 stores
+    `mode=mX,minlen=...,block=...,digest=...,stride=...,chain=...,threads=...,seed=...,dup=...`.
+    `block` accepts binary size suffixes. `mode=`/`method=` may appear in any
+    order; conflicting modes, unknown keys, out-of-range/empty values, empty
+    lists, m6-only `align` with m0..m5, v6-only keys with m6 and `dup=off`
+    for m1/m2 are usage errors (exit 2).
 - Version metadata stored in OSREP containers: `filter_version = OSREP 0.0.23`
   (derived from `osrep_format.OsrepProductVersion`) and
-  `filter_params = <canonical params>`. OSREP decode uses the params to
-  validate/limit the loly-decoded stream (`OsrepM6Bound(original_size, P)`)
-  and checks the `.osr` header/footer original size against the manifest
-  original size before allocating the original buffer; footer/CRC/VHASH
-  checks are performed by OSREP itself.
-- Memory: OSREP `-m6` is memory-to-memory. Filtering reads the original file
-  into memory, encodes to an output buffer sized by `OsrepM6Bound`, and the
-  resulting bytes go to loly; extraction decodes the loly stream to memory
-  bounded by the same bound, then decodes OSREP in place into the original
-  size. Single-threaded (`-m6` search runs on the calling thread); `--threads`
-  still applies to the loly encode/decode stages.
-- Decoder-only builds link the embedded OSREP units, so `t`/`x` of OSREP
-  containers work without an encoder and without an external binary; `a` is
-  still refused in decoder-only builds as before. `loly selftest` includes
-  OSREP defaults/params/roundtrip checks (including empty input), and
-  `tests/fixtures/containers/osrep_single.llyc` is a committed fixture for
-  decoder-only verification.
+  `filter_params = <canonical params>` for both v7 and v6. Decode selects the
+  stream decoder from the stored metadata: `mode` absent or `m6` uses
+  `OsrepM6OrigSize`/`OsrepM6Decode` on the v7 stream (identical to the 0.3.0
+  path; v6 streams are rejected as not v7); `mode=m0..m5` uses
+  `TArchiveReader` on the v6 stream (a v7 stream is rejected because the
+  metadata selects a v6 mode). The `.osr` header/footer original size is
+  checked against the manifest original size before allocating the original
+  buffer (`TArchiveReader.MaxOutput` is also set to the expected original
+  size); footer/table/block CRC, per-block digest and dup meta checks are
+  performed by OSREP itself.
+- Memory and bounds: OSREP is memory-to-memory. Filtering reads the original
+  file into memory, encodes to an in-memory output buffer (m6 sized by
+  `OsrepM6Bound`; v6 bounded by `OsrepV6Bound` using the stored block/minlen/
+  digest parameters), and the resulting bytes go to loly; extraction decodes
+  the loly stream to memory bounded by the same bound, then decodes OSREP
+  in memory into the original size (m6 in place; v6 via `DecodeToBytes` with
+  the expected-size cap). `dup`/m1/m2 buffer the input body and DUPR meta.
+  `--threads` still applies to the loly encode/decode stages; OSREP v6
+  `threads` is per-block encoder workers (output is the same stream for a
+  given parameter set; thread count is part of the stored canonical params).
+- Decoder-only builds link the embedded OSREP encoder/decoder/dedup units, so
+  `t`/`x` of both v7 and v6 OSREP containers work without an encoder and
+  without an external binary; `a` is still refused in decoder-only builds as
+  before. `loly selftest` keeps its OSREP defaults/params/roundtrip checks
+  (including empty input), `tests/cli/srep_smoke.sh` roundtrips every v6 mode
+  and parameter set, and `tests/fixtures/containers/osrep_single.llyc` is a
+  committed v7 fixture for decoder-only verification.
 
 ## External SREP (proprietary, optional)
 
 - No SREP source or binary is bundled in the loly repository. SREP
-  ("All rights reserved", Bulat Ziganshin) is an optional external driver;
-  decoding a SREP-filtered container also needs that driver. (`libsrep.so` /
-  `srep.dll` integration is not implemented in this wave; only the external
-  executable driver is supported.)
+  ("All rights reserved", Bulat Ziganshin) is an optional external driver,
+  available as an executable (`srep64`/`srep`/`srep.exe`) or a shared library
+  (`libsrep.so` / `srep.dll` exporting the `srep_run`/`srep_version` C ABI);
+  decoding a SREP-filtered container also needs that driver. The library is
+  loaded at run time (`dynlibs`, no link-time dependency) and nothing
+  proprietary is shipped.
 - Driver discovery, in order:
-  1. `--srep-path=PATH` (relative paths are made absolute; a bare name is
-     looked up in `PATH`; must exist and be executable);
-  2. next to the `loly` executable: `srep64.exe`, `srep.exe`, `srep64`,
-     `srep` on Windows; `srep64`, `srep`, `srep64.exe`, `srep.exe` on Unix;
-  3. the same names in `PATH`.
+  1. `--srep-path=PATH`: relative paths are made absolute; a bare name is
+     looked up in `PATH`. A path whose basename ends in `.so`/`.so.*`/`.dylib`
+     (Unix) or `.dll` (Windows) is used as a shared library (must be a regular
+     file); any other explicit path must be an executable. Missing paths give
+     `SREP driver not found or not executable: ...`.
+  2. next to the `loly` executable: shared libraries first, then executables:
+     Unix `libsrep.so`, `libsrep64.so`, `libsrep32.so`, then `srep64`, `srep`,
+     `srep64.exe`, `srep.exe`; Windows `srep.dll`, `srep64.dll`, `srep-x86.dll`,
+     then `srep64.exe`, `srep.exe`, `srep64`, `srep`;
+  3. the same library names then executable names in `PATH`.
   A missing driver gives a clean error (exit 1) with no output and no temp
-  leftovers; an explicit path that does not exist is reported as
-  `SREP driver not found or not executable: ...`.
-- Version requirement/recommendation: **SREP 3.94 or newer is recommended**
-  (the roadmap requires 3.94+ because 3.93a beta can emit archives that 3.94+
-  cannot decode). On first use in a process the driver is probed with an empty
+  leftovers. A bad/unloadable library gives `cannot load SREP library ...`; a
+  library without both `srep_run` and `srep_version` gives
+  `SREP library ... does not export srep_run/srep_version` (exit 1).
+- Shared library driver: uses `srep_run(argc, argv, in_handle, out_handle,
+  err_handle) -> int` and `srep_version() -> const char*` (cdecl; the same ABI
+  ytool's `SrepLibDLL.pas` uses). `argv[0]` is `srep`, arguments are UTF-8;
+  encode passes the validated switches + `in.dat` + `out.dat`, decode passes
+  `-d -v0 in.dat out.dat` exactly like the executable. Handles are real
+  descriptors/HANDLEs (never `-1`): in/out go to the null device, stderr to
+  the private temp file; the library owns/closes the handles it is passed.
+  `srep_version()` provides the driver version (normalized to `SREP <token>`,
+  stored as `filter_version`, e.g. `SREP 3.94`); warnings apply below 3.94 or
+  unknown. The call runs in-process: it cannot be interrupted mid-call, so
+  cancellation is checked before/after `srep_run`; an in-flight library call
+  still finishes, then loly cleans temporaries and exits 128+sig (the
+  executable driver is killed SIGTERM then SIGKILL / `TerminateProcess`).
+  Process isolation, temp directory cleanup and size caps are otherwise the
+  same as the executable driver.
+- Executable driver: on first use in a process it is probed with an empty
   input to a temporary directory; its stderr banner (`SREP <ver> ...`) is
   parsed. Versions older than 3.94 (e.g. `SREP 3.93a`) produce a warning on
   stderr (once per driver path per process), then proceed; an unknown version
   also warns. The discovered version string is stored as `filter_version`
-  (e.g. `SREP 3.93a`). Probe failure is a clean error (exit 1).
+  (e.g. `SREP 3.93a`, `SREP 3.96`). Probe failure is a clean error (exit 1).
+  Verified locally: SREP 3.96 Linux (`/home/forum/git/ytool/srep64`) passes
+  the full roundtrip suite without a warning; SREP 3.93a Linux warns and
+  passes; Windows `srep.exe` is SREP 3.95 and roundtrips (a/info/t/x) under
+  Wine 10 with `build/windows-x64/loly.exe`. Test-only fake libraries
+  (`libfakesrep.so` on Unix and `libfakesrep.dll` built under Wine, compiled
+  in `/tmp`, not committed) were used to verify dynamic loading,
+  argument/fd/handle passing, version parsing, error exit codes and next-to-
+  loly library discovery; a real `libsrep.so`/`srep.dll` was not available
+  here (library behavior against a real libsrep remains unverified).
 - Parameters: default `-m3`; `--srep=PARAMS` is whitespace-separated SREP
   compression switches. Only an allowlist is accepted: `-m0..-m5`/`-mx`
   (optionally suffixed `f`/`o`), `-l*`, `-c*`, `-a*`, `-b*`, `-t*`, `-s*`,
@@ -163,9 +245,9 @@ reported as an error (exit 1) and no output is created.
   joined by single spaces (e.g. `-m3 -l64 -c64`). Decoding always invokes the
   driver as `<srep> -d -v0 <in> <out>` (the archive is self-describing; stored
   encode params are metadata/validated, not passed to decode).
-- Process isolation: no shell is involved. Unix uses `fork` + `execv` with
-  stdin/stdout on `/dev/null`, stderr captured to a temp file, and the child
-  working directory set to the private temp dir; Windows uses
+- Process isolation (executable): no shell is involved. Unix uses `fork` +
+  `execv` with stdin/stdout on `/dev/null`, stderr captured to a temp file,
+  and the child working directory set to the private temp dir; Windows uses
   `CreateProcessW` with quoted UTF-8-converted arguments, `CREATE_NO_WINDOW`,
   `NUL` stdio and stderr capture. Each transform creates a private
   `.loly-srep-<pid>-<seq>` temp directory under `TMPDIR` (Unix) or
@@ -194,11 +276,13 @@ reported as an error (exit 1) and no output is created.
   name/index is included in filtered-container runs.
 - Ctrl+C/SIGINT/TERM/HUP is polled every 64 KiB while reading/hashing container
   files and at OSREP safe points (each 256 KiB long-range piece, block
-  boundaries, 256 KiB decode chunks) via embedder hooks in the vendored OSREP
-  units (`osrep_format` hook API, `OsrepM6Encode/Decode` return
-  `OSREP_M6_E_CANCELLED`); cancellation exits 128+sig promptly, removes
-  temporary/staging files and publishes nothing. SREP child processes are
-  killed (SIGTERM then SIGKILL / `TerminateProcess`) as before.
+  boundaries, 256 KiB decode chunks, and each v6 block/dedup boundary) via
+  embedder hooks in the vendored OSREP units (`osrep_format` hook API;
+  OSREP encode/decode return `OSREP_M6_E_CANCELLED` / raise the cancelled
+  error); cancellation exits 128+sig promptly, removes temporary/staging
+  files and publishes nothing. SREP child processes are killed (SIGTERM then
+  SIGKILL / `TerminateProcess`) as before; an in-process library call cannot
+  be interrupted mid-call (the flag is checked before/after it returns).
 
 ## Compatibility and limits
 
@@ -207,13 +291,15 @@ reported as an error (exit 1) and no output is created.
 - Raw `.lly`/`.loly`/`.lolz` streams are byte-for-byte pure v22c4b; no filter
   is ever embedded in a raw stream, and `a` output for an unfiltered regular
   file is unchanged.
-- One filter per container (no mixed filters in the same manifest); no v6
-  OSREP streams (only embedded `-m6`/v7; the vendored `osrep_cli`/v6 path is
-  not exposed by the CLI); no solid/multi-file dedup across entries yet
+- One filter per container (no mixed filters in the same manifest); no
+  `osrep_cli` CLI-scripting surface (the v6 encoder/decoder units are called
+  directly over memory streams); no solid/multi-file dedup across entries yet
   (dedup is per-entry through the loly stream; each file is independent).
 - Filter decoding is memory-based for filtered entries (original + filter
-  output bounded as above); SREP is one external process per entry.
-  Determinism: OSREP encoding is deterministic for the same input/params;
+  output bounded as above); SREP is one external process per entry (executable
+  driver) or one in-process `srep_run` call per entry (library driver).
+  Determinism: OSREP encoding is deterministic for the same input/params
+  (including stored v6 params; m6 stays byte-identical for default params);
   with the same loly encoder options/threads the container output is
   deterministic (tested by `tests/cli/srep_smoke.sh`). SREP output
   determinism follows the SREP driver/version.
@@ -258,15 +344,24 @@ are in [FILTERS-BENCH.md](FILTERS-BENCH.md).
 
 ## Tests
 
-- `tests/cli/srep_smoke.sh` runs in `make check` without external SREP:
-  OSREP roundtrips (empty/text/binary/repetitive, params syntax/canonical/
-  determinism, single file and directory, dry-run/overwrite/output-dir/
-  multiple inputs, list/info/JSON filter metadata, malformed manifests/filter
+- `tests/cli/srep_smoke.sh` runs in `make check` without external SREP
+  (**500 checks**): OSREP roundtrips (empty/text/binary/repetitive, m6 params
+  syntax/canonical/determinism, every v6 mode `m0..m5`/`mx`, `mode=m6` =
+  default, v6 extra params `stride`/`chain`/`threads`/`seed`/`dup`, params
+  syntax/canonical/order/aliases, v6 stream vs metadata mode mismatch
+  rejection, single file and directory, dry-run/overwrite/output-dir/multiple
+  inputs, list/info/JSON filter metadata, malformed manifests/filter
   metadata/bounds, max-output, progress/stats), raw `.lly` unchanged, committed
-  OSREP and v1 fixtures, missing/failing/cancelled fake SREP drivers and temp
-  cleanup. If `LOLY_TEST_SREP=/path/to/srep` is set or `srep64`/`srep` is in
-  `PATH`, it also runs real SREP encode/decode/directory roundtrips, custom
-  params, warning/info checks and decode discovery.
+  OSREP and v1 fixtures, bogus/missing library paths, missing/failing/
+  cancelled fake SREP drivers and temp cleanup. If
+  `LOLY_TEST_SREP=/path/to/srep` is set or `srep64`/`srep` is in `PATH`, it
+  also runs real SREP encode/decode/directory roundtrips, custom params,
+  warning/info checks and decode discovery (**541 checks** with SREP 3.96
+  Linux; SREP 3.93a warns and also gives 541). If
+  `LOLY_TEST_SREP_LIB=/path/libsrep.so` is set, it also tests the library
+  driver (roundtrips, params, auto-discovery next to loly) — **+16 checks**
+  (516 alone, 557 with both; +5 when `build/linux-x64-decoder/loly` exists
+  for the decoder-only v6/v7 decode checks).
 - `tests/cli/container_smoke.sh` covers the container format (including v2 and
   backward-compatible v1 fixture/conversion) and `tests/decoders/loly.sh`
   checks raw v22c4b decoding stays unchanged.

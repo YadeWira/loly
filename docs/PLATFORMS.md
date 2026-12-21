@@ -17,8 +17,11 @@ sources so releases can ship them alongside the full main binary:
 
 All targets link the vendored MIT OSREP 0.0.23 units/objects under
 `contrib/osrep/` in-process (full and decoder-only builds, so `.llyc` OSREP
-containers decode without an encoder or external binary). Optional external
-SREP is invoked only when a container filter explicitly requests it.
+v7/`-m6` and v6/`-m0..-m5` containers decode without an encoder or external
+binary). Optional external SREP (executable or shared library
+`libsrep.so`/`srep.dll`, loaded at run time via FPC `dynlibs`/Win32
+`LoadLibrary`; no link-time dependency) is used only when a container filter
+explicitly requests it.
 
 The codec stream format and C ABI (`src/c/loly_dec.h`) are identical on all
 platforms; cross-built streams are interchangeable with Linux and with the
@@ -341,7 +344,8 @@ to OS glue:
 
 Environment: host x86_64 Linux (Debian 13), local i386 toolchain for x86 targets,
 Wine 10 (`WINEDEBUG=-all`) for the Windows binaries, vendored OSREP 0.0.23 under
-`contrib/osrep/` linked into every target (no external dynamic library).
+`contrib/osrep/` linked into every target (no external dynamic library at link
+time; the optional SREP shared-library driver is loaded at run time).
 
 - **Clean builds / Linux tests**: `make clean && make` (zero C warnings; FPC only
   informational inline notes); `make debug` + `./build/loly selftest` -> **67 checks
@@ -366,8 +370,9 @@ Wine 10 (`WINEDEBUG=-all`) for the Windows binaries, vendored OSREP 0.0.23 under
   `sub/empty/`, files, spaces/UTF-8) verified with `diff -r` exact; Windows x64
   embedded-OSREP single-entry container roundtrip (`a --osrep`/`list`/`t`/`x`)
   verified byte-identical under Wine. Real Windows SREP executable runtime roundtrip
-  was not available (driver discovery/missing error/cleanup tested; Unix real SREP
-  run above).
+  was not available in the 0.3.0 pass (driver discovery/missing error/cleanup tested;
+  Unix real SREP run above); it is verified in WP43 below with `srep.exe` (SREP 3.95)
+  under Wine 10.
 - **Encoder/decoder tuning verification**: WP38 harness results (on the isolated
   worktree, merged without conflict): full 71/71 `--no-oracle` ratio **0.18524** from
   1,578,779 -> 1,576,802 B, quick 20/20 0.70851, all cases improved/equal, oracle
@@ -388,6 +393,52 @@ Wine 10 (`WINEDEBUG=-all`) for the Windows binaries, vendored OSREP 0.0.23 under
 Binaries grew versus 0.2.0 because embedded OSREP 0.0.23, container/SHA-256/filter
 code and progress UI are linked into every target (decoder-only builds include OSREP
 decode so filtered containers can be extracted without an encoder).
+
+## Verification: WP43 refinements (2026-12-21, Wine 10)
+
+Environment: host x86_64 Linux (Debian 13), Wine 10 (`WINEDEBUG=-all`,
+isolated `WINEPREFIX=/tmp/loly-wp43-wine`), local i386 toolchain; vendored
+OSREP 0.0.23 plus its v6 encoder/decoder/dedup units under `contrib/osrep/`.
+
+- **OSREP v6 modes and parameters**: `--osrep=mode=m6` produces the same
+  container as the default (m6 canonical params unchanged); modes `m0..m5`
+  and `mx` (alias of m5) roundtrip (`a`/`list`/`info`/`t`/`x`, JSON filter
+  metadata, empty input); v6 `stride`/`chain`/`threads`/`seed`/`dup` parse,
+  canonicalize, reject invalid values/combinations and are deterministic for
+  the same params; v6 metadata with a v7 stream and m6 metadata with a v6
+  stream are rejected; decoder-only `build/linux-x64-decoder/loly` decodes
+  v6 and v7 containers without an encoder; existing v7 fixture and old
+  containers still pass. Progress hooks/cancellation were added to the
+  vendored v6 encoder/decoder block loops.
+- **SREP shared-library driver**: `dynlibs`-based loader for
+  `libsrep.so`/`srep.dll` exporting `srep_run`/`srep_version`; explicit path
+  selects library by `.so`/`.so.*`/`.dylib`/`.dll` suffix, auto-discovery
+  prefers libraries next to loly then executables, then `PATH`; handles are
+  null-device in/out + temp stderr file; errors, version normalization and
+  temp cleanup share the executable path. Verified with a test-only fake
+  `libfakesrep.so` built in `/tmp` (not committed): explicit path and
+  next-to-loly discovery roundtrips, argv ordering (`srep`, params/`-d -v0`,
+  `in.dat`, `out.dat`), fd handles, version normalization, bad/missing
+  library and failure-exit cleanup; a test-only fake `libfakesrep.dll`
+  likewise verified the Windows DLL branch (handles, version, failure exit)
+  under Wine 10. Real `libsrep.so`/`srep.dll` was not available here;
+  `LOLY_TEST_SREP_LIB` optional tests add 16 checks (516
+  without external SREP, 557 with both). Real upstream library API behavior
+  (e.g. UTF-8 path handling in old Windows libraries) remains unverified.
+- **Real SREP runtime**: Linux SREP 3.96 (`/home/forum/git/ytool/srep64`)
+  passes `LOLY_TEST_SREP=... tests/cli/srep_smoke.sh` -> **541 checks passed**
+  with no version warning; Linux SREP 3.93a
+  (`/home/forum/git/srep/bin/srep`) warns as expected and also passes **541**;
+  Windows `srep.exe` reports **SREP 3.95** and under Wine 10
+  `build/windows-x64/loly.exe a --srep --srep-path=<srep.exe>`, `info`, `t`
+  and `x` roundtrip both text and larger binary input byte-identically
+  (`filter_version: SREP 3.95`).
+- **Builds/tests**: `make clean && make`; `make check` ->
+  `cli_smoke` **206**, `container_smoke` **279**, `srep_smoke` **500**
+  (541 with real SREP 3.96; +5 when `build/linux-x64-decoder/loly` exists); `make windows-x64` builds cleanly;
+  `make linux-x64-decoder`, `make windows-x64-decoder`, `make linux-x86`,
+  `make windows-x86` build cleanly. `build/loly selftest` and
+  `build/linux-x64-decoder/loly selftest` -> **67 checks passed, 0 failed**.
 
 ## Verification: 0.2.0 full builds (2026-12-21, Wine 10; historical)
 

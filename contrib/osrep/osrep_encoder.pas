@@ -1574,6 +1574,7 @@ var
   ErrMsg: string;
   Jobs: array of TEncodeJob;
   Workers: array of TEncodeThread;
+  DoneBytes: QWord;
   BSize: QWord;
   JobOpt: TEncoderOptions;
 begin
@@ -1680,8 +1681,11 @@ begin
     ThreadCount := 1;
   JobOpt := Opt;
   JobOpt.BlockSize := BSize;
+  DoneBytes := 0;
+  OsrepReportProgress(1, 1, 0, InSize);
   while BlockIndex < BlockCountQ do
   begin
+    OsrepCheckCancel;
     BatchCount := ThreadCount;
     if QWord(BatchCount) > BlockCountQ - BlockIndex then
       BatchCount := SizeInt(BlockCountQ - BlockIndex);
@@ -1745,12 +1749,15 @@ begin
       PutU32LE(CrcBytes, 0, Jobs[J].BlockCrc);
       BlocksCrc := Crc32CUpdate(BlocksCrc, CrcBytes[0], 4);
       Inc(StatSize, QWord(Jobs[J].RecordsSize));
+      Inc(DoneBytes, QWord(Jobs[J].OrigSize));
       if Opt.Progress <> nil then
         Inc(Opt.Progress^, QWord(Jobs[J].OrigSize));
       Jobs[J].Free;
     end;
     SetLength(Jobs, 0);
     SetLength(Workers, 0);
+    OsrepReportProgress(1, 1, DoneBytes, InSize);
+    OsrepCheckCancel;
   end;
 
   if Length(Meta) > 0 then

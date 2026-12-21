@@ -179,9 +179,9 @@ modern CLI (they belong to the legacy compatibility layer).
 | `--json` | a, x, t, info, list, bench | one JSON object per input file, then one summary object; errors still also go to stderr |
 | `-r N`, `--runs=N` | bench | measured runs per file, 1..1000 (default 3); the best encode and decode times are reported |
 | `--` | all | everything after it is an input file |
-| `--osrep[=PARAMS]`, `--osrep:PARAMS` | a | embedded OSREP 0.0.23 filter for container entries; PARAMS is comma `key=value` (`minlen`/`l`, `align`/`a`, `block`/`blocksize`/`b`, `digest`/`hash`); defaults `minlen=512,align=16,block=8M,digest=off`; mutually exclusive with `--srep` |
-| `--srep[=PARAMS]`, `--srep:PARAMS` | a | external SREP driver filter for container entries; PARAMS is whitespace-separated SREP switches from an allowlist (default `-m3`); needs the driver at run time (3.94+ recommended; 3.93a warns) and at decode time |
-| `--srep-path=PATH` | a, x, t | explicit SREP executable (else `srep64`/`srep(.exe)` next to loly, then `PATH`); relative paths become absolute; invalid/missing path is an error |
+| `--osrep[=PARAMS]`, `--osrep:PARAMS` | a | embedded OSREP 0.0.23 filter for container entries; `mode=m6` default (v7/`-m6`, canonical `minlen=512,align=16,block=8M,digest=off`) or `mode=m0..m5`/`mx` (v6); PARAMS is comma `key=value`: m6 `minlen`/`l`, `align`/`a`, `block`/`blocksize`/`b`, `digest`/`hash`; v6 adds `stride`, `chain`, `threads`, `seed`, `dup` (see `docs/SREP.md`); mutually exclusive with `--srep` |
+| `--srep[=PARAMS]`, `--srep:PARAMS` | a | external SREP driver filter for container entries; PARAMS is whitespace-separated SREP switches from an allowlist (default `-m3`); needs the driver at run time (3.94+ recommended; 3.93a warns) and at decode time; the driver may be an executable or a shared library |
+| `--srep-path=PATH` | a, x, t | explicit SREP executable or shared library (`.so`/`.so.*`/`.dylib`/`.dll`, e.g. `libsrep.so`/`srep.dll`; exports `srep_run`/`srep_version`); else libraries then executables next to loly, then in `PATH`; relative paths become absolute; invalid/missing path is an error |
 | `--include=GLOB` | a | repeatable container entry selection: keep only regular files matching at least one include glob; ancestor directories of included files and directories whose own path matches are kept |
 | `--exclude=GLOB` | a | repeatable container entry selection: drop matching entries silently; a matching directory prunes its whole subtree; excludes win over includes |
 
@@ -223,15 +223,18 @@ behavior; last one wins), and repeatable `--include`/`--exclude` which append.
   hardlink identity, xattrs.
 - **Filters** are opt-in and only valid in containers: raw `.lly`/`.loly`/
   `.lolz` files never contain a filter. `--osrep` uses embedded MIT OSREP
-  0.0.23 (v7/`-m6`, in-process, works in full and decoder-only builds, no
-  external binary); `--srep` runs an external SREP executable with isolated
-  temp files, parameter allowlist, version probe and cancellation/cleanup.
-  `loly a --osrep[=PARAMS]` / `--srep[=PARAMS]` on a regular file produces a
-  single-entry `.llyc`; on a directory every file entry uses the filter.
-  `loly x`/`t` decode the v22c4b stream, run the inverse filter and verify the
-  original size and SHA-256 before publishing; a missing/failing driver is a
-  clean error (exit 1) with no automatic fallback; decoding a SREP container
-  needs the SREP driver. `list`/`info` and JSON expose filter metadata.
+  0.0.23 (mode `m6`/v7 default, v6 modes `m0..m5`/`mx`, in-process, works in
+  full and decoder-only builds, no external binary); `--srep` runs an external
+  SREP executable or loads `libsrep.so`/`srep.dll` in-process with isolated
+  temp files, parameter allowlist, version probe/version symbol and
+  cancellation/cleanup (an in-process library call cannot be interrupted
+  mid-call). `loly a --osrep[=PARAMS]` / `--srep[=PARAMS]` on a regular file
+  produces a single-entry `.llyc`; on a directory every file entry uses the
+  filter. `loly x`/`t` decode the v22c4b stream, run the inverse filter and
+  verify the original size and SHA-256 before publishing; a missing/failing
+  driver is a clean error (exit 1) with no automatic fallback; decoding a
+  SREP container needs the SREP driver. `list`/`info` and JSON expose filter
+  metadata (including the v6 `mode=...` canonical params and stored version).
 - **Entry selection** (`a` only): `--include=GLOB` and `--exclude=GLOB`
   (repeatable) filter what a container stores. Excluded files/directories are
   dropped silently (no warning count) and an excluded directory prunes its
@@ -249,9 +252,11 @@ behavior; last one wins), and repeatable `--include`/`--exclude` which append.
   `--clean-temps` (stale temp files and stale `.loly-tmp-<pid>-<seq>`
   staging directories). No solid/whole-container dedup mode or split volumes
   yet. Progress includes container `read+hash`, OSREP encoder passes
-  (`pass 1/3` filter, `2/3` matches, `3/3` blocks), `unfilter osrep` and
-  `sha256` verification; external SREP exposes no internal progress; Ctrl+C is
-  polled during read/hash and at OSREP safe points.
+  (`pass p/3` for m6: filter/matches/blocks; `pass p/1` for v6 modes),
+  `unfilter osrep` and `sha256` verification; an external SREP executable
+  exposes no internal progress (static stage line refreshed while waiting)
+  and an in-process library call shows the static line; Ctrl+C is polled
+  during read/hash and at OSREP safe points.
 
 ### Decoder options (x, t)
 
@@ -524,8 +529,10 @@ loly list folder.llyc                  # entries (path/size/filter/sha256 in --j
 loly t folder.llyc                     # verify every stream, size and SHA-256
 loly a --include='*.txt' --exclude='drafts/*' dir  # filtered container entries
 loly a --include='*.txt' --osrep data.bin         # filter + select single entry
-loly a --osrep data.bin                # single-entry container with embedded OSREP
-loly a --srep --srep-path=./srep64 dir # external SREP driver on every entry
+loly a --osrep data.bin                # single-entry container with embedded OSREP (m6/v7)
+loly a --osrep=mode=m3,block=64K dir   # embedded OSREP v6 method + params
+loly a --srep --srep-path=./srep64 dir # external SREP executable on every entry
+loly a --srep --srep-path=./libsrep.so data.bin  # SREP shared library driver
 loly x --srep-path=./srep64 dir.llyc   # decode needs the same SREP driver
 loly bench -r 5 data.bin
 loly selftest
@@ -652,5 +659,7 @@ FreeArc invocation, and optional Wine oracle checks when Wine and the
 reference package are available). `make check` runs the modern CLI smoke
 (`tests/cli/cli_smoke.sh`), the container/folder suite
 (`tests/cli/container_smoke.sh`) and the OSREP/filter suite
-(`tests/cli/srep_smoke.sh`, which also exercises a real external SREP driver
-when `LOLY_TEST_SREP` is set or `srep64`/`srep` is in `PATH`).
+(`tests/cli/srep_smoke.sh`, which exercises every OSREP v6 mode and exercises
+a real external SREP driver when `LOLY_TEST_SREP` is set or `srep64`/`srep`
+is in `PATH`, plus an optional SREP shared library via
+`LOLY_TEST_SREP_LIB=/path/libsrep.so`).

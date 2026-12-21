@@ -185,8 +185,11 @@ The reader never trusts container fields:
   malformed stream cannot read past its declared end into the manifest;
 - filtered decode also verifies the inverse filter's declared/actual size and
   original SHA-256; OSREP params embedded in a container are parsed and range
-  checked before allocation; SREP params are validated against the safe
-  compression-switch whitelist before running the driver;
+  checked before allocation (mode m6/v7 uses `OsrepM6Bound`; modes m0..m5/v6
+  use a bounded worst-case v6 stream cap) and the stream format must match the
+  metadata mode (v7 with m6 or v6 with m0..m5; mismatches are file errors);
+  SREP params are validated against the safe compression-switch whitelist
+  before running the driver;
 - errors are clean file errors (exit 1), e.g. `truncated container`,
   `malformed or truncated container: bad trailer magic`,
   `malformed container: manifest checksum mismatch`,
@@ -204,16 +207,21 @@ layouts are not mixed (a v2 header must carry `LLYCEOF2`, a v1 header
 
 Filters are opt-in on creation only:
 
-- `--osrep[=PARAMS]` / `--osrep:PARAMS` selects embedded OSREP 0.0.23
-  (`-m6`, `.osr` v7, MIT, in-process) with canonical parameters
-  `minlen=512,align=16,block=8388608,digest=off` unless overridden;
-- `--srep[=PARAMS]` / `--srep:PARAMS` selects an external SREP driver;
+- `--osrep[=PARAMS]` / `--osrep:PARAMS` selects embedded OSREP 0.0.23 (MIT,
+  in-process): default `mode=m6` (`.osr` v7) with canonical parameters
+  `minlen=512,align=16,block=8388608,digest=off`; `mode=m0..m5`/`mx` selects
+  the v6 methods with canonical parameters
+  `mode=mX,minlen=...,block=...,digest=...,stride=...,chain=...,threads=...,seed=...,dup=...`
+  (see SREP.md for keys and ranges);
+- `--srep[=PARAMS]` / `--srep:PARAMS` selects an external SREP driver
+  (executable or shared library `libsrep.so`/`srep.dll`);
 - both are mutually exclusive (usage error exit 2); with neither option the
   filter is `none` (version 2, no metadata);
 - decoder commands (`x`, `t`) never take a filter selection: they use the
   filter metadata stored in the container. `--srep-path=PATH` is accepted for
-  `a`, `x` and `t` to select the SREP driver (otherwise `srep64`/`srep(.exe)`
-  is searched next to `loly` and then in `PATH`).
+  `a`, `x` and `t` to select the SREP executable or shared library (otherwise
+  library names `libsrep.so`/`srep.dll`, then `srep64`/`srep(.exe)`, are
+  searched next to `loly` and then in `PATH`).
 
 Compression (`a`) computes the original size/SHA-256, runs the forward filter
 over the original bytes, encodes the filter output to a v22c4b stream, and
@@ -459,22 +467,26 @@ embedded (e.g. corrupt stream) or external SREP driver are file errors
   still leave `.loly-srep-*`; normal exits, errors and SIGINT/SIGTERM/SIGHUP
   clean them.
 - Wine round-trip check: Windows x64 `loly.exe` can create/list/test/extract a
-  container (including OSREP-filtered containers); see
+  container (including OSREP v7/v6-filtered containers and real SREP-filtered
+  containers using `srep.exe` as the external driver under Wine 10); see
   `tests/cli/container_smoke.sh` and `tests/cli/srep_smoke.sh` for the Linux
-  suites and the release verification notes for Windows.
+  suites and the release verification notes for Windows in SREP.md/PLATFORMS.md.
 
 ## Limits / future work
 
 - Sequential per-entry encode/decode (no container-level parallel workers yet);
-  `--threads` affects each loly codec stream. Embedded OSREP `-m6` is
-  single-threaded and memory-to-memory; filtered entries are read into memory
-  (original + filter output) rather than streamed. SREP is one external
-  process per entry and also stages the file in memory/temp.
+  `--threads` affects each loly codec stream. Embedded OSREP is
+  memory-to-memory (`-m6` runs its finder on the calling thread; v6 modes use
+  their `threads` parameter for per-block workers); filtered entries are read
+  into memory (original + filter output) rather than streamed. SREP is one
+  external process or one in-process library call per entry and also stages
+  the file in memory/temp.
 - Entry selection (`--include`/`--exclude`) is per-entry path globbing only;
   no size/age/content-based excludes, no solid mode, split volumes,
   timestamps/modes, or streaming stdin/stdout yet. Mixed filters within one
-  container and v6 OSREP streams are not supported (v2 enforces one filter per
-  container).
+  container are not supported (v2 enforces one filter per container). Both
+  OSREP stream formats (v7 `-m6` and v6 `-m0..-m5`) are supported; SREP runs
+  from an executable or an in-process shared library (`libsrep.so`/`srep.dll`).
 - A future format version may add entry metadata/solid blocks; v2 readers
   reject unknown flags/kinds/methods/filter ids and metadata mismatches rather
   than guessing. Version 1 containers remain supported for reading.

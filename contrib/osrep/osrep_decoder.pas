@@ -1436,8 +1436,10 @@ begin
   Result := True;
   Pos := FBlocksStart;
   BlockStart := 0;
+  OsrepReportProgress(1, 1, 0, FHeader.OriginalSize);
   for I := 1 to FHeader.BlockCount do
   begin
+    OsrepCheckCancel;
     if Pos + OsrepBlockHeaderSize > FDataEnd then
       DataError(Format('block %d: header past end of block area', [I]));
     FStream.Position := Pos;
@@ -1581,8 +1583,10 @@ begin
   BlocksCrc := 0;
   Pos := FBlocksStart;
   BlockStart := 0;
+  OsrepReportProgress(1, 1, 0, FHeader.OriginalSize);
   for I := 1 to FHeader.BlockCount do
   begin
+    OsrepCheckCancel;
     if Pos + OsrepBlockHeaderSize > FDataEnd then
       DataError(Format('block %d: header past end of block area', [I]));
     FStream.Position := Pos;
@@ -1632,6 +1636,8 @@ begin
     Inc(BlockStart, QWord(BH.OrigSize));
     Inc(FSumOrig, QWord(BH.OrigSize));
     Inc(FSumStat, QWord(BH.StatSize));
+    OsrepReportProgress(1, 1, BlockStart, FHeader.OriginalSize);
+    OsrepCheckCancel;
   end;
 
   if Pos <> FDataEnd then
@@ -1739,8 +1745,10 @@ begin
   Pos := FBlocksStart;
   BlockStart := 0;
   try
+    OsrepReportProgress(1, 1, 0, FHeader.OriginalSize);
     for I := 1 to FHeader.BlockCount do
     begin
+      OsrepCheckCancel;
       if Pos + OsrepBlockHeaderSize > FDataEnd then
         DataError(Format('block %d: header past end of block area', [I]));
       FStream.Position := Pos;
@@ -1907,6 +1915,8 @@ begin
 
       Inc(FSumOrig, QWord(BH.OrigSize));
       Inc(FSumStat, QWord(BH.StatSize));
+      OsrepReportProgress(1, 1, BlockStart, FHeader.OriginalSize);
+      OsrepCheckCancel;
     end;
 
     if Pos <> FDataEnd then

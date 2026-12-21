@@ -96,13 +96,16 @@ begin
   WriteLn('  Explicit encoder options override the values of --level.');
   WriteLn;
   WriteLn('container filters (a; .llyc only; raw .lly/.loly/.lolz streams stay v22c4b):');
-  WriteLn('  --osrep                dedup entries with embedded OSREP 0.0.23 (v7/-m6, in-process)');
-  WriteLn('  --osrep=PARAMS         PARAMS comma list: minlen=32..65536, align=1..4096,');
-  WriteLn('                         block=SIZE (64K..256M), digest=on|off; --osrep:PARAMS accepted');
-  WriteLn('                         defaults: minlen=512,align=16,block=8M,digest=off');
-  WriteLn('  --srep                 dedup entries with external SREP driver (default -m3)');
+  WriteLn('  --osrep                dedup entries with embedded OSREP 0.0.23 (v7/-m6 default, in-process)');
+  WriteLn('  --osrep=PARAMS         PARAMS comma list; --osrep:PARAMS accepted; mode=m6 default');
+  WriteLn('                         m6: minlen=32..65536, align=1..4096, block=64K..256M, digest=on|off');
+  WriteLn('                             defaults minlen=512,align=16,block=8M,digest=off');
+  WriteLn('                         mode=m0..m5/mx (v6): minlen=4..65536, block=4K..256M, digest=on|off,');
+  WriteLn('                             stride, chain, threads=0..64, seed, dup=on|off (m1/m2 implicit)');
+  WriteLn('  --srep                 dedup entries with external SREP driver/library (default -m3)');
   WriteLn('  --srep=PARAMS          SREP encode switches (e.g. --srep=''-m3 -l64 -c64''); paths rejected');
-  WriteLn('  --srep-path=PATH       SREP executable (else srep64/srep(.exe) next to loly or in PATH)');
+  WriteLn('  --srep-path=PATH       SREP executable or shared library (libsrep.so/srep.dll; else');
+  WriteLn('                         next to loly then PATH; libraries preferred over executables)');
   WriteLn('  filtered regular FILE -> FILE.llyc (single-entry container); DIR -> DIR.llyc');
   WriteLn('  --osrep and --srep are exclusive (exit 2); SREP 3.94+ recommended (3.93a warns);');
   WriteLn('  decoding a filtered container needs the embedded OSREP or the SREP driver.');
@@ -162,7 +165,7 @@ begin
   WriteLn('features: decoder-only (decode + inspect; no encoder)');
   {$endif}
   WriteLn('compat: native legacy lolz_x64.exe / cls-lolz_*.exe CLI (loly compat pack|unpack)');
-  WriteLn('container filters: ', OsrepVersionString, ' embedded (v7/-m6); SREP external driver (optional)');
+  WriteLn('container filters: ', OsrepVersionString, ' embedded (v7/-m6, v6/-m0..-m5); SREP executable or shared library (optional)');
   Flush(Output);
 end;
 

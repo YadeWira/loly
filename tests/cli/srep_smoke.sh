@@ -264,6 +264,109 @@ in_dir "$RUN" a -q --osrep --threads=1 rep.bin -o det1.llyc
 in_dir "$RUN" a -q --osrep --threads=1 rep.bin -o det2.llyc
 expect_cmp "$RUN/det1.llyc" "$RUN/det2.llyc" "osrep deterministic container"
 
+# --- OSREP v6 modes (-m0..-m5/-mx), m6 mode key and v6 parameters ---------
+in_dir "$RUN" a -q --osrep=mode=m6 --threads=1 rep.bin -o mode6.llyc
+expect_rc 0 "osrep mode=m6 a"
+expect_cmp "$RUN/det1.llyc" "$RUN/mode6.llyc" "osrep mode=m6 equals default"
+run info "$RUN/mode6.llyc"
+expect_rc 0 "osrep mode=m6 info"
+expect_stdout_has "filter_params: minlen=512,align=16,block=8388608,digest=off" "osrep mode=m6 canonical params"
+
+for m in m0 m1 m2 m3 m4 m5 mx; do
+  in_dir "$RUN" a -q --osrep=mode=$m --threads=1 rep.bin -o "v6-$m.llyc"
+  expect_rc 0 "osrep v6 a $m"
+  expect_container_magic "$RUN/v6-$m.llyc" "osrep v6 magic $m"
+  run list "$RUN/v6-$m.llyc"
+  expect_rc 0 "osrep v6 list $m"
+  expect_stdout_has "filter osrep" "osrep v6 list header $m"
+  expect_stdout_has "rep.bin  [osrep]" "osrep v6 list entry $m"
+  run info "$RUN/v6-$m.llyc"
+  expect_rc 0 "osrep v6 info $m"
+  expect_stdout_has "filter_version: OSREP 0.0.23" "osrep v6 version $m"
+  canonical_m="$m"
+  if [ "$m" = "mx" ]; then canonical_m="m5"; fi
+  expect_stdout_has "filter_params: mode=$canonical_m,minlen=4,block=8388608,digest=on,stride=1,chain=16,threads=0,seed=0,dup=" "osrep v6 canonical params $m"
+  run list --json "$RUN/v6-$m.llyc"
+  expect_rc 0 "osrep v6 list json $m"
+  json_check "$OUT" "osrep v6 list json $m"
+  expect_stdout_has '"filter":"osrep"' "osrep v6 json filter $m"
+  expect_stdout_has "\"filter_params\":\"mode=$canonical_m," "osrep v6 json params $m"
+  run t "$RUN/v6-$m.llyc"
+  expect_rc 0 "osrep v6 t $m"
+  expect_stdout_has "v6-$m.llyc: OK" "osrep v6 t line $m"
+  run x -q -o "$WORK/out-v6-$m" "$RUN/v6-$m.llyc"
+  expect_rc 0 "osrep v6 x $m"
+  expect_cmp "$RUN/rep.bin" "$WORK/out-v6-$m/rep.bin" "osrep v6 content $m"
+done
+expect_cmp "$RUN/v6-m5.llyc" "$RUN/v6-mx.llyc" "osrep mx alias equals m5"
+run info "$RUN/v6-m0.llyc"
+expect_stdout_has "filter_params: mode=m0,minlen=4,block=8388608,digest=on,stride=1,chain=16,threads=0,seed=0,dup=off" "osrep v6 m0 canonical"
+run info "$RUN/v6-m1.llyc"
+expect_stdout_has "filter_params: mode=m1,minlen=4,block=8388608,digest=on,stride=1,chain=16,threads=0,seed=0,dup=on" "osrep v6 m1 canonical"
+run info "$RUN/v6-m2.llyc"
+expect_stdout_has "filter_params: mode=m2,minlen=4,block=8388608,digest=on,stride=1,chain=16,threads=0,seed=0,dup=on" "osrep v6 m2 canonical"
+
+for m in m0 m1 m6; do
+  in_dir "$RUN" a -q --osrep=mode=$m "$RUN/empty.bin" -o "empty-$m.llyc"
+  expect_rc 0 "osrep empty v6 a $m"
+  run t "$RUN/empty-$m.llyc"
+  expect_rc 0 "osrep empty v6 t $m"
+  run x -q -o "$WORK/out-empty-$m" "$RUN/empty-$m.llyc"
+  expect_rc 0 "osrep empty v6 x $m"
+  expect_cmp "$RUN/empty.bin" "$WORK/out-empty-$m/empty.bin" "osrep empty v6 content $m"
+done
+
+in_dir "$RUN" a -q --osrep=mode=m3,minlen=8,block=64K,digest=on,stride=2,chain=8,threads=1,seed=7 --threads=1 rep.bin -o v6p1.llyc
+expect_rc 0 "osrep v6 params a"
+in_dir "$RUN" a -q --osrep=mode=m3,l=8,b=64K,hash=on,stride=2,chain=8,threads=1,seed=7 --threads=1 rep.bin -o v6p2.llyc
+expect_rc 0 "osrep v6 params aliases"
+in_dir "$RUN" a -q --osrep=threads=1,seed=7,chain=8,stride=2,digest=on,block=64K,minlen=8,mode=m3 --threads=1 rep.bin -o v6p3.llyc
+expect_rc 0 "osrep v6 params order"
+expect_cmp "$RUN/v6p1.llyc" "$RUN/v6p2.llyc" "osrep v6 params aliases deterministic"
+expect_cmp "$RUN/v6p1.llyc" "$RUN/v6p3.llyc" "osrep v6 params order deterministic"
+run info "$RUN/v6p1.llyc"
+expect_stdout_has "filter_params: mode=m3,minlen=8,block=65536,digest=on,stride=2,chain=8,threads=1,seed=7,dup=off" "osrep v6 params canonical"
+run t "$RUN/v6p1.llyc"
+expect_rc 0 "osrep v6 params t"
+run x -q -o "$WORK/out-v6p1" "$RUN/v6p1.llyc"
+expect_rc 0 "osrep v6 params x"
+expect_cmp "$RUN/rep.bin" "$WORK/out-v6p1/rep.bin" "osrep v6 params content"
+
+in_dir "$RUN" a -q --osrep=mode=m3,dup=on,digest=off --threads=1 rep.bin -o v6dup.llyc
+expect_rc 0 "osrep v6 dup a"
+run info "$RUN/v6dup.llyc"
+expect_stdout_has "filter_params: mode=m3,minlen=4,block=8388608,digest=off,stride=1,chain=16,threads=0,seed=0,dup=on" "osrep v6 dup canonical"
+run t "$RUN/v6dup.llyc"
+expect_rc 0 "osrep v6 dup t"
+run x -q -o "$WORK/out-v6dup" "$RUN/v6dup.llyc"
+expect_rc 0 "osrep v6 dup x"
+expect_cmp "$RUN/rep.bin" "$WORK/out-v6dup/rep.bin" "osrep v6 dup content"
+
+# progress on a v6-mode container: single-pass hook
+run a --osrep=mode=m3 --progress=always --threads=1 -o "$WORK/prog-v6.llyc" "$RUN/rep.bin"
+expect_rc 0 "osrep v6 progress a"
+expect_stderr_has "filter osrep" "osrep v6 progress filter stage"
+expect_stderr_has "[osrep] encode" "osrep v6 progress codec tag"
+run t --progress=always "$RUN/v6-m3.llyc"
+expect_rc 0 "osrep v6 progress t"
+expect_stderr_has "unfilter osrep" "osrep v6 progress unfilter"
+expect_stderr_has "unfilter osrep sha256" "osrep v6 progress sha256"
+expect_no_temps "osrep v6"
+
+# Optional decoder-only build (if built): v7 fixture and v6 container decode
+# without any encoder or external binary.
+DECBIN="${LOLY_TEST_DECODER_BIN:-$ROOT/build/linux-x64-decoder/loly}"
+if [ -x "$DECBIN" ]; then
+  "$DECBIN" t "$RUN/v6-m3.llyc" >"$OUT" 2>"$ERR"; RC=$?
+  expect_rc 0 "osrep v6 decoder-only t"
+  expect_stdout_has "v6-m3.llyc: OK" "osrep v6 decoder-only t line"
+  "$DECBIN" x -q -o "$WORK/out-dec-v6" "$RUN/v6-m3.llyc" >"$OUT" 2>"$ERR"; RC=$?
+  expect_rc 0 "osrep v6 decoder-only x"
+  expect_cmp "$RUN/rep.bin" "$WORK/out-dec-v6/rep.bin" "osrep v6 decoder-only content"
+  "$DECBIN" t "$ROOT/tests/fixtures/containers/osrep_single.llyc" >"$OUT" 2>"$ERR"; RC=$?
+  expect_rc 0 "osrep v7 decoder-only fixture t"
+fi
+
 # --- OSREP directory tree, dry-run, overwrite, output-dir, multi ----------
 in_dir "$RUN" a --osrep tree
 expect_rc 0 "osrep a tree"
@@ -483,6 +586,35 @@ check_usage "srep-path on info" info --srep-path=/x "$RUN/tree.llyc"
 check_usage "empty srep-path" a --srep-path= -o "$WORK/bad11.llyc" "$RUN/text.txt"
 for n in 1 2 3 4 5 6 7 8 9 10 11; do expect_absent "$WORK/bad$n.llyc" "usage error no output bad$n"; done
 
+# v6/mode parameter validation (usage errors exit 2)
+check_usage "bad mode" a --osrep=mode=m9 -o "$WORK/bad-mode.llyc" "$RUN/text.txt"
+expect_stderr_has "mode must be" "bad mode message"
+check_usage "conflicting mode" a --osrep=mode=m3,mode=m4 -o "$WORK/bad-mode2.llyc" "$RUN/text.txt"
+expect_stderr_has "conflicting mode" "conflicting mode message"
+check_usage "v6 align rejected" a --osrep=mode=m3,align=4 -o "$WORK/bad-v6align.llyc" "$RUN/text.txt"
+expect_stderr_has "align is only supported for mode=m6" "v6 align message"
+check_usage "m6 stride rejected" a --osrep=stride=2 -o "$WORK/bad-m6stride.llyc" "$RUN/text.txt"
+expect_stderr_has "stride is only supported" "m6 stride message"
+check_usage "m6 dup rejected" a --osrep=dup=on -o "$WORK/bad-m6dup.llyc" "$RUN/text.txt"
+expect_stderr_has "dup is only supported" "m6 dup message"
+check_usage "v6 minlen range" a --osrep=mode=m3,minlen=3 -o "$WORK/bad-v6min.llyc" "$RUN/text.txt"
+expect_stderr_has "minlen" "v6 minlen message"
+check_usage "v6 block range" a --osrep=mode=m3,block=2K -o "$WORK/bad-v6block.llyc" "$RUN/text.txt"
+expect_stderr_has "block" "v6 block message"
+check_usage "v6 stride zero" a --osrep=mode=m3,stride=0 -o "$WORK/bad-stride.llyc" "$RUN/text.txt"
+expect_stderr_has "stride" "v6 stride message"
+check_usage "v6 chain zero" a --osrep=mode=m3,chain=0 -o "$WORK/bad-chain.llyc" "$RUN/text.txt"
+expect_stderr_has "chain" "v6 chain message"
+check_usage "v6 threads range" a --osrep=mode=m3,threads=65 -o "$WORK/bad-threads.llyc" "$RUN/text.txt"
+expect_stderr_has "threads" "v6 threads message"
+check_usage "v6 seed bad" a --osrep=mode=m3,seed=-1 -o "$WORK/bad-seed.llyc" "$RUN/text.txt"
+expect_stderr_has "seed" "v6 seed message"
+check_usage "v6 dup off m1" a --osrep=mode=m1,dup=off -o "$WORK/bad-dup.llyc" "$RUN/text.txt"
+expect_stderr_has "dup=off" "v6 m1 dup off message"
+for f in bad-mode bad-mode2 bad-v6align bad-m6stride bad-m6dup bad-v6min bad-v6block bad-stride bad-chain bad-threads bad-seed bad-dup; do
+  expect_absent "$WORK/$f.llyc" "usage error no output $f"
+done
+
 # --- malformed filtered containers ---------------------------------------
 in_dir "$RUN" a -q --osrep -o base-filtered.llyc text.txt
 expect_rc 0 "base filtered container"
@@ -630,6 +762,23 @@ run t "$WORK/bad-trunc.llyc"
 expect_rc 1 "t truncated filtered"
 expect_stderr_has "truncated container" "t truncated filtered message"
 
+# OSREP metadata mode vs actual stream version must match (v7 metadata with
+# a v6 stream and v6 metadata with a v7 stream are both rejected).
+python3 -I "$WORK/mutate_v2.py" "$RUN/base-filtered.llyc" "$WORK/bad-v7asv6.llyc" params 'mode=m3,minlen=4,block=8388608,digest=on,stride=1,chain=16,threads=0,seed=0,dup=off' || fail "mutate v7 as v6"
+run t "$WORK/bad-v7asv6.llyc"
+expect_rc 1 "t v7 stream with v6 metadata"
+expect_stderr_has "v7" "t v7 stream with v6 metadata message"
+run x -o "$WORK/out-bad-v7asv6" "$WORK/bad-v7asv6.llyc"
+expect_rc 1 "x v7 stream with v6 metadata"
+expect_absent "$WORK/out-bad-v7asv6" "x v7 stream with v6 metadata no dest"
+python3 -I "$WORK/mutate_v2.py" "$RUN/v6-m3.llyc" "$WORK/bad-v6asm6.llyc" params 'minlen=512,align=16,block=8388608,digest=off' || fail "mutate v6 as m6"
+run t "$WORK/bad-v6asm6.llyc"
+expect_rc 1 "t v6 stream with m6 metadata"
+expect_stderr_has "OSREP" "t v6 stream with m6 metadata message"
+run x -o "$WORK/out-bad-v6asm6" "$WORK/bad-v6asm6.llyc"
+expect_rc 1 "x v6 stream with m6 metadata"
+expect_absent "$WORK/out-bad-v6asm6" "x v6 stream with m6 metadata no dest"
+
 # Crafted SREP-filter container: list/info work, decode needs the driver.
 python3 -I "$WORK/mutate_v2.py" "$RUN/base-filtered.llyc" "$WORK/fake-srep-filter.llyc" setfilter '2|-m3|SREP 3.93a' || fail "mutate srep filter"
 run list "$WORK/fake-srep-filter.llyc"
@@ -734,6 +883,57 @@ else
   kill -TERM "$CPID" 2>/dev/null
   wait "$CPID" 2>/dev/null
   fail "srep cancellation probe marker never appeared"
+fi
+
+# --- SREP shared library driver (optional fake/real libsrep) ---------------
+# Bogus .so/.dll path: clean load error, no output, no temps.
+echo 'not a shared library' > "$WORK/bogus.so"
+run a --srep --srep-path="$WORK/bogus.so" "$RUN/text.txt" -o "$WORK/boguslib.llyc"
+expect_rc 1 "srep bogus library path"
+expect_stderr_has "SREP" "srep bogus library message"
+expect_absent "$WORK/boguslib.llyc" "srep bogus library no output"
+expect_no_temps "srep bogus library"
+run a --srep --srep-path=/nonexistent/libsrep.so "$RUN/text.txt" -o "$WORK/misslib.llyc"
+expect_rc 1 "srep missing library path"
+expect_stderr_has "SREP driver not found" "srep missing library message"
+expect_absent "$WORK/misslib.llyc" "srep missing library no output"
+
+SREP_LIB="${LOLY_TEST_SREP_LIB:-}"
+if [ -n "$SREP_LIB" ] && [ -f "$SREP_LIB" ]; then
+  echo "srep_smoke: using SREP library $SREP_LIB"
+  run a --srep --srep-path="$SREP_LIB" "$RUN/text.txt" -o "$WORK/lib-text.llyc"
+  expect_rc 0 "srep lib a text"
+  expect_container_magic "$WORK/lib-text.llyc" "srep lib container magic"
+  run list "$WORK/lib-text.llyc"
+  expect_rc 0 "srep lib list"
+  expect_stdout_has "filter srep" "srep lib list filter"
+  run info "$WORK/lib-text.llyc"
+  expect_rc 0 "srep lib info"
+  expect_stdout_has "filter_params: -m3" "srep lib info params"
+  expect_stdout_has "filter_version: SREP " "srep lib info version"
+  run t --srep-path="$SREP_LIB" "$WORK/lib-text.llyc"
+  expect_rc 0 "srep lib t"
+  run x -q --srep-path="$SREP_LIB" -o "$WORK/out-lib-text" "$WORK/lib-text.llyc"
+  expect_rc 0 "srep lib x"
+  expect_cmp "$RUN/text.txt" "$WORK/out-lib-text/text.txt" "srep lib x content"
+  run a --srep --srep-path="$SREP_LIB" --srep="-m3 -l64 -c64" "$RUN/rep.bin" -o "$WORK/lib-custom.llyc"
+  expect_rc 0 "srep lib custom a"
+  run x -q --srep-path="$SREP_LIB" -o "$WORK/out-lib-custom" "$WORK/lib-custom.llyc"
+  expect_rc 0 "srep lib custom x"
+  expect_cmp "$RUN/rep.bin" "$WORK/out-lib-custom/rep.bin" "srep lib custom content"
+  # library auto-discovery: libsrep.so next to loly is preferred over PATH
+  mkdir -p "$WORK/loly-lib"
+  cp "$BIN" "$WORK/loly-lib/loly"
+  ln -s "$SREP_LIB" "$WORK/loly-lib/libsrep.so"
+  PATH=/usr/bin:/bin TMPDIR="$TMPD" "$WORK/loly-lib/loly" a --srep -q "$RUN/text.txt" -o "$WORK/autolib.llyc" >"$OUT" 2>"$ERR"
+  RC=$?
+  expect_rc 0 "srep lib discovery next to loly"
+  PATH=/usr/bin:/bin TMPDIR="$TMPD" "$WORK/loly-lib/loly" t "$WORK/autolib.llyc" >"$OUT" 2>"$ERR"
+  RC=$?
+  expect_rc 0 "srep lib discovery decode"
+  expect_no_temps "srep lib roundtrip"
+else
+  echo "srep_smoke: SREP shared-library roundtrip skipped (set LOLY_TEST_SREP_LIB=/path/libsrep.so)" >&2
 fi
 
 # --- optional real SREP roundtrip ----------------------------------------

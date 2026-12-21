@@ -26,12 +26,32 @@ type
   TFilterProgressProc = procedure(User: Pointer; PassIndex, PassCount: LongWord;
     Done, Total: QWord);
 
+  { Parsed OSREP filter parameters. Mode 6 is the embedded -m6/v7 method
+    (also the default and the meaning of old containers without a mode key);
+    modes 0..5 are the v6 methods (-m0..-m5/-mx). }
+  TOsrepParams = record
+    Mode: Integer;
+    MinLen: LongWord;
+    Align: LongWord;       { m6 only }
+    BlockSize: LongWord;
+    Digest: Boolean;
+    Stride: LongWord;      { v6 only }
+    ChainDepth: LongWord;  { v6 only }
+    Threads: LongInt;      { v6 only }
+    Seed: QWord;           { v6 only }
+    Dup: Boolean;          { v6 only: -dup pre-pass (implicit for m1/m2) }
+  end;
+
 function FilterName(kind: LongWord): string;
 function OsrepVersionString: string;
 
 procedure DefaultOsrepParams(out Params: TOsrepM6Params; out Canonical: string);
 function FormatOsrepParams(const P: TOsrepM6Params): string;
 function ParseOsrepParams(const spec: string; out Params: TOsrepM6Params;
+  out Canonical: string; out errMsg: string): Boolean;
+procedure DefaultOsrepFilterParams(out P: TOsrepParams; Mode: Integer);
+function FormatOsrepFilterParams(const P: TOsrepParams): string;
+function ParseOsrepFilterParams(const spec: string; out P: TOsrepParams;
   out Canonical: string; out errMsg: string): Boolean;
 function ParseSrepParams(const spec: string; out Canonical: string;
   out errMsg: string): Boolean;
@@ -63,7 +83,8 @@ function FilterDecodeCap(const filter: TFilterInfo; origSize: QWord;
 implementation
 
 uses
-  Classes, ctypes, loly_util, loly_sys, osrep_format
+  Classes, ctypes, loly_util, loly_sys, osrep_format, osrep_encoder,
+  osrep_decoder, osrep_dedup, dynlibs
   {$ifdef UNIX}, BaseUnix {$endif}
   {$ifdef WINDOWS}, Windows {$endif};
 
@@ -71,6 +92,14 @@ const
   SREP_ERR_READ_CAP = 65536;
   SREP_ERR_TAIL_CAP = 512;
   SREP_SAFE_OVERHEAD_MIN = QWord(1024) * 1024;
+  OSREP_V6_MINLEN_DEFAULT = 4;
+  OSREP_V6_MINLEN_MIN = 4;
+  OSREP_V6_BLOCK_MIN = 4096;
+
+type
+  TSrepRunFn = function(argc: LongInt; argv: PPAnsiChar; in_handle,
+    out_handle, err_handle: PtrInt): LongInt; cdecl;
+  TSrepVersionFn = function: PAnsiChar; cdecl;
 
 var
   GSrepProbePath: string = '';
@@ -78,6 +107,11 @@ var
   GSrepProbeValid: Boolean = False;
   GSrepWarnedPath: string = '';
   GTempSeq: QWord = 0;
+  GSrepLibPath: string = '';
+  GSrepLibHandle: TLibHandle = NilHandle;
+  GSrepLibRun: TSrepRunFn = nil;
+  GSrepLibVersionFn: TSrepVersionFn = nil;
+  GSrepLibValid: Boolean = False;
 
 function FilterName(kind: LongWord): string;
 begin
@@ -130,25 +164,78 @@ begin
   Result := True;
 end;
 
-function ParseOsrepParams(const spec: string; out Params: TOsrepM6Params;
-  out Canonical: string; out errMsg: string): Boolean;
+function ParseOsrepBoolWord(const val: string; out b: Boolean): Boolean;
 var
-  rest, item, key, val, low: string;
-  p, start, eqPos: Integer;
-  u: QWord;
-  b: Boolean;
+  low: string;
+begin
+  low := LowerCase(val);
+  if (low = 'on') or (low = '1') or (low = 'true') or (low = 'yes') then
+  begin
+    b := True;
+    Result := True;
+  end
+  else if (low = 'off') or (low = '0') or (low = 'false') or
+          (low = 'no') then
+  begin
+    b := False;
+    Result := True;
+  end
+  else
+    Result := False;
+end;
+
+function ParseOsrepModeWord(const val: string; out mode: Integer): Boolean;
+var
+  low: string;
 begin
   Result := False;
+  mode := 0;
+  low := LowerCase(Trim(val));
+  if low = 'mx' then
+  begin
+    mode := 5;
+    Result := True;
+    Exit;
+  end;
+  if (Length(low) = 2) and (low[1] = 'm') and (low[2] in ['0'..'6']) then
+  begin
+    mode := Ord(low[2]) - Ord('0');
+    Result := True;
+    Exit;
+  end;
+  { srep spellings -m0f..-m5o name a container kind that OSREP's v6 has
+    only one of; they map to the same method. }
+  if (Length(low) = 3) and (low[1] = 'm') and (low[2] in ['0'..'5']) and
+     (low[3] in ['f', 'o']) then
+  begin
+    mode := Ord(low[2]) - Ord('0');
+    Result := True;
+  end;
+end;
+
+type
+  TOsrepParamItem = record
+    Key, Val: string;
+  end;
+  TOsrepParamItems = array of TOsrepParamItem;
+
+function SplitOsrepParamItems(const spec: string; out items: TOsrepParamItems;
+  out errMsg: string): Boolean;
+var
+  rest, item, key, val: string;
+  p, start, eqPos, n: Integer;
+begin
+  Result := False;
+  items := nil;
   errMsg := '';
-  Canonical := '';
-  OsrepM6ParamsDefault(Params);
   if Trim(spec) = '' then
   begin
     errMsg := 'empty parameter list';
     Exit;
   end;
-  start := 1;
   rest := spec;
+  start := 1;
+  n := 0;
   while start <= Length(rest) + 1 do
   begin
     p := start;
@@ -173,19 +260,137 @@ begin
       errMsg := 'missing value for "' + key + '"';
       Exit;
     end;
-    if (key = 'minlen') or (key = 'l') then
+    if n >= Length(items) then SetLength(items, n + 8);
+    items[n].Key := key;
+    items[n].Val := val;
+    Inc(n);
+    if p > Length(rest) then Break;
+  end;
+  SetLength(items, n);
+  Result := True;
+end;
+
+procedure DefaultOsrepFilterParams(out P: TOsrepParams; Mode: Integer);
+begin
+  P.Mode := Mode;
+  P.Align := OSREP_M6_ALIGN_DEFAULT;
+  P.BlockSize := OSREP_M6_BLOCK_DEFAULT;
+  P.Stride := 1;
+  P.ChainDepth := 16;
+  P.Threads := 0;
+  P.Seed := 0;
+  if Mode = 6 then
+  begin
+    P.MinLen := OSREP_M6_MINLEN_DEFAULT;
+    P.Digest := False;
+    P.Dup := False;
+  end
+  else
+  begin
+    P.MinLen := OSREP_V6_MINLEN_DEFAULT;
+    P.Digest := True;
+    P.Dup := Mode in [1, 2];
+  end;
+end;
+
+function FormatOsrepFilterParams(const P: TOsrepParams): string;
+var
+  d, dupText: string;
+begin
+  if P.Digest then d := 'on' else d := 'off';
+  if P.Mode = 6 then
+    Result := 'minlen=' + IntToStr(P.MinLen) +
+      ',align=' + IntToStr(P.Align) +
+      ',block=' + IntToStr(P.BlockSize) +
+      ',digest=' + d
+  else
+  begin
+    if P.Dup then dupText := 'on' else dupText := 'off';
+    Result := 'mode=m' + IntToStr(P.Mode) +
+      ',minlen=' + IntToStr(P.MinLen) +
+      ',block=' + IntToStr(P.BlockSize) +
+      ',digest=' + d +
+      ',stride=' + IntToStr(P.Stride) +
+      ',chain=' + IntToStr(P.ChainDepth) +
+      ',threads=' + IntToStr(P.Threads) +
+      ',seed=' + IntToStr(P.Seed) +
+      ',dup=' + dupText;
+  end;
+end;
+
+function ParseOsrepFilterParams(const spec: string; out P: TOsrepParams;
+  out Canonical: string; out errMsg: string): Boolean;
+var
+  items: TOsrepParamItems;
+  i, mode, newMode: Integer;
+  key, val: string;
+  u: QWord;
+  b: Boolean;
+  modeSeen: Boolean;
+  M6: TOsrepM6Params;
+  minBlockQ: QWord;
+begin
+  Result := False;
+  errMsg := '';
+  Canonical := '';
+  FillChar(P, SizeOf(P), 0);
+  if not SplitOsrepParamItems(spec, items, errMsg) then Exit;
+  mode := 6;
+  modeSeen := False;
+  for i := 0 to High(items) do
+  begin
+    key := items[i].Key;
+    if (key = 'mode') or (key = 'method') then
     begin
-      if (not ParseStrictUInt(val, u)) or (u < OSREP_M6_MINLEN_MIN) or
-         (u > OSREP_M6_MINLEN_MAX) then
+      if not ParseOsrepModeWord(items[i].Val, newMode) then
       begin
-        errMsg := 'minlen must be ' + IntToStr(OSREP_M6_MINLEN_MIN) + '..' +
+        errMsg := 'mode must be m0..m6 or mx, not "' + items[i].Val + '"';
+        Exit;
+      end;
+      if modeSeen and (newMode <> mode) then
+      begin
+        errMsg := 'conflicting mode values';
+        Exit;
+      end;
+      mode := newMode;
+      modeSeen := True;
+    end;
+  end;
+  DefaultOsrepFilterParams(P, mode);
+  for i := 0 to High(items) do
+  begin
+    key := items[i].Key;
+    val := items[i].Val;
+    if (key = 'mode') or (key = 'method') then
+      Continue
+    else if (key = 'minlen') or (key = 'l') then
+    begin
+      if mode = 6 then
+      begin
+        if (not ParseStrictUInt(val, u)) or (u < OSREP_M6_MINLEN_MIN) or
+           (u > OSREP_M6_MINLEN_MAX) then
+        begin
+          errMsg := 'minlen must be ' + IntToStr(OSREP_M6_MINLEN_MIN) + '..' +
+            IntToStr(OSREP_M6_MINLEN_MAX) + ', not "' + val + '"';
+          Exit;
+        end;
+      end
+      else if (not ParseStrictUInt(val, u)) or (u < OSREP_V6_MINLEN_MIN) or
+              (u > OSREP_M6_MINLEN_MAX) then
+      begin
+        errMsg := 'minlen must be ' + IntToStr(OSREP_V6_MINLEN_MIN) + '..' +
           IntToStr(OSREP_M6_MINLEN_MAX) + ', not "' + val + '"';
         Exit;
       end;
-      Params.MinLen := LongWord(u);
+      P.MinLen := LongWord(u);
     end
     else if (key = 'align') or (key = 'a') then
     begin
+      if mode <> 6 then
+      begin
+        errMsg := 'align is only supported for mode=m6';
+        Exit;
+      end;
       if (not ParseStrictUInt(val, u)) or (u < 1) or
          (u > OSREP_M6_ALIGN_MAX) then
       begin
@@ -193,47 +398,155 @@ begin
           ', not "' + val + '"';
         Exit;
       end;
-      Params.Align := LongWord(u);
+      P.Align := LongWord(u);
     end
     else if (key = 'block') or (key = 'blocksize') or (key = 'b') then
     begin
-      if (not ParseSize(val, u)) or (u < OSREP_M6_BLOCK_MIN) or
+      if mode = 6 then minBlockQ := OSREP_M6_BLOCK_MIN
+      else minBlockQ := OSREP_V6_BLOCK_MIN;
+      if (not ParseSize(val, u)) or (u < minBlockQ) or
          (u > OSREP_M6_BLOCK_MAX) then
       begin
-        errMsg := 'block must be ' + FormatSize(OSREP_M6_BLOCK_MIN) + '..' +
+        errMsg := 'block must be ' + FormatSize(minBlockQ) + '..' +
           FormatSize(OSREP_M6_BLOCK_MAX) + ', not "' + val + '"';
         Exit;
       end;
-      Params.BlockSize := LongWord(u);
+      P.BlockSize := LongWord(u);
     end
     else if (key = 'digest') or (key = 'hash') then
     begin
-      low := LowerCase(val);
-      if (low = 'on') or (low = '1') or (low = 'true') or (low = 'yes') then
-        b := True
-      else if (low = 'off') or (low = '0') or (low = 'false') or
-              (low = 'no') then
-        b := False
-      else
+      if not ParseOsrepBoolWord(val, b) then
       begin
         errMsg := 'digest must be on or off, not "' + val + '"';
         Exit;
       end;
-      Params.Digest := b;
+      P.Digest := b;
+    end
+    else if key = 'stride' then
+    begin
+      if mode = 6 then
+      begin
+        errMsg := 'stride is only supported for mode=m0..m5';
+        Exit;
+      end;
+      if (not ParseStrictUInt(val, u)) or (u < 1) or
+         (u > QWord(High(LongWord))) then
+      begin
+        errMsg := 'stride must be 1..' + IntToStr(High(LongWord)) +
+          ', not "' + val + '"';
+        Exit;
+      end;
+      P.Stride := LongWord(u);
+    end
+    else if key = 'chain' then
+    begin
+      if mode = 6 then
+      begin
+        errMsg := 'chain is only supported for mode=m0..m5';
+        Exit;
+      end;
+      if (not ParseStrictUInt(val, u)) or (u < 1) or
+         (u > QWord(High(LongWord))) then
+      begin
+        errMsg := 'chain must be 1..' + IntToStr(High(LongWord)) +
+          ', not "' + val + '"';
+        Exit;
+      end;
+      P.ChainDepth := LongWord(u);
+    end
+    else if key = 'threads' then
+    begin
+      if mode = 6 then
+      begin
+        errMsg := 'threads is only supported for mode=m0..m5';
+        Exit;
+      end;
+      if (not ParseStrictUInt(val, u)) or (u > 64) then
+      begin
+        errMsg := 'threads must be 0..64, not "' + val + '"';
+        Exit;
+      end;
+      P.Threads := LongInt(u);
+    end
+    else if key = 'seed' then
+    begin
+      if mode = 6 then
+      begin
+        errMsg := 'seed is only supported for mode=m0..m5';
+        Exit;
+      end;
+      if not ParseStrictUInt(val, u) then
+      begin
+        errMsg := 'seed must be an unsigned decimal number, not "' + val + '"';
+        Exit;
+      end;
+      P.Seed := u;
+    end
+    else if key = 'dup' then
+    begin
+      if mode = 6 then
+      begin
+        errMsg := 'dup is only supported for mode=m0..m5';
+        Exit;
+      end;
+      if not ParseOsrepBoolWord(val, b) then
+      begin
+        errMsg := 'dup must be on or off, not "' + val + '"';
+        Exit;
+      end;
+      if (mode in [1, 2]) and (not b) then
+      begin
+        errMsg := 'dup=off is not valid for mode=m' + IntToStr(mode) +
+          ' (dedup is implicit)';
+        Exit;
+      end;
+      if mode in [1, 2] then b := True;
+      P.Dup := b;
     end
     else
     begin
       errMsg := 'unknown OSREP parameter "' + key + '"';
       Exit;
     end;
-    if p > Length(rest) then Break;
   end;
-  if OsrepM6Check(Params) <> OSREP_M6_OK then
+  if mode = 6 then
   begin
-    errMsg := 'invalid OSREP parameters: ' + OsrepM6ErrorText(
-      OsrepM6Check(Params));
+    M6.MinLen := P.MinLen;
+    M6.Align := P.Align;
+    M6.BlockSize := P.BlockSize;
+    M6.Threads := 1;
+    M6.Digest := P.Digest;
+    if OsrepM6Check(M6) <> OSREP_M6_OK then
+    begin
+      errMsg := 'invalid OSREP parameters: ' + OsrepM6ErrorText(
+        OsrepM6Check(M6));
+      Exit;
+    end;
+  end;
+  Canonical := FormatOsrepFilterParams(P);
+  Result := True;
+end;
+
+function ParseOsrepParams(const spec: string; out Params: TOsrepM6Params;
+  out Canonical: string; out errMsg: string): Boolean;
+var
+  P: TOsrepParams;
+  canon: string;
+begin
+  Result := False;
+  errMsg := '';
+  Canonical := '';
+  if not ParseOsrepFilterParams(spec, P, canon, errMsg) then Exit;
+  if P.Mode <> 6 then
+  begin
+    errMsg := 'mode=m' + IntToStr(P.Mode) + ' is not valid here';
     Exit;
   end;
+  Params.MinLen := P.MinLen;
+  Params.Align := P.Align;
+  Params.BlockSize := P.BlockSize;
+  Params.Threads := 1;
+  Params.Digest := P.Digest;
   Canonical := FormatOsrepParams(Params);
   Result := True;
 end;
@@ -365,10 +678,31 @@ begin
   Result := True;
 end;
 
-function FindInPath(const name: string; out found: string): Boolean;
+function IsSrepLibraryPath(const path: string): Boolean;
+var
+  name: string;
+begin
+  Result := False;
+  if path = '' then Exit;
+  name := LowerCase(ExtractFileName(path));
+  {$ifdef WINDOWS}
+  if (Copy(name, Length(name) - 3, 4) = '.dll') or
+     (Pos('.dll.', name) > 0) then
+    Result := True;
+  {$else}
+  if (Copy(name, Length(name) - 2, 3) = '.so') or
+     (Pos('.so.', name) > 0) or
+     (Copy(name, Length(name) - 5, 6) = '.dylib') then
+    Result := True;
+  {$endif}
+end;
+
+function FindInPathKind(const name: string; needExec: Boolean;
+  out found: string): Boolean;
 var
   pathEnv, dir, cand, sep: string;
   p: Integer;
+  ok: Boolean;
 begin
   Result := False;
   found := '';
@@ -386,7 +720,11 @@ begin
     Inc(p);
     if dir = '' then Continue;
     cand := JoinPath(dir, name);
-    if IsExecutableFile(cand) then
+    if needExec then
+      ok := IsExecutableFile(cand)
+    else
+      ok := EntryIsRegularFollowing(cand);
+    if ok then
     begin
       found := ExpandFileName(cand);
       Result := True;
@@ -399,43 +737,70 @@ function ResolveSrepDriver(explicitPath: string; out resolvedPath: string;
   out errMsg: string): Boolean;
 var
   exeDir: string;
-  names: array of string;
+  libNames, exeNames: array of string;
   i: Integer;
   cand: string;
+  wantExec, bare: Boolean;
 begin
   Result := False;
   resolvedPath := '';
   errMsg := '';
   if explicitPath <> '' then
   begin
-    if (Pos('/', explicitPath) = 0) and (Pos('\', explicitPath) = 0) then
+    bare := (Pos('/', explicitPath) = 0) and (Pos('\', explicitPath) = 0);
+    wantExec := not IsSrepLibraryPath(explicitPath);
+    if bare then
     begin
-      if FindInPath(explicitPath, resolvedPath) then
+      if FindInPathKind(explicitPath, wantExec, resolvedPath) then
       begin
         Result := True;
         Exit;
       end;
     end
-    else if IsExecutableFile(explicitPath) then
+    else
     begin
-      resolvedPath := ExpandFileName(explicitPath);
-      Result := True;
-      Exit;
+      if wantExec then
+      begin
+        if IsExecutableFile(explicitPath) then
+        begin
+          resolvedPath := ExpandFileName(explicitPath);
+          Result := True;
+          Exit;
+        end;
+      end
+      else if EntryIsRegularFollowing(explicitPath) then
+      begin
+        resolvedPath := ExpandFileName(explicitPath);
+        Result := True;
+        Exit;
+      end;
     end;
     errMsg := 'SREP driver not found or not executable: ' + explicitPath;
     Exit;
   end;
   {$ifdef WINDOWS}
-  names := ['srep64.exe', 'srep.exe', 'srep64', 'srep'];
+  libNames := ['srep.dll', 'srep64.dll', 'srep-x86.dll'];
+  exeNames := ['srep64.exe', 'srep.exe', 'srep64', 'srep'];
   {$else}
-  names := ['srep64', 'srep', 'srep64.exe', 'srep.exe'];
+  libNames := ['libsrep.so', 'libsrep64.so', 'libsrep32.so'];
+  exeNames := ['srep64', 'srep', 'srep64.exe', 'srep.exe'];
   {$endif}
   exeDir := ExtractFileDir(ExpandFileName(ParamStr(0)));
   if exeDir <> '' then
   begin
-    for i := 0 to Length(names) - 1 do
+    for i := 0 to Length(libNames) - 1 do
     begin
-      cand := JoinPath(exeDir, names[i]);
+      cand := JoinPath(exeDir, libNames[i]);
+      if EntryIsRegularFollowing(cand) then
+      begin
+        resolvedPath := cand;
+        Result := True;
+        Exit;
+      end;
+    end;
+    for i := 0 to Length(exeNames) - 1 do
+    begin
+      cand := JoinPath(exeDir, exeNames[i]);
       if IsExecutableFile(cand) then
       begin
         resolvedPath := cand;
@@ -444,14 +809,21 @@ begin
       end;
     end;
   end;
-  for i := 0 to Length(names) - 1 do
-    if FindInPath(names[i], resolvedPath) then
+  for i := 0 to Length(libNames) - 1 do
+    if FindInPathKind(libNames[i], False, resolvedPath) then
+    begin
+      Result := True;
+      Exit;
+    end;
+  for i := 0 to Length(exeNames) - 1 do
+    if FindInPathKind(exeNames[i], True, resolvedPath) then
     begin
       Result := True;
       Exit;
     end;
   errMsg := 'SREP driver not found: install SREP 3.94 or newer as ' +
-    'srep64/srep(.exe) next to loly or in PATH, or pass --srep-path=PATH';
+    'srep64/srep(.exe) or libsrep.so/srep.dll next to loly or in PATH, ' +
+    'or pass --srep-path=PATH';
 end;
 
 function TailText(const s: string): string;
@@ -700,8 +1072,8 @@ end;
 
 {$ifdef UNIX}
 function SpawnCapture(const exe: string; const args: array of string;
-  const workDir, errPath: string; out exitCode: cint;
-  out errMsg: string): Boolean;
+  const workDir, errPath: string; Progress: TFilterProgressProc; User: Pointer;
+  out exitCode: cint; out errMsg: string): Boolean;
 var
   argStrs: array of AnsiString;
   argv: array of PChar;
@@ -799,6 +1171,8 @@ begin
       Exit;
     end;
     Inc(waited);
+    if Assigned(Progress) and ((waited mod 25) = 0) then
+      Progress(User, 0, 0, 0, 0);
     Sleep(20);
   end;
 end;
@@ -880,11 +1254,11 @@ begin
 end;
 
 function SpawnCapture(const exe: string; const args: array of string;
-  const workDir, errPath: string; out exitCode: cint;
-  out errMsg: string): Boolean;
+  const workDir, errPath: string; Progress: TFilterProgressProc; User: Pointer;
+  out exitCode: cint; out errMsg: string): Boolean;
 var
   cmdW, workW, errW, nulW: UnicodeString;
-  i: Integer;
+  i, waited: Integer;
   sa: TSecurityAttributes;
   si: TStartupInfoW;
   pi: TProcessInformation;
@@ -895,6 +1269,7 @@ begin
   Result := False;
   exitCode := -1;
   errMsg := '';
+  waited := 0;
   cmdW := WinQuoteArg(exe);
   for i := 0 to Length(args) - 1 do
     cmdW := cmdW + ' ' + WinQuoteArg(args[i]);
@@ -971,6 +1346,9 @@ begin
       exitCode := -1;
       Exit;
     end;
+    Inc(waited);
+    if Assigned(Progress) and ((waited mod 10) = 0) then
+      Progress(User, 0, 0, 0, 0);
   end;
   code := 0;
   if not GetExitCodeProcess(pi.hProcess, code) then
@@ -988,19 +1366,182 @@ begin
 end;
 {$endif}
 
+function SrepLibVersionText(const raw: string): string;
+var
+  t, tok: string;
+begin
+  t := Trim(TailText(raw));
+  tok := ExtractSrepVersionToken(t);
+  if tok <> '' then
+    Result := 'SREP ' + tok
+  else if t <> '' then
+    Result := Copy(t, 1, 200)
+  else
+    Result := 'SREP unknown';
+end;
+
+function LoadSrepLibrary(const path: string; out errMsg: string): Boolean;
+var
+  h: TLibHandle;
+  pRun, pVer: Pointer;
+begin
+  Result := False;
+  errMsg := '';
+  if GSrepLibValid and (GSrepLibPath = path) then Exit(True);
+  if (GSrepLibPath <> '') and (GSrepLibPath <> path) then
+  begin
+    if GSrepLibHandle <> NilHandle then
+      dynlibs.UnloadLibrary(GSrepLibHandle);
+    GSrepLibHandle := NilHandle;
+    GSrepLibPath := '';
+    GSrepLibRun := nil;
+    GSrepLibVersionFn := nil;
+    GSrepLibValid := False;
+  end;
+  {$ifdef WINDOWS}
+  h := dynlibs.LoadLibrary(Utf8ToWide(path));
+  {$else}
+  h := dynlibs.LoadLibrary(RawByteString(path));
+  {$endif}
+  if h = NilHandle then
+  begin
+    errMsg := 'cannot load SREP library ' + path + ': ' +
+      TailText(dynlibs.GetLoadErrorStr);
+    Exit;
+  end;
+  pRun := dynlibs.GetProcedureAddress(h, 'srep_run');
+  pVer := dynlibs.GetProcedureAddress(h, 'srep_version');
+  if (pRun = nil) or (pVer = nil) then
+  begin
+    dynlibs.UnloadLibrary(h);
+    errMsg := 'SREP library ' + path +
+      ' does not export srep_run/srep_version';
+    Exit;
+  end;
+  GSrepLibHandle := h;
+  GSrepLibRun := TSrepRunFn(pRun);
+  GSrepLibVersionFn := TSrepVersionFn(pVer);
+  GSrepLibPath := path;
+  GSrepLibValid := True;
+  Result := True;
+end;
+
+function RunSrepLibrary(const args: array of string; const workDir,
+  errPath: string; out exitCode: cint; out errMsg: string): Boolean;
+var
+  argStrs: array of AnsiString;
+  argv: array of PAnsiChar;
+  i, n: Integer;
+  {$ifdef WINDOWS}
+  inH, outH, errH: THandle;
+  nulW, errW: UnicodeString;
+  code: DWORD;
+  {$else}
+  inFd, outFd, errFd: cint;
+  {$endif}
+begin
+  Result := False;
+  exitCode := -1;
+  errMsg := '';
+  if (not GSrepLibValid) or (GSrepLibRun = nil) then
+  begin
+    errMsg := 'SREP library is not loaded';
+    Exit;
+  end;
+  n := Length(args) + 1;
+  SetLength(argStrs, n);
+  SetLength(argv, n + 1);
+  argStrs[0] := 'srep';
+  for i := 0 to Length(args) - 1 do
+    argStrs[i + 1] := args[i];
+  for i := 0 to n - 1 do
+    argv[i] := PAnsiChar(argStrs[i]);
+  argv[n] := nil;
+  {$ifdef WINDOWS}
+  nulW := 'NUL';
+  inH := CreateFileW(PWideChar(nulW), GENERIC_READ,
+    FILE_SHARE_READ or FILE_SHARE_WRITE, nil, OPEN_EXISTING, 0, 0);
+  if inH = INVALID_HANDLE_VALUE then
+  begin
+    errMsg := 'cannot open NUL for SREP library: ' +
+      SysErrorMessage(GetLastError);
+    Exit;
+  end;
+  outH := CreateFileW(PWideChar(nulW), GENERIC_WRITE,
+    FILE_SHARE_READ or FILE_SHARE_WRITE, nil, OPEN_EXISTING, 0, 0);
+  if outH = INVALID_HANDLE_VALUE then
+  begin
+    code := GetLastError;
+    CloseHandle(inH);
+    errMsg := 'cannot open NUL for SREP library: ' + SysErrorMessage(code);
+    Exit;
+  end;
+  errW := WinPathW(errPath);
+  errH := CreateFileW(PWideChar(errW), GENERIC_WRITE,
+    FILE_SHARE_READ or FILE_SHARE_WRITE, nil, CREATE_ALWAYS,
+    FILE_ATTRIBUTE_NORMAL, 0);
+  if errH = INVALID_HANDLE_VALUE then
+  begin
+    code := GetLastError;
+    CloseHandle(inH);
+    CloseHandle(outH);
+    errMsg := 'cannot create SREP library stderr capture: ' +
+      SysErrorMessage(code);
+    Exit;
+  end;
+  exitCode := cint(GSrepLibRun(LongInt(n), @argv[0], PtrInt(inH),
+    PtrInt(outH), PtrInt(errH)));
+  {$else}
+  inFd := fpOpen('/dev/null', O_RDONLY);
+  outFd := fpOpen('/dev/null', O_WRONLY);
+  errFd := fpOpen(PChar(errPath), O_WRONLY or O_CREAT or O_TRUNC, &666);
+  if (inFd < 0) or (outFd < 0) or (errFd < 0) then
+  begin
+    if inFd >= 0 then fpClose(inFd);
+    if outFd >= 0 then fpClose(outFd);
+    if errFd >= 0 then fpClose(errFd);
+    errMsg := 'cannot open SREP library handles';
+    Exit;
+  end;
+  exitCode := cint(GSrepLibRun(LongInt(n), @argv[0], PtrInt(inFd),
+    PtrInt(outFd), PtrInt(errFd)));
+  {$endif}
+  Result := True;
+end;
+
 function EnsureSrepReady(explicitPath: string; out resolvedPath: string;
   out versionText: string; out errMsg: string): Boolean;
 var
-  workDir, inPath, outPath, errPath, errText, tok: string;
+  workDir, inPath, outPath, errPath, errText, tok, rawVer: string;
   exitCode: cint;
   old: Boolean;
+  p: PAnsiChar;
 begin
   Result := False;
   resolvedPath := '';
   versionText := '';
   errMsg := '';
   if not ResolveSrepDriver(explicitPath, resolvedPath, errMsg) then Exit;
-  if GSrepProbeValid and (GSrepProbePath = resolvedPath) then
+  if IsSrepLibraryPath(resolvedPath) then
+  begin
+    if not LoadSrepLibrary(resolvedPath, errMsg) then Exit;
+    if GSrepProbeValid and (GSrepProbePath = resolvedPath) then
+      versionText := GSrepProbeVersion
+    else
+    begin
+      rawVer := '';
+      if Assigned(GSrepLibVersionFn) then
+      begin
+        p := GSrepLibVersionFn();
+        if p <> nil then rawVer := string(AnsiString(p));
+      end;
+      versionText := SrepLibVersionText(rawVer);
+      GSrepProbePath := resolvedPath;
+      GSrepProbeVersion := versionText;
+      GSrepProbeValid := True;
+    end;
+  end
+  else if GSrepProbeValid and (GSrepProbePath = resolvedPath) then
     versionText := GSrepProbeVersion
   else
   begin
@@ -1011,7 +1552,7 @@ begin
       errPath := JoinPath(workDir, 'probe-err.txt');
       if not WriteTempFile(inPath, '', errMsg) then Exit;
       if not SpawnCapture(resolvedPath, [inPath, outPath], workDir, errPath,
-        exitCode, errMsg) then Exit;
+        nil, nil, exitCode, errMsg) then Exit;
       ReadErrText(errPath, 8192, errText, errMsg);
       errMsg := '';
       tok := ExtractSrepVersionToken(errText);
@@ -1048,7 +1589,8 @@ begin
 end;
 
 function SrepTransform(exe, workDir, params, input: string; decode: Boolean;
-  expectedSize: QWord; out output, errMsg: string): Boolean;
+  expectedSize: QWord; Progress: TFilterProgressProc; User: Pointer;
+  out output, errMsg: string): Boolean;
 var
   inPath, outPath, errPath, errText, tok: string;
   args: array of string;
@@ -1082,7 +1624,17 @@ begin
     args[Length(toks)] := inPath;
     args[Length(toks) + 1] := outPath;
   end;
-  if not SpawnCapture(exe, args, workDir, errPath, exitCode, errMsg) then
+  if IsSrepLibraryPath(exe) then
+  begin
+    if not RunSrepLibrary(args, workDir, errPath, exitCode, errMsg) then Exit;
+    if StopRequested then
+    begin
+      errMsg := 'interrupted';
+      Exit;
+    end;
+  end
+  else if not SpawnCapture(exe, args, workDir, errPath, Progress, User,
+    exitCode, errMsg) then
     Exit;
   ReadErrText(errPath, SREP_ERR_READ_CAP, errText, errMsg);
   errMsg := '';
@@ -1249,10 +1801,294 @@ begin
   Result := True;
 end;
 
+type
+  TStringReadStream = class(TCustomMemoryStream)
+  public
+    constructor CreateFromString(const s: string);
+    function Write(const Buffer; Count: LongInt): LongInt; override;
+  end;
+  TBytesReadStream = class(TCustomMemoryStream)
+  public
+    constructor CreateFromBytes(const b: TBytes);
+    function Write(const Buffer; Count: LongInt): LongInt; override;
+  end;
+
+constructor TStringReadStream.CreateFromString(const s: string);
+var
+  p: Pointer;
+begin
+  inherited Create;
+  p := nil;
+  if Length(s) > 0 then p := PAnsiChar(s);
+  SetPointer(p, Length(s));
+end;
+
+function TStringReadStream.Write(const Buffer; Count: LongInt): LongInt;
+begin
+  raise EStreamError.Create('read-only stream');
+  Result := 0;
+end;
+
+constructor TBytesReadStream.CreateFromBytes(const b: TBytes);
+var
+  p: Pointer;
+begin
+  inherited Create;
+  p := nil;
+  if Length(b) > 0 then p := @b[0];
+  SetPointer(p, Length(b));
+end;
+
+function TBytesReadStream.Write(const Buffer; Count: LongInt): LongInt;
+begin
+  raise EStreamError.Create('read-only stream');
+  Result := 0;
+end;
+
+function ToOsrepM6Params(const P: TOsrepParams): TOsrepM6Params;
+begin
+  Result.MinLen := P.MinLen;
+  Result.Align := P.Align;
+  Result.BlockSize := P.BlockSize;
+  Result.Threads := 1;
+  Result.Digest := P.Digest;
+end;
+
+function OsrepVarLen64(v: QWord): QWord;
+begin
+  Result := 1;
+  while v >= 128 do
+  begin
+    v := v shr 7;
+    Inc(Result);
+  end;
+end;
+
+function OsrepV6Bound(origSize: QWord; const P: TOsrepParams;
+  out cap: QWord): Boolean;
+var
+  w, blocks, matches, perMatch, recBound, metaBound, overhead,
+    digestPerBlock, metaEntries: QWord;
+begin
+  Result := False;
+  cap := 0;
+  if (P.MinLen < 1) or (P.BlockSize < 1) then Exit;
+  w := OsrepVarLen64(origSize);
+  perMatch := 3 * w + 2;
+  if perMatch = 0 then Exit;
+  matches := origSize div P.MinLen + 1;
+  if matches > High(QWord) div perMatch then Exit;
+  recBound := matches * perMatch;
+  if origSize = 0 then
+    blocks := 0
+  else
+  begin
+    blocks := origSize div P.BlockSize;
+    if (origSize mod P.BlockSize) <> 0 then Inc(blocks);
+  end;
+  if blocks > High(QWord) div 32 then Exit;
+  if P.Digest then digestPerBlock := 16 else digestPerBlock := 0;
+  overhead := 28 + 36 + blocks * (16 + digestPerBlock);
+  if P.Digest then Inc(overhead, 32);
+  metaEntries := origSize div 4096 + 2;
+  if metaEntries > High(QWord) div 12 then Exit;
+  metaBound := 32 + metaEntries * 12;
+  cap := origSize;
+  if cap > High(QWord) - recBound then Exit;
+  Inc(cap, recBound);
+  if cap > High(QWord) - metaBound then Exit;
+  Inc(cap, metaBound);
+  if cap > High(QWord) - overhead then Exit;
+  Inc(cap, overhead);
+  if cap = 0 then cap := 1;
+  Result := True;
+end;
+
+function OsrepEncodeV6Bytes(const input: string; const P: TOsrepParams;
+  out output, errMsg: string): Boolean;
+var
+  Opt: TEncoderOptions;
+  InStream, OutStream: TStream;
+  Data, Meta: TBytes;
+  Dedup: TDedupResult;
+  Chunker: TDedupChunker;
+  useDup: Boolean;
+  sz: QWord;
+begin
+  Result := False;
+  output := '';
+  errMsg := '';
+  Opt := DefaultEncoderOptions;
+  Opt.Method := P.Mode;
+  Opt.MinMatch := P.MinLen;
+  Opt.Align := P.Align;
+  Opt.BlockSize := P.BlockSize;
+  Opt.Stride := P.Stride;
+  Opt.ChainDepth := P.ChainDepth;
+  Opt.Threads := P.Threads;
+  Opt.UseHash := P.Digest;
+  if P.Digest then Opt.Seed := SeedFromNumber(P.Seed) else Opt.Seed := nil;
+  Opt.Progress := nil;
+  useDup := P.Dup or (P.Mode in [1, 2]);
+  InStream := nil;
+  OutStream := nil;
+  try
+    try
+      if useDup then
+      begin
+        SetLength(Data, Length(input));
+        if Length(input) > 0 then
+          Move(PAnsiChar(input)^, Data[0], Length(input));
+        if P.Mode = 1 then Chunker := dcFixedWindow else Chunker := dcOrder1;
+        OsrepCheckCancel;
+        if not BuildDedup(Data, Chunker, Dedup) then
+        begin
+          errMsg := 'OSREP encode failed: dedup failed';
+          Exit;
+        end;
+        Meta := Dedup.Meta;
+        Data := nil;
+        InStream := TBytesReadStream.CreateFromBytes(Dedup.Body);
+        OutStream := TMemoryStream.Create;
+        EncodeToStream(InStream, OutStream, Opt, Meta);
+        OsrepCheckCancel;
+      end
+      else
+      begin
+        InStream := TStringReadStream.CreateFromString(input);
+        OutStream := TMemoryStream.Create;
+        EncodeToStream(InStream, OutStream, Opt, nil);
+      end;
+      sz := QWord(OutStream.Size);
+      if sz > QWord(High(SizeInt)) then
+      begin
+        errMsg := 'OSREP output is too large for this build';
+        output := '';
+        Exit;
+      end;
+      SetLength(output, SizeInt(sz));
+      if sz > 0 then
+        Move(TMemoryStream(OutStream).Memory^, PAnsiChar(output)^, SizeInt(sz));
+      Result := True;
+    except
+      on E: Exception do
+      begin
+        errMsg := 'OSREP encode failed: ' + E.Message;
+        output := '';
+        Result := False;
+      end;
+    end;
+  finally
+    InStream.Free;
+    OutStream.Free;
+  end;
+end;
+
+function IsOsrepV7Stream(const input: string): Boolean;
+begin
+  Result := (Length(input) >= 4) and (input[1] = 'O') and (input[2] = 'S') and
+    (input[3] = 'R') and (input[4] = '7');
+end;
+
+function OsrepDecodeV6Bytes(const input: string; expectedSize: QWord;
+  out output, errMsg: string): Boolean;
+var
+  InS: TStringReadStream;
+  R: TArchiveReader;
+  Info: TArchiveInfo;
+  Data: TBytes;
+  isDup: Boolean;
+begin
+  Result := False;
+  output := '';
+  errMsg := '';
+  InS := TStringReadStream.CreateFromString(input);
+  R := nil;
+  try
+    try
+      R := TArchiveReader.CreateFromStream(InS, False);
+      R.ReadInfo(Info);
+      isDup := (Info.Flags and 1) <> 0;
+      if isDup then
+      begin
+        if Info.OutputSize <> expectedSize then
+        begin
+          errMsg := 'OSREP original size mismatch (expected ' +
+            IntToStr(expectedSize) + ' B, stream declares ' +
+            IntToStr(Info.OutputSize) + ' B)';
+          Exit;
+        end;
+        if Info.OriginalSize > expectedSize then
+        begin
+          errMsg := 'OSREP stream body is larger than the original size';
+          Exit;
+        end;
+      end
+      else if Info.OriginalSize <> expectedSize then
+      begin
+        errMsg := 'OSREP original size mismatch (expected ' +
+          IntToStr(expectedSize) + ' B, stream declares ' +
+          IntToStr(Info.OriginalSize) + ' B)';
+        Exit;
+      end;
+      if expectedSize > QWord(High(SizeInt)) then
+      begin
+        errMsg := 'OSREP output is too large for this build';
+        Exit;
+      end;
+      if expectedSize > 0 then R.MaxOutput := expectedSize
+      else R.MaxOutput := 0;
+      R.DecodeToBytes(Data);
+      if QWord(Length(Data)) <> expectedSize then
+      begin
+        errMsg := 'OSREP decoded size mismatch (expected ' +
+          IntToStr(expectedSize) + ' B, got ' +
+          IntToStr(Length(Data)) + ' B)';
+        output := '';
+        Exit;
+      end;
+      SetLength(output, Length(Data));
+      if Length(Data) > 0 then
+        Move(Data[0], PAnsiChar(output)^, Length(Data));
+      Result := True;
+    except
+      on E: Exception do
+      begin
+        errMsg := 'OSREP decode failed: ' + E.Message;
+        output := '';
+        Result := False;
+      end;
+    end;
+  finally
+    R.Free;
+    InS.Free;
+  end;
+end;
+
+function OsrepDecodeAnyBytes(const input: string; expectedSize: QWord;
+  const P: TOsrepParams; out output, errMsg: string): Boolean;
+begin
+  Result := False;
+  output := '';
+  errMsg := '';
+  if P.Mode = 6 then
+    Result := OsrepDecodeBytes(input, expectedSize, output, errMsg)
+  else
+  begin
+    if IsOsrepV7Stream(input) then
+    begin
+      errMsg := 'OSREP stream is v7 (-m6) but the filter metadata selects ' +
+        'mode=m' + IntToStr(P.Mode);
+      Exit;
+    end;
+    Result := OsrepDecodeV6Bytes(input, expectedSize, output, errMsg);
+  end;
+end;
+
 function MakeOsrepFilter(const spec: string; hasSpec: Boolean;
   out filter: TFilterInfo; out errMsg: string): Boolean;
 var
-  P: TOsrepM6Params;
+  P: TOsrepParams;
   canon: string;
 begin
   Result := False;
@@ -1261,10 +2097,11 @@ begin
   filter.Params := '';
   filter.Version := '';
   if hasSpec then
-    Result := ParseOsrepParams(spec, P, canon, errMsg)
+    Result := ParseOsrepFilterParams(spec, P, canon, errMsg)
   else
   begin
-    DefaultOsrepParams(P, canon);
+    DefaultOsrepFilterParams(P, 6);
+    canon := FormatOsrepFilterParams(P);
     Result := True;
   end;
   if Result then filter.Params := canon;
@@ -1291,7 +2128,8 @@ function ApplyFilterForwardEx(const filter: TFilterInfo; const input: string;
   srepPath: string; Progress: TFilterProgressProc; User: Pointer;
   out output: string; out errMsg: string): Boolean;
 var
-  P: TOsrepM6Params;
+  P: TOsrepParams;
+  M6: TOsrepM6Params;
   canon, resolved, ver, workDir: string;
   ctx: TFilterHookCtx;
   inLen: QWord;
@@ -1308,15 +2146,26 @@ begin
       end;
     FILTER_OSREP:
       begin
-        if not ParseOsrepParams(filter.Params, P, canon, errMsg) then
+        if not ParseOsrepFilterParams(filter.Params, P, canon, errMsg) then
         begin
           errMsg := 'invalid OSREP parameters: ' + errMsg;
           Exit;
         end;
-        if Assigned(Progress) then Progress(User, 1, 3, 0, inLen);
         OsrepHooksInstall(ctx, Progress, User);
         try
-          Result := OsrepEncodeBytes(input, P, output, errMsg);
+          if P.Mode = 6 then
+          begin
+            M6 := ToOsrepM6Params(P);
+            if Assigned(Progress) then Progress(User, 1, 3, 0, inLen);
+            Result := OsrepEncodeBytes(input, M6, output, errMsg);
+          end
+          else
+          begin
+            if Assigned(Progress) then Progress(User, 1, 1, 0, inLen);
+            Result := OsrepEncodeV6Bytes(input, P, output, errMsg);
+            if Result and Assigned(Progress) then
+              Progress(User, 1, 1, inLen, inLen);
+          end;
         finally
           OsrepClearHooks;
         end;
@@ -1328,7 +2177,7 @@ begin
         if not MakeTempDir(workDir, errMsg) then Exit;
         try
           Result := SrepTransform(resolved, workDir, filter.Params, input,
-            False, 0, output, errMsg);
+            False, 0, Progress, User, output, errMsg);
         finally
           DropTempDir(workDir);
         end;
@@ -1348,7 +2197,7 @@ function ApplyFilterInverseEx(const filter: TFilterInfo; const input: string;
   srepPath: string; expectedSize: QWord; Progress: TFilterProgressProc;
   User: Pointer; out output: string; out errMsg: string): Boolean;
 var
-  P: TOsrepM6Params;
+  P: TOsrepParams;
   canon, resolved, ver, workDir: string;
   ctx: TFilterHookCtx;
 begin
@@ -1369,15 +2218,17 @@ begin
       end;
     FILTER_OSREP:
       begin
-        if not ParseOsrepParams(filter.Params, P, canon, errMsg) then
+        if not ParseOsrepFilterParams(filter.Params, P, canon, errMsg) then
         begin
           errMsg := 'invalid OSREP parameters: ' + errMsg;
           Exit;
         end;
-        if Assigned(Progress) then Progress(User, 1, 1, 0, expectedSize);
         OsrepHooksInstall(ctx, Progress, User);
         try
-          Result := OsrepDecodeBytes(input, expectedSize, output, errMsg);
+          if Assigned(Progress) then Progress(User, 1, 1, 0, expectedSize);
+          Result := OsrepDecodeAnyBytes(input, expectedSize, P, output, errMsg);
+          if Result and (P.Mode <> 6) and Assigned(Progress) then
+            Progress(User, 1, 1, expectedSize, expectedSize);
         finally
           OsrepClearHooks;
         end;
@@ -1394,7 +2245,7 @@ begin
         if not MakeTempDir(workDir, errMsg) then Exit;
         try
           Result := SrepTransform(resolved, workDir, filter.Params, input,
-            True, expectedSize, output, errMsg);
+            True, expectedSize, Progress, User, output, errMsg);
         finally
           DropTempDir(workDir);
         end;
@@ -1415,7 +2266,8 @@ end;
 function FilterDecodeCap(const filter: TFilterInfo; origSize: QWord;
   out cap: QWord; out errMsg: string): Boolean;
 var
-  P: TOsrepM6Params;
+  P: TOsrepParams;
+  M6: TOsrepM6Params;
   canon: string;
 begin
   Result := False;
@@ -1429,19 +2281,41 @@ begin
       end;
     FILTER_OSREP:
       begin
-        if not ParseOsrepParams(filter.Params, P, canon, errMsg) then
+        if not ParseOsrepFilterParams(filter.Params, P, canon, errMsg) then
         begin
           errMsg := 'invalid OSREP parameters: ' + errMsg;
           Exit;
         end;
-        if origSize > QWord(High(SizeInt)) -
-           QWord(OSREP_M6_BLOCK_MAX) - 4096 then
+        if P.Mode = 6 then
         begin
-          errMsg := 'container entry is too large for the OSREP filter';
-          Exit;
+          if origSize > QWord(High(SizeInt)) -
+             QWord(OSREP_M6_BLOCK_MAX) - 4096 then
+          begin
+            errMsg := 'container entry is too large for the OSREP filter';
+            Exit;
+          end;
+          M6 := ToOsrepM6Params(P);
+          cap := OsrepM6Bound(origSize, M6);
+          if cap = 0 then cap := 1;
+        end
+        else
+        begin
+          if origSize > QWord(High(SizeInt)) then
+          begin
+            errMsg := 'container entry is too large for the OSREP filter';
+            Exit;
+          end;
+          if not OsrepV6Bound(origSize, P, cap) then
+          begin
+            errMsg := 'container entry is too large for the OSREP filter';
+            Exit;
+          end;
+          if cap > QWord(High(SizeInt)) then
+          begin
+            errMsg := 'container entry is too large for the OSREP filter';
+            Exit;
+          end;
         end;
-        cap := OsrepM6Bound(origSize, P);
-        if cap = 0 then cap := 1;
         Result := True;
       end;
     FILTER_SREP:
