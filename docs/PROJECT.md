@@ -19,10 +19,11 @@ Decisions (Wira, 2026-12-20):
 - Scope: **lolz v22c4b only**. Reconstructing older lolz versions (`v21a7`, `v22b8o`,
   `v19j`, etc.) is discarded/out of scope (Wira, 2026-12-21); streams from other versions
   are cleanly rejected.
-- Future ideas/backlog (after 0.2.0): see `docs/ROADMAP.md` (folder/directory compression
-  and extraction, split volumes, multi-file container, encoder/decoder tuning, CLS
-  Windows, optional non-v22c4b extensions). Folder/directory support was explicitly
-  requested by Wira on 2026-12-21.
+- Future ideas/backlog (after 0.2.0): see `docs/ROADMAP.md` (live progress bar/details
+  planned for 0.3.0; folder/directory compression and extraction, split volumes,
+  multi-file container, encoder/decoder tuning, CLS Windows, optional non-v22c4b
+  extensions). Folder/directory support and progress reporting were explicitly requested
+  by Wira on 2026-12-21.
 - File extension policy (Wira, 2026-12-21): loly's default compressed-output extension
   is **`.lly`**; **`.loly`** is also accepted as an alias/input suffix; original **`.lolz`**
   streams remain accepted for decompression/test/inspection. loly does not promise forever

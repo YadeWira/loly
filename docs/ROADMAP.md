@@ -12,6 +12,21 @@ compatibility promise; item order/scope can change with Wira's priorities. Only 
   archives with docs, `SHA256SUMS`; extension default `.lly` (`.loly` alias, `.lolz`
   input supported); verification under Wine (and CI updated).
 
+## Planned for 0.3.0 (requested by Wira, 2026-12-21)
+
+- **Live progress bar and operation details** for compression (`a`) and decompression
+  (`x`), and optionally `t`/`bench`: wire the existing C codec progress callback
+  (`input_bytes`, `output_bytes`, `total_output`, `stage` =
+  input/header/decode/encode/verify/output/done) into the FPC CLI instead of using it
+  only for cancellation. Show live percentage when the total is known, bytes read/written,
+  current stage, elapsed time, throughput and ETA where meaningful, with per-file and
+  overall progress for multi-file runs. Define CLI UX: `--progress=auto|always|never`
+  (or `--no-progress`), automatic enable only on an interactive TTY, plain/ASCII
+  fallback for non-TTY/redirected output and Windows, `-q` suppresses, and `--json`
+  stdout must never be polluted (progress goes to stderr only). Keep existing final
+  per-file lines, summary and `--stats`; add tests for formatting, stage transitions and
+  update cadence, and keep callback overhead low.
+
 ## After 0.2.0
 
 ### CLI / container features
