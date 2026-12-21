@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 /* lolz_enc_stream.c -- lolz v22c4b stream assembly: settings, framing,
  * blocks/chunks, raw fallback and chunk-header H stream. */
 #include "lolz_enc_stream.h"
@@ -6,10 +7,13 @@
 #include "lolz_enc_parser.h"
 #include "lolz_enc_rans.h"
 
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #define ENC_TWO_MIB ((uint64_t)2u * 1024u * 1024u)
+#define ENC_MAX_STREAMS 16
 
 typedef struct enc_buf {
     uint8_t *p;
@@ -87,16 +91,6 @@ static int buf_append(enc_buf *b, const void *data, size_t len)
     return 1;
 }
 
-static int buf_append_u32(enc_buf *b, uint32_t v)
-{
-    uint8_t tmp[4];
-    tmp[0] = (uint8_t)(v & 0xFFu);
-    tmp[1] = (uint8_t)((v >> 8) & 0xFFu);
-    tmp[2] = (uint8_t)((v >> 16) & 0xFFu);
-    tmp[3] = (uint8_t)((v >> 24) & 0xFFu);
-    return buf_append(b, tmp, 4u);
-}
-
 static void put_le16(uint8_t *p, uint32_t v)
 {
     p[0] = (uint8_t)(v & 0xFFu);
@@ -112,10 +106,12 @@ static void put_le32(uint8_t *p, uint32_t v)
 }
 
 /* Pack the 9-byte settings header (default v22c4b parameters; ldmf bit set
- * only for mtt0 streams with cfg->ldmf on). */
+ * only for mtt0 streams with cfg->ldmf on).  mt_count is the stream/thread
+ * count stored in bits 20..23 of w1 as mt-1 (1..16). */
 static void build_settings_header(uint8_t hdr9[9], const lolz_enc_cfg *cfg,
-                                  int mtt)
+                                  int mtt, int mt_count)
 {
+    uint32_t mt_nib = (mt_count > 1) ? ((uint32_t)(mt_count - 1) & 0xFu) : 0u;
     uint32_t w0 = 4u | (4u << 4) | (8u << 8) | (4u << 12) | (8u << 16) |
                   (2u << 20) |
                   ((((uint32_t)cfg->dmY) & 7u) << 23) |
@@ -123,7 +119,7 @@ static void build_settings_header(uint8_t hdr9[9], const lolz_enc_cfg *cfg,
                   (((uint32_t)(cfg->cm ? 1 : 0)) << 30) |
                   (((uint32_t)(mtt ? 1 : 0)) << 31);
     uint32_t w1 = 0x1Fu | ((cfg->dict_field & 0x7Fu) << 13) |
-                  ((cfg->blockbyte & 0xFFu) << 24);
+                  (mt_nib << 20) | ((cfg->blockbyte & 0xFFu) << 24);
     uint32_t ldmf_bit = (!mtt && cfg->ldmf) ? 1u : 0u;
 
     put_le32(hdr9, w0);
@@ -710,12 +706,166 @@ static int enc_build_chunk_arrays(size_t len, uint64_t block_target,
 }
 
 /* ------------------------------------------------------------------------- */
-/* mtt0: single shared stream/state, one record per block                    */
+/* Shared worker control (progress/cancel serialisation) and results         */
 /* ------------------------------------------------------------------------- */
 
-static int encode_mtt0(const uint8_t *input, size_t len,
-                       const lolz_enc_cfg *cfg, lolz_ctx *c,
-                       uint64_t *blocks_out, enc_run_stats *rs)
+typedef struct enc_record {
+    uint8_t *data;
+    size_t len;
+} enc_record;
+
+typedef struct enc_thread_result {
+    enc_record *recs;
+    size_t nrecs;
+    size_t rec_cap;
+    uint8_t *H;
+    size_t Hlen;
+    uint8_t *blob;
+    size_t blob_len;
+    uint64_t max_record;
+    enc_run_stats rs;
+} enc_thread_result;
+
+static void enc_thread_result_init(enc_thread_result *r)
+{
+    memset(r, 0, sizeof(*r));
+}
+
+static void enc_thread_result_free(enc_thread_result *r)
+{
+    size_t i;
+    if (r == NULL) {
+        return;
+    }
+    for (i = 0u; i < r->nrecs; i++) {
+        free(r->recs[i].data);
+    }
+    free(r->recs);
+    free(r->H);
+    free(r->blob);
+    memset(r, 0, sizeof(*r));
+}
+
+static int enc_thread_result_add_rec(enc_thread_result *r, uint8_t *data,
+                                     size_t len, lolz_ctx *c)
+{
+    if (r->nrecs == r->rec_cap) {
+        size_t ncap = (r->rec_cap == 0u) ? 8u : r->rec_cap * 2u;
+        enc_record *nr;
+        if (ncap < r->rec_cap ||
+            ncap > ((~(size_t)0) / sizeof(enc_record))) {
+            return lolz_fail(c, LOLY_ERR_INTERNAL, "record list overflow");
+        }
+        nr = (enc_record *)realloc(r->recs, ncap * sizeof(enc_record));
+        if (nr == NULL) {
+            return lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+        }
+        r->recs = nr;
+        r->rec_cap = ncap;
+    }
+    r->recs[r->nrecs].data = data;
+    r->recs[r->nrecs].len = len;
+    r->nrecs++;
+    return 1;
+}
+
+typedef struct enc_shared_ctl {
+    pthread_mutex_t lock;
+    int cancel;
+    loly_progress_fn user_cb;
+    void *user_data;
+} enc_shared_ctl;
+
+static int enc_shared_ctl_init(enc_shared_ctl *ctl, const lolz_ctx *parent)
+{
+    ctl->cancel = 0;
+    ctl->user_cb = parent->progress;
+    ctl->user_data = parent->progress_user;
+    if (pthread_mutex_init(&ctl->lock, NULL) != 0) {
+        return 0;
+    }
+    return 1;
+}
+
+static void enc_shared_ctl_destroy(enc_shared_ctl *ctl)
+{
+    pthread_mutex_destroy(&ctl->lock);
+}
+
+static void enc_shared_cancel(enc_shared_ctl *ctl)
+{
+    pthread_mutex_lock(&ctl->lock);
+    ctl->cancel = 1;
+    pthread_mutex_unlock(&ctl->lock);
+}
+
+static int enc_worker_progress(void *user_data,
+                               const loly_codec_progress_t *p)
+{
+    enc_shared_ctl *ctl = (enc_shared_ctl *)user_data;
+    int rc = 0;
+    pthread_mutex_lock(&ctl->lock);
+    if (ctl->cancel) {
+        rc = 1;
+    } else if (ctl->user_cb != NULL) {
+        rc = ctl->user_cb(ctl->user_data, p);
+        if (rc != 0) {
+            ctl->cancel = 1;
+        }
+    }
+    pthread_mutex_unlock(&ctl->lock);
+    return rc;
+}
+
+static void enc_worker_ctx_init(lolz_ctx *wc, const lolz_ctx *parent,
+                                enc_shared_ctl *ctl)
+{
+    memset(wc, 0, sizeof(*wc));
+    lolz_err_init(wc);
+    wc->in = parent->in;
+    wc->in_len = parent->in_len;
+    lolz_out_init(wc, NULL, NULL, 1, 0u, enc_worker_progress, ctl);
+}
+
+/* Effective thread/stream count: explicit 1..256 capped to 16 (the 4-bit
+ * header field); auto 0 = min(online CPUs, 16, len/2MiB), at least 1. */
+static int enc_resolve_threads(int requested, size_t len)
+{
+    int eff;
+    if (requested > 0) {
+        eff = requested;
+    } else {
+        long n = sysconf(_SC_NPROCESSORS_ONLN);
+        uint64_t per;
+        if (n < 1) {
+            n = 1;
+        }
+        eff = (n > (long)ENC_MAX_STREAMS) ? ENC_MAX_STREAMS : (int)n;
+        per = (uint64_t)len / ENC_TWO_MIB;
+        if (per < 1u) {
+            per = 1u;
+        }
+        if ((uint64_t)eff > per) {
+            eff = (int)per;
+        }
+    }
+    if (eff < 1) {
+        eff = 1;
+    }
+    if (eff > ENC_MAX_STREAMS) {
+        eff = ENC_MAX_STREAMS;
+    }
+    return eff;
+}
+
+/* ------------------------------------------------------------------------- */
+/* mtt0: one logical stream/state per thread, round-major record layout      */
+/* ------------------------------------------------------------------------- */
+
+static int encode_thread_stream(lolz_ctx *c, const uint8_t *input, size_t len,
+                                const lolz_enc_cfg *cfg, int ldmf_on,
+                                uint64_t block_target,
+                                enc_thread_result *out)
 {
     lolz_enc_state st;
     lolz_enc_snap snap;
@@ -725,18 +875,11 @@ static int encode_mtt0(const uint8_t *input, size_t len,
     lolz_enc_matcher m;
     uint16_t *hdr_model = NULL;
     lolz_enc_hdr_state hs;
-    enc_buf all;
     size_t max_record = 0u;
     uint8_t *H = NULL;
     size_t Hlen = 0u;
-    uint64_t block_target = ((uint64_t)cfg->blockbyte + 1u) * ENC_TWO_MIB;
     uint64_t off;
-    uint64_t blocks_done = 0u;
-    uint8_t hdr9[9];
-    uint8_t a16buf[2];
-    uint8_t vbuf[4];
     int ok = 0;
-    int ldmf_on = (cfg->ldmf && cfg->lmode == 0) ? 1 : 0;
     lolz_enc_ldmf_plan plan;
     uint8_t *blob = NULL;
     size_t blob_len = 0u;
@@ -745,8 +888,10 @@ static int encode_mtt0(const uint8_t *input, size_t len,
     size_t nchunks = 0u;
     size_t chunk_idx = 0u;
     uint64_t saved_upto = 0u;
+    enc_run_stats rs;
 
-    buf_init(&all);
+    rs.chunks = 0u;
+    rs.raw_chunks = 0u;
     lolz_enc_evvec_init(&chunk_ev);
     lolz_enc_evvec_init(&hdr_ev);
     memset(&m, 0, sizeof(m));
@@ -755,9 +900,6 @@ static int encode_mtt0(const uint8_t *input, size_t len,
     memset(&msnap, 0, sizeof(msnap));
     lolz_enc_ldmf_plan_init(&plan);
 
-    if (!lolz_progress(c, LOLY_STAGE_HEADER)) {
-        goto done;
-    }
     if (!lolz_enc_state_init(&st, cfg->cm, cfg->dict_field, cfg->gm,
                              cfg->dmX, cfg->dmY, c)) {
         goto done;
@@ -847,7 +989,7 @@ static int encode_mtt0(const uint8_t *input, size_t len,
             if (!encode_one_chunk(&rec, &st, &m, &snap, &msnap, &chunk_ev,
                                   &hdr_ev, &hs, input + abs_off, clen, cfg,
                                   cspans, cnspans, raw_allowed, &raw_used,
-                                  rs, c)) {
+                                  &rs, c)) {
                 buf_free(&rec);
                 goto done;
             }
@@ -870,14 +1012,13 @@ static int encode_mtt0(const uint8_t *input, size_t len,
             lolz_fail(c, LOLY_ERR_INTERNAL, "record too large");
             goto done;
         }
-        if (!buf_append_u32(&all, (uint32_t)rec.len) ||
-            !buf_append(&all, rec.p, rec.len)) {
+        if (!enc_thread_result_add_rec(out, rec.p, rec.len, c)) {
             buf_free(&rec);
-            fail_buf(c, &all, "record allocation failed");
             goto done;
         }
-        buf_free(&rec);
-        blocks_done++;
+        rec.p = NULL;
+        rec.len = 0u;
+        rec.cap = 0u;
         if (!lolz_progress(c, LOLY_STAGE_ENCODE)) {
             goto done;
         }
@@ -892,38 +1033,16 @@ static int encode_mtt0(const uint8_t *input, size_t len,
         lolz_fail(c, LOLY_ERR_INTERNAL, "ldmf chunk layout mismatch");
         goto done;
     }
-    {
-        uint64_t a16 = (max_record > 0u) ?
-                           ((max_record + 0xFFFFu) / 0x10000u) : 0u;
-        if (a16 > 0xFFFFu) {
-            lolz_fail(c, LOLY_ERR_FILE, "record too large for stream");
-            goto done;
-        }
-        build_settings_header(hdr9, cfg, 0);
-        put_le16(a16buf, (uint32_t)a16);
-        put_le32(vbuf, (uint32_t)Hlen);
-    }
-    if (!lolz_progress(c, LOLY_STAGE_OUTPUT)) {
-        goto done;
-    }
-    if (!lolz_out_bytes(c, hdr9, 9u)) {
-        goto done;
-    }
-    if (ldmf_on) {
-        if (!emit_u32_bytes(c, (uint32_t)blob_len) ||
-            !lolz_out_bytes(c, blob, blob_len)) {
-            goto done;
-        }
-    }
-    if (!lolz_out_bytes(c, a16buf, 2u) ||
-        !lolz_out_bytes(c, vbuf, 4u) ||
-        !lolz_out_bytes(c, H, Hlen) ||
-        !lolz_out_bytes(c, all.p, all.len) ||
-        !emit_u32_bytes(c, 0u)) {
-        goto done;
-    }
+    out->H = H;
+    out->Hlen = Hlen;
+    out->blob = blob;
+    out->blob_len = blob_len;
+    out->max_record = max_record;
+    out->rs = rs;
+    H = NULL;
+    blob = NULL;
+    blob_len = 0u;
     ok = 1;
-    *blocks_out = blocks_done;
 
 done:
     free(blob);
@@ -932,13 +1051,395 @@ done:
     lolz_enc_ldmf_plan_free(&plan);
     free(H);
     free(hdr_model);
-    buf_free(&all);
     lolz_enc_evvec_free(&chunk_ev);
     lolz_enc_evvec_free(&hdr_ev);
     lolz_enc_msnap_free(&msnap);
     lolz_enc_matcher_free(&m);
     lolz_enc_snap_free(&snap);
     lolz_enc_state_free(&st);
+    if (!ok && !c->failed) {
+        lolz_fail(c, LOLY_ERR_INTERNAL, "encode failed");
+    }
+    return ok;
+}
+
+typedef struct enc_mtt0_job {
+    enc_shared_ctl *ctl;
+    lolz_ctx *wctx;
+    const lolz_enc_cfg *cfg;
+    const uint8_t *data;
+    size_t len;
+    uint64_t block_target;
+    int ldmf_on;
+    enc_thread_result *res;
+    int ok;
+} enc_mtt0_job;
+
+static void *enc_mtt0_worker(void *arg)
+{
+    enc_mtt0_job *j = (enc_mtt0_job *)arg;
+    j->ok = encode_thread_stream(j->wctx, j->data, j->len, j->cfg,
+                                 j->ldmf_on, j->block_target, j->res);
+    if (!j->ok) {
+        enc_shared_cancel(j->ctl);
+    }
+    return NULL;
+}
+
+static int encode_mtt0(const uint8_t *input, size_t len,
+                       const lolz_enc_cfg *cfg_in, lolz_ctx *c,
+                       uint64_t *blocks_out, enc_run_stats *rs)
+{
+    lolz_enc_cfg cfg = *cfg_in;
+    int req;
+    int S = 1;
+    int t;
+    int ldmf_on;
+    uint64_t block_target;
+    uint64_t ulen = (uint64_t)len;
+    uint64_t full_round_bytes;
+    uint64_t full_rounds;
+    uint64_t rem;
+    uint64_t base_thread_bytes;
+    uint64_t share[ENC_MAX_STREAMS];
+    uint64_t expected_blocks[ENC_MAX_STREAMS];
+    uint8_t *tbuf[ENC_MAX_STREAMS];
+    size_t tlen[ENC_MAX_STREAMS];
+    enc_thread_result res[ENC_MAX_STREAMS];
+    lolz_ctx wctx[ENC_MAX_STREAMS];
+    enc_mtt0_job jobs[ENC_MAX_STREAMS];
+    pthread_t pth[ENC_MAX_STREAMS];
+    int created = 0;
+    int ctl_inited = 0;
+    enc_shared_ctl ctl;
+    uint8_t hdr9[9];
+    uint8_t a16buf[2];
+    uint8_t vbuf[4];
+    uint64_t blocks_total = 0u;
+    enc_run_stats rs_total;
+    int ok = 0;
+
+    rs_total.chunks = 0u;
+    rs_total.raw_chunks = 0u;
+    memset(tbuf, 0, sizeof(tbuf));
+    memset(tlen, 0, sizeof(tlen));
+    memset(share, 0, sizeof(share));
+    memset(expected_blocks, 0, sizeof(expected_blocks));
+    memset(jobs, 0, sizeof(jobs));
+    for (t = 0; t < ENC_MAX_STREAMS; t++) {
+        enc_thread_result_init(&res[t]);
+    }
+
+    if (!lolz_progress(c, LOLY_STAGE_HEADER)) {
+        goto done;
+    }
+    req = enc_resolve_threads(cfg_in->threads, len);
+    S = req;
+    if (len == 0u) {
+        S = 1;
+    } else if ((uint64_t)S > (uint64_t)len) {
+        S = (int)len;
+    }
+    if (S < 1) {
+        S = 1;
+    }
+
+    /* Per-stream header limits.  Keep the existing single-stream values
+     * unchanged; for multiple streams bound dictionary and block size by the
+     * per-stream share (mirrors the original packer validation and keeps the
+     * mtt0 block <= dictionary/2 rule). */
+    if (ulen > 0u) {
+        uint64_t pt = (ulen + (uint64_t)S - 1u) / (uint64_t)S;
+        uint64_t need_dict = (pt + (16u * 1024u * 1024u - 1u)) /
+                             (16u * 1024u * 1024u);
+        uint64_t need_block = (pt + ENC_TWO_MIB - 1u) / ENC_TWO_MIB;
+        uint64_t du = (uint64_t)cfg.dict_field;
+        uint64_t bu = (uint64_t)cfg.blockbyte + 1u;
+        if (need_dict < 1u) {
+            need_dict = 1u;
+        }
+        if (need_block < 1u) {
+            need_block = 1u;
+        }
+        if (need_dict < du) {
+            du = need_dict;
+        }
+        if (du < 1u) {
+            du = 1u;
+        }
+        if (du > 127u) {
+            du = 127u;
+        }
+        if (need_block < bu) {
+            bu = need_block;
+        }
+        if (bu < 1u) {
+            bu = 1u;
+        }
+        if (bu > 255u) {
+            bu = 255u;
+        }
+        if (bu > 4u * du) {
+            bu = 4u * du;
+        }
+        cfg.dict_field = (uint32_t)du;
+        cfg.blockbyte = (uint32_t)(bu - 1u);
+    }
+    block_target = ((uint64_t)cfg.blockbyte + 1u) * ENC_TWO_MIB;
+    ldmf_on = (cfg.ldmf && cfg.lmode == 0) ? 1 : 0;
+
+    full_round_bytes = block_target * (uint64_t)S;
+    full_rounds = (full_round_bytes > 0u) ? (ulen / full_round_bytes) : 0u;
+    rem = ulen - full_rounds * full_round_bytes;
+    base_thread_bytes = full_rounds * block_target;
+    if (rem > 0u) {
+        uint64_t q = rem / (uint64_t)S;
+        uint64_t r = rem % (uint64_t)S;
+        if (q + r <= block_target) {
+            share[0] = q + r;
+            for (t = 1; t < S; t++) {
+                share[t] = q;
+            }
+        } else {
+            for (t = 0; t < S; t++) {
+                share[t] = q + (((uint64_t)t < r) ? 1u : 0u);
+            }
+        }
+    }
+    for (t = 0; t < S; t++) {
+        uint64_t total = base_thread_bytes + share[t];
+        if (total > (uint64_t)(~(size_t)0)) {
+            lolz_fail(c, LOLY_ERR_INTERNAL, "thread stream too large");
+            goto done;
+        }
+        tlen[t] = (size_t)total;
+        expected_blocks[t] = full_rounds + ((share[t] > 0u) ? 1u : 0u);
+    }
+
+    if (S == 1) {
+        tbuf[0] = (uint8_t *)input;
+    } else {
+        uint64_t r;
+        for (t = 0; t < S; t++) {
+            if (tlen[t] > 0u) {
+                tbuf[t] = (uint8_t *)malloc(tlen[t]);
+                if (tbuf[t] == NULL) {
+                    lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+                    goto done;
+                }
+            }
+        }
+        for (r = 0u; r < full_rounds; r++) {
+            uint64_t round_base = r * full_round_bytes;
+            for (t = 0; t < S; t++) {
+                uint64_t src = round_base + (uint64_t)t * block_target;
+                uint64_t dst = r * block_target;
+                if (src > ulen || block_target > ulen - src ||
+                    dst > (uint64_t)tlen[t] ||
+                    block_target > (uint64_t)tlen[t] - dst) {
+                    lolz_fail(c, LOLY_ERR_INTERNAL,
+                              "thread layout overflow");
+                    goto done;
+                }
+                memcpy(tbuf[t] + (size_t)dst, input + (size_t)src,
+                       (size_t)block_target);
+            }
+        }
+        if (rem > 0u) {
+            uint64_t src_base = full_rounds * full_round_bytes;
+            uint64_t dst_base = full_rounds * block_target;
+            uint64_t consumed = 0u;
+            for (t = 0; t < S; t++) {
+                if (share[t] > 0u) {
+                    if (src_base + consumed + share[t] > ulen ||
+                        dst_base > (uint64_t)tlen[t] ||
+                        share[t] > (uint64_t)tlen[t] - dst_base) {
+                        lolz_fail(c, LOLY_ERR_INTERNAL,
+                                  "thread layout overflow");
+                        goto done;
+                    }
+                    memcpy(tbuf[t] + (size_t)dst_base,
+                           input + (size_t)(src_base + consumed),
+                           (size_t)share[t]);
+                    consumed += share[t];
+                }
+            }
+            if (consumed != rem) {
+                lolz_fail(c, LOLY_ERR_INTERNAL, "thread layout mismatch");
+                goto done;
+            }
+        }
+    }
+
+    if (S == 1) {
+        jobs[0].ctl = NULL;
+        jobs[0].wctx = c;
+        jobs[0].cfg = &cfg;
+        jobs[0].data = tbuf[0];
+        jobs[0].len = tlen[0];
+        jobs[0].block_target = block_target;
+        jobs[0].ldmf_on = ldmf_on;
+        jobs[0].res = &res[0];
+        jobs[0].ok = encode_thread_stream(c, tbuf[0], tlen[0], &cfg,
+                                          ldmf_on, block_target, &res[0]);
+        if (!jobs[0].ok) {
+            goto done;
+        }
+    } else {
+        if (!enc_shared_ctl_init(&ctl, c)) {
+            lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+            goto done;
+        }
+        ctl_inited = 1;
+        for (t = 0; t < S; t++) {
+            enc_worker_ctx_init(&wctx[t], c, &ctl);
+            jobs[t].ctl = &ctl;
+            jobs[t].wctx = &wctx[t];
+            jobs[t].cfg = &cfg;
+            jobs[t].data = tbuf[t];
+            jobs[t].len = tlen[t];
+            jobs[t].block_target = block_target;
+            jobs[t].ldmf_on = ldmf_on;
+            jobs[t].res = &res[t];
+            jobs[t].ok = 0;
+            if (pthread_create(&pth[t], NULL, enc_mtt0_worker,
+                               &jobs[t]) != 0) {
+                int j;
+                lolz_fail(c, LOLY_ERR_INTERNAL,
+                          "unable to create encoder thread");
+                enc_shared_cancel(&ctl);
+                for (j = 0; j < created; j++) {
+                    (void)pthread_join(pth[j], NULL);
+                }
+                goto done;
+            }
+            created++;
+        }
+        for (t = 0; t < S; t++) {
+            (void)pthread_join(pth[t], NULL);
+        }
+        {
+            int first_fail = -1;
+            int noncancel = -1;
+            for (t = 0; t < S; t++) {
+                int failed = (!jobs[t].ok || wctx[t].failed);
+                if (failed) {
+                    if (first_fail < 0) {
+                        first_fail = t;
+                    }
+                    if (wctx[t].failed &&
+                        wctx[t].status != LOLY_ERR_CANCELLED &&
+                        noncancel < 0) {
+                        noncancel = t;
+                    }
+                }
+            }
+            if (first_fail >= 0) {
+                int pick = (noncancel >= 0) ? noncancel : first_fail;
+                loly_status_t st = wctx[pick].failed ? wctx[pick].status
+                                                     : LOLY_ERR_INTERNAL;
+                const char *em = (wctx[pick].failed &&
+                                  wctx[pick].err[0] != '\0')
+                                     ? wctx[pick].err : "encode failed";
+                lolz_fail(c, st, "%s", em);
+                goto done;
+            }
+        }
+    }
+
+    for (t = 0; t < S; t++) {
+        if (res[t].nrecs != expected_blocks[t]) {
+            lolz_fail(c, LOLY_ERR_INTERNAL, "record count mismatch");
+            goto done;
+        }
+    }
+
+    if (!lolz_progress(c, LOLY_STAGE_OUTPUT)) {
+        goto done;
+    }
+    build_settings_header(hdr9, &cfg, 0, S);
+    if (!lolz_out_bytes(c, hdr9, 9u)) {
+        goto done;
+    }
+    for (t = 0; t < S; t++) {
+        uint64_t a16 = (res[t].max_record > 0u) ?
+                           ((res[t].max_record + 0xFFFFu) / 0x10000u) : 0u;
+        if (a16 > 0xFFFFu) {
+            lolz_fail(c, LOLY_ERR_FILE, "record too large for stream");
+            goto done;
+        }
+        if (ldmf_on) {
+            if (res[t].blob_len > 0xFFFFFFFFu) {
+                lolz_fail(c, LOLY_ERR_INTERNAL, "ldmf blob too large");
+                goto done;
+            }
+            if (!emit_u32_bytes(c, (uint32_t)res[t].blob_len) ||
+                !lolz_out_bytes(c, res[t].blob, res[t].blob_len)) {
+                goto done;
+            }
+        }
+        if (res[t].Hlen > 0xFFFFFFFFu) {
+            lolz_fail(c, LOLY_ERR_INTERNAL, "H stream too large");
+            goto done;
+        }
+        put_le16(a16buf, (uint32_t)a16);
+        put_le32(vbuf, (uint32_t)res[t].Hlen);
+        if (!lolz_out_bytes(c, a16buf, 2u) ||
+            !lolz_out_bytes(c, vbuf, 4u) ||
+            !lolz_out_bytes(c, res[t].H, res[t].Hlen)) {
+            goto done;
+        }
+    }
+    {
+        size_t max_recs = 0u;
+        size_t r;
+        for (t = 0; t < S; t++) {
+            if (res[t].nrecs > max_recs) {
+                max_recs = res[t].nrecs;
+            }
+        }
+        for (r = 0u; r < max_recs; r++) {
+            for (t = 0; t < S; t++) {
+                const enc_record *rec;
+                if (r >= res[t].nrecs) {
+                    continue;
+                }
+                rec = &res[t].recs[r];
+                if (rec->len > 0xFFFFFFFFu) {
+                    lolz_fail(c, LOLY_ERR_INTERNAL, "record too large");
+                    goto done;
+                }
+                if (!emit_u32_bytes(c, (uint32_t)rec->len) ||
+                    !lolz_out_bytes(c, rec->data, rec->len)) {
+                    goto done;
+                }
+            }
+        }
+    }
+    if (!emit_u32_bytes(c, 0u)) {
+        goto done;
+    }
+    for (t = 0; t < S; t++) {
+        blocks_total += (uint64_t)res[t].nrecs;
+        rs_total.chunks += res[t].rs.chunks;
+        rs_total.raw_chunks += res[t].rs.raw_chunks;
+    }
+    *blocks_out = blocks_total;
+    *rs = rs_total;
+    ok = 1;
+
+done:
+    if (ctl_inited) {
+        enc_shared_ctl_destroy(&ctl);
+    }
+    for (t = 0; t < ENC_MAX_STREAMS; t++) {
+        if (tbuf[t] != NULL && tbuf[t] != (uint8_t *)input) {
+            free(tbuf[t]);
+        }
+    }
+    for (t = 0; t < ENC_MAX_STREAMS; t++) {
+        enc_thread_result_free(&res[t]);
+    }
     if (!ok && !c->failed) {
         lolz_fail(c, LOLY_ERR_INTERNAL, "encode failed");
     }
@@ -954,163 +1455,399 @@ typedef struct mtt1_block {
     size_t Hlen;
     uint8_t *rec;
     size_t reclen;
+    enc_run_stats rs;
 } mtt1_block;
+
+static void mtt1_block_free(mtt1_block *b)
+{
+    if (b == NULL) {
+        return;
+    }
+    free(b->H);
+    free(b->rec);
+    memset(b, 0, sizeof(*b));
+}
+
+static int encode_mtt1_one_block(lolz_ctx *c, const uint8_t *bdata,
+                                 size_t blen, const lolz_enc_cfg *cfg,
+                                 lolz_enc_snap *snap,
+                                 lolz_enc_evvec *chunk_ev,
+                                 uint16_t *hdr_model, mtt1_block *out)
+{
+    lolz_enc_state st;
+    lolz_enc_matcher m;
+    lolz_enc_msnap msnap;
+    lolz_enc_hdr_state hs;
+    lolz_enc_evvec hdr_ev;
+    enc_buf rec;
+    uint8_t *H = NULL;
+    size_t Hlen = 0u;
+    size_t pos = 0u;
+    int chunk_ok = 1;
+    int ok = 0;
+    enc_run_stats rs;
+
+    rs.chunks = 0u;
+    rs.raw_chunks = 0u;
+    memset(&st, 0, sizeof(st));
+    memset(&m, 0, sizeof(m));
+    memset(&msnap, 0, sizeof(msnap));
+    buf_init(&rec);
+    lolz_enc_evvec_init(&hdr_ev);
+    lolz_enc_hdr_model_init(hdr_model);
+    lolz_enc_hdr_state_init(&hs, hdr_model);
+
+    if (!lolz_enc_state_init(&st, cfg->cm, cfg->dict_field, cfg->gm,
+                             cfg->dmX, cfg->dmY, c)) {
+        goto done;
+    }
+    if (!lolz_enc_matcher_init(&m, bdata, blen, st.dict_bytes,
+                               cfg->max_chain, cfg->no_lz, st.hist, c)) {
+        goto done;
+    }
+    (void)lolz_enc_parser_init(&m, cfg->parser_mode, cfg->parser_paths,
+                               cfg->parser_oh, cfg->parser_os,
+                               cfg->parser_long_skip,
+                               cfg->parser_short_lens);
+    if (!lolz_enc_msnap_init(&msnap, &m, c)) {
+        goto done;
+    }
+    while (pos < blen) {
+        size_t left = blen - pos;
+        uint32_t clen = (uint32_t)((left < (size_t)cfg->chunk_max) ?
+                                       left : (size_t)cfg->chunk_max);
+        int raw_used = 0;
+        m.chunk_start = pos;
+        m.chunk_end = pos + (size_t)clen;
+        if (!encode_one_chunk(&rec, &st, &m, snap, &msnap, chunk_ev,
+                              &hdr_ev, &hs, bdata + pos, clen, cfg,
+                              NULL, 0u, cfg->raw_fallback, &raw_used,
+                              &rs, c)) {
+            chunk_ok = 0;
+            break;
+        }
+        pos += (size_t)clen;
+    }
+    if (!chunk_ok) {
+        goto done;
+    }
+    lolz_enc_hdr_chunk(&hdr_ev, &hs, 0x3Fu, 0u, 0u, 0u);
+    if (!flush_hstream(&hdr_ev, &H, &Hlen, c)) {
+        goto done;
+    }
+    if (rec.failed) {
+        fail_buf(c, &rec, "record allocation failed");
+        goto done;
+    }
+    out->H = H;
+    out->Hlen = Hlen;
+    out->rec = rec.p;
+    out->reclen = rec.len;
+    out->rs = rs;
+    H = NULL;
+    rec.p = NULL;
+    rec.len = 0u;
+    rec.cap = 0u;
+    ok = 1;
+
+done:
+    lolz_enc_msnap_free(&msnap);
+    lolz_enc_matcher_free(&m);
+    lolz_enc_state_free(&st);
+    free(H);
+    buf_free(&rec);
+    lolz_enc_evvec_free(&hdr_ev);
+    if (!ok && !c->failed) {
+        lolz_fail(c, LOLY_ERR_INTERNAL, "encode failed");
+    }
+    return ok;
+}
+
+typedef struct enc_mtt1_common {
+    enc_shared_ctl ctl;
+    pthread_mutex_t next_lock;
+    size_t next;
+    size_t nblocks;
+    const uint8_t *input;
+    size_t len;
+    uint64_t block_target;
+    const lolz_enc_cfg *cfg;
+    mtt1_block *results;
+} enc_mtt1_common;
+
+typedef struct enc_mtt1_worker_arg {
+    enc_mtt1_common *common;
+    lolz_ctx *parent;
+    lolz_ctx wctx;
+    int ok;
+} enc_mtt1_worker_arg;
+
+static void *enc_mtt1_worker(void *arg)
+{
+    enc_mtt1_worker_arg *wa = (enc_mtt1_worker_arg *)arg;
+    enc_mtt1_common *co = wa->common;
+    lolz_enc_snap snap;
+    lolz_enc_evvec chunk_ev;
+    uint16_t *hdr_model = NULL;
+    int ok = 0;
+
+    memset(&snap, 0, sizeof(snap));
+    lolz_enc_evvec_init(&chunk_ev);
+    enc_worker_ctx_init(&wa->wctx, wa->parent, &co->ctl);
+    if (!lolz_enc_snap_init(&snap, &wa->wctx)) {
+        goto done;
+    }
+    hdr_model = (uint16_t *)malloc((size_t)LOLZ_ENC_HDR_MODEL_WORDS *
+                                   sizeof(uint16_t));
+    if (hdr_model == NULL) {
+        lolz_fail(&wa->wctx, LOLY_ERR_INTERNAL, "out of memory");
+        goto done;
+    }
+    ok = 1;
+    for (;;) {
+        size_t i;
+        uint64_t off;
+        size_t blen;
+        pthread_mutex_lock(&co->next_lock);
+        i = co->next;
+        if (i < co->nblocks) {
+            co->next = i + 1u;
+        }
+        pthread_mutex_unlock(&co->next_lock);
+        if (i >= co->nblocks) {
+            break;
+        }
+        off = (uint64_t)i * co->block_target;
+        blen = (size_t)(((uint64_t)co->len - off < co->block_target) ?
+                            ((uint64_t)co->len - off) : co->block_target);
+        if (!encode_mtt1_one_block(&wa->wctx, co->input + (size_t)off,
+                                   blen, co->cfg, &snap, &chunk_ev,
+                                   hdr_model, &co->results[i])) {
+            ok = 0;
+            break;
+        }
+        if (!lolz_progress(&wa->wctx, LOLY_STAGE_ENCODE)) {
+            ok = 0;
+            break;
+        }
+    }
+
+done:
+    free(hdr_model);
+    lolz_enc_evvec_free(&chunk_ev);
+    lolz_enc_snap_free(&snap);
+    wa->ok = ok && !wa->wctx.failed;
+    if (!wa->ok) {
+        enc_shared_cancel(&co->ctl);
+    }
+    return NULL;
+}
 
 static int encode_mtt1(const uint8_t *input, size_t len,
                        const lolz_enc_cfg *cfg, lolz_ctx *c,
                        uint64_t *blocks_out, enc_run_stats *rs)
 {
     uint64_t block_target = ((uint64_t)cfg->blockbyte + 1u) * ENC_TWO_MIB;
-    uint64_t off;
-    uint64_t blocks_done = 0u;
-    uint64_t block_cap = 0u;
-    mtt1_block *blocks = NULL;
-    size_t max_record = 0u;
+    uint64_t nblocks64;
+    size_t nblocks;
+    int eff;
+    int W;
+    int ok = 0;
+    mtt1_block *results = NULL;
+    size_t i;
+    uint64_t max_record = 0u;
     uint8_t hdr9[9];
     uint8_t a16buf[2];
     uint8_t vbuf[4];
     uint8_t lbuf[4];
-    uint16_t *hdr_model = NULL;
-    lolz_enc_evvec hdr_ev;
-    lolz_enc_evvec chunk_ev;
-    lolz_enc_snap snap;
-    int ok = 0;
-    uint64_t bi;
+    enc_run_stats rs_total;
 
-    lolz_enc_evvec_init(&hdr_ev);
-    lolz_enc_evvec_init(&chunk_ev);
-    memset(&snap, 0, sizeof(snap));
-
+    rs_total.chunks = 0u;
+    rs_total.raw_chunks = 0u;
     if (!lolz_progress(c, LOLY_STAGE_HEADER)) {
+        return 0;
+    }
+    eff = enc_resolve_threads(cfg->threads, len);
+    if (len == 0u) {
+        nblocks64 = 0u;
+    } else {
+        uint64_t ulen = (uint64_t)len;
+        nblocks64 = ulen / block_target +
+                    ((ulen % block_target) != 0u ? 1u : 0u);
+    }
+    if (nblocks64 > (uint64_t)((~(size_t)0) / sizeof(mtt1_block))) {
+        lolz_fail(c, LOLY_ERR_INTERNAL, "too many blocks");
         goto done;
     }
-    if (!lolz_enc_snap_init(&snap, c)) {
-        goto done;
+    nblocks = (size_t)nblocks64;
+    W = (nblocks == 0u) ? 1 : eff;
+    if (W > eff) {
+        W = eff;
     }
-    hdr_model = (uint16_t *)malloc((size_t)LOLZ_ENC_HDR_MODEL_WORDS *
-                                   sizeof(uint16_t));
-    if (hdr_model == NULL) {
-        lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
-        goto done;
+    if (nblocks > 0u && (size_t)W > nblocks) {
+        W = (int)nblocks;
+    }
+    if (W < 1) {
+        W = 1;
+    }
+    if (nblocks > 0u) {
+        results = (mtt1_block *)calloc(nblocks, sizeof(mtt1_block));
+        if (results == NULL) {
+            lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+            goto done;
+        }
     }
 
-    for (off = 0u; off < (uint64_t)len; off += block_target) {
-        uint64_t remain = (uint64_t)len - off;
-        size_t blen = (size_t)((remain < block_target) ? remain : block_target);
-        const uint8_t *bdata = input + (size_t)off;
-        lolz_enc_state st;
-        lolz_enc_matcher m;
-        lolz_enc_msnap msnap;
-        lolz_enc_hdr_state hs;
-        enc_buf rec;
-        uint8_t *H = NULL;
-        size_t Hlen = 0u;
-        size_t pos = 0u;
-        int chunk_ok = 1;
-
-        memset(&st, 0, sizeof(st));
-        memset(&m, 0, sizeof(m));
-        memset(&msnap, 0, sizeof(msnap));
-        buf_init(&rec);
-        lolz_enc_evvec_reset(&hdr_ev);
-        lolz_enc_hdr_model_init(hdr_model);
-        lolz_enc_hdr_state_init(&hs, hdr_model);
-
-        if (!lolz_enc_state_init(&st, cfg->cm, cfg->dict_field, cfg->gm,
-                             cfg->dmX, cfg->dmY, c)) {
-            buf_free(&rec);
+    if (nblocks > 0u && W == 1) {
+        lolz_enc_snap snap;
+        lolz_enc_evvec chunk_ev;
+        uint16_t *hdr_model = NULL;
+        memset(&snap, 0, sizeof(snap));
+        lolz_enc_evvec_init(&chunk_ev);
+        if (!lolz_enc_snap_init(&snap, c)) {
+            lolz_enc_evvec_free(&chunk_ev);
+            lolz_enc_snap_free(&snap);
             goto done;
         }
-        if (!lolz_enc_matcher_init(&m, bdata, blen, st.dict_bytes,
-                                   cfg->max_chain, cfg->no_lz, st.hist, c)) {
-            lolz_enc_state_free(&st);
-            buf_free(&rec);
+        hdr_model = (uint16_t *)malloc((size_t)LOLZ_ENC_HDR_MODEL_WORDS *
+                                       sizeof(uint16_t));
+        if (hdr_model == NULL) {
+            lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+            lolz_enc_evvec_free(&chunk_ev);
+            lolz_enc_snap_free(&snap);
             goto done;
         }
-        (void)lolz_enc_parser_init(&m, cfg->parser_mode, cfg->parser_paths,
-                                   cfg->parser_oh, cfg->parser_os,
-                                   cfg->parser_long_skip,
-                                   cfg->parser_short_lens);
-        if (!lolz_enc_msnap_init(&msnap, &m, c)) {
-            lolz_enc_matcher_free(&m);
-            lolz_enc_state_free(&st);
-            buf_free(&rec);
-            goto done;
-        }
-        while (pos < blen) {
-            size_t left = blen - pos;
-            uint32_t clen = (uint32_t)((left < (size_t)cfg->chunk_max) ?
-                                           left :
-                                           (size_t)cfg->chunk_max);
-            int raw_used = 0;
-            m.chunk_start = pos;
-            m.chunk_end = pos + (size_t)clen;
-            if (!encode_one_chunk(&rec, &st, &m, &snap, &msnap, &chunk_ev,
-                                  &hdr_ev, &hs, bdata + pos, clen, cfg,
-                                  NULL, 0u, cfg->raw_fallback, &raw_used,
-                                  rs, c)) {
-                chunk_ok = 0;
-                break;
-            }
-            pos += (size_t)clen;
-        }
-        if (!chunk_ok) {
-            lolz_enc_msnap_free(&msnap);
-            lolz_enc_matcher_free(&m);
-            lolz_enc_state_free(&st);
-            buf_free(&rec);
-            goto done;
-        }
-        lolz_enc_hdr_chunk(&hdr_ev, &hs, 0x3Fu, 0u, 0u, 0u);
-        if (!flush_hstream(&hdr_ev, &H, &Hlen, c)) {
-            lolz_enc_msnap_free(&msnap);
-            lolz_enc_matcher_free(&m);
-            lolz_enc_state_free(&st);
-            buf_free(&rec);
-            goto done;
-        }
-        lolz_enc_msnap_free(&msnap);
-        lolz_enc_matcher_free(&m);
-        lolz_enc_state_free(&st);
-        if (rec.failed) {
-            free(H);
-            fail_buf(c, &rec, "record allocation failed");
-            buf_free(&rec);
-            goto done;
-        }
-        if (blocks_done == block_cap) {
-            uint64_t ncap = (block_cap == 0u) ? 16u : block_cap * 2u;
-            mtt1_block *nb = (mtt1_block *)realloc(
-                blocks, (size_t)ncap * sizeof(mtt1_block));
-            if (nb == NULL) {
-                free(H);
-                buf_free(&rec);
-                lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+        for (i = 0u; i < nblocks; i++) {
+            uint64_t off = (uint64_t)i * block_target;
+            size_t blen = (size_t)(((uint64_t)len - off < block_target) ?
+                                      ((uint64_t)len - off) : block_target);
+            if (!encode_mtt1_one_block(c, input + (size_t)off, blen, cfg,
+                                       &snap, &chunk_ev, hdr_model,
+                                       &results[i])) {
+                free(hdr_model);
+                lolz_enc_evvec_free(&chunk_ev);
+                lolz_enc_snap_free(&snap);
                 goto done;
             }
-            blocks = nb;
-            block_cap = ncap;
+            if (!lolz_progress(c, LOLY_STAGE_ENCODE)) {
+                free(hdr_model);
+                lolz_enc_evvec_free(&chunk_ev);
+                lolz_enc_snap_free(&snap);
+                goto done;
+            }
         }
-        blocks[blocks_done].H = H;
-        blocks[blocks_done].Hlen = Hlen;
-        blocks[blocks_done].rec = rec.p;
-        blocks[blocks_done].reclen = rec.len;
-        rec.p = NULL;
-        rec.len = 0u;
-        rec.cap = 0u;
-        blocks_done++;
-        if (blocks[blocks_done - 1u].reclen > max_record) {
-            max_record = blocks[blocks_done - 1u].reclen;
-        }
-        if (blocks[blocks_done - 1u].reclen > 0xFFFFFFFFu) {
-            lolz_fail(c, LOLY_ERR_INTERNAL, "record too large");
+        free(hdr_model);
+        lolz_enc_evvec_free(&chunk_ev);
+        lolz_enc_snap_free(&snap);
+    } else if (nblocks > 0u) {
+        enc_mtt1_common common;
+        enc_mtt1_worker_arg *wa;
+        pthread_t *pth;
+        int created = 0;
+        int t;
+        memset(&common, 0, sizeof(common));
+        wa = (enc_mtt1_worker_arg *)calloc((size_t)W,
+                                           sizeof(enc_mtt1_worker_arg));
+        pth = (pthread_t *)calloc((size_t)W, sizeof(pthread_t));
+        if (wa == NULL || pth == NULL) {
+            free(wa);
+            free(pth);
+            lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
             goto done;
         }
-        if (!lolz_progress(c, LOLY_STAGE_ENCODE)) {
+        if (!enc_shared_ctl_init(&common.ctl, c)) {
+            free(wa);
+            free(pth);
+            lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
             goto done;
         }
+        if (pthread_mutex_init(&common.next_lock, NULL) != 0) {
+            enc_shared_ctl_destroy(&common.ctl);
+            free(wa);
+            free(pth);
+            lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+            goto done;
+        }
+        common.next = 0u;
+        common.nblocks = nblocks;
+        common.input = input;
+        common.len = len;
+        common.block_target = block_target;
+        common.cfg = cfg;
+        common.results = results;
+        for (t = 0; t < W; t++) {
+            wa[t].common = &common;
+            wa[t].parent = c;
+            wa[t].ok = 0;
+            if (pthread_create(&pth[t], NULL, enc_mtt1_worker,
+                               &wa[t]) != 0) {
+                int j;
+                lolz_fail(c, LOLY_ERR_INTERNAL,
+                          "unable to create encoder thread");
+                enc_shared_cancel(&common.ctl);
+                for (j = 0; j < created; j++) {
+                    (void)pthread_join(pth[j], NULL);
+                }
+                pthread_mutex_destroy(&common.next_lock);
+                enc_shared_ctl_destroy(&common.ctl);
+                free(wa);
+                free(pth);
+                goto done;
+            }
+            created++;
+        }
+        for (t = 0; t < W; t++) {
+            (void)pthread_join(pth[t], NULL);
+        }
+        {
+            int first_fail = -1;
+            int noncancel = -1;
+            for (t = 0; t < W; t++) {
+                int failed = (!wa[t].ok || wa[t].wctx.failed);
+                if (failed) {
+                    if (first_fail < 0) {
+                        first_fail = t;
+                    }
+                    if (wa[t].wctx.failed &&
+                        wa[t].wctx.status != LOLY_ERR_CANCELLED &&
+                        noncancel < 0) {
+                        noncancel = t;
+                    }
+                }
+            }
+            if (first_fail >= 0) {
+                int pick = (noncancel >= 0) ? noncancel : first_fail;
+                loly_status_t st = wa[pick].wctx.failed ?
+                                       wa[pick].wctx.status :
+                                       LOLY_ERR_INTERNAL;
+                const char *em = (wa[pick].wctx.failed &&
+                                  wa[pick].wctx.err[0] != '\0') ?
+                                     wa[pick].wctx.err : "encode failed";
+                pthread_mutex_destroy(&common.next_lock);
+                enc_shared_ctl_destroy(&common.ctl);
+                free(wa);
+                free(pth);
+                lolz_fail(c, st, "%s", em);
+                goto done;
+            }
+        }
+        pthread_mutex_destroy(&common.next_lock);
+        enc_shared_ctl_destroy(&common.ctl);
+        free(wa);
+        free(pth);
     }
 
+    for (i = 0u; i < nblocks; i++) {
+        if (results[i].Hlen > 0xFFFFFFFFu || results[i].reclen > 0xFFFFFFFFu) {
+            lolz_fail(c, LOLY_ERR_INTERNAL, "block too large");
+            goto done;
+        }
+        if ((uint64_t)results[i].reclen > max_record) {
+            max_record = (uint64_t)results[i].reclen;
+        }
+        rs_total.chunks += results[i].rs.chunks;
+        rs_total.raw_chunks += results[i].rs.raw_chunks;
+    }
     {
         uint64_t a16 = (max_record > 0u) ?
                            ((max_record + 0xFFFFu) / 0x10000u) : 0u;
@@ -1118,7 +1855,7 @@ static int encode_mtt1(const uint8_t *input, size_t len,
             lolz_fail(c, LOLY_ERR_FILE, "record too large for stream");
             goto done;
         }
-        build_settings_header(hdr9, cfg, 1);
+        build_settings_header(hdr9, cfg, 1, eff);
         put_le16(a16buf, (uint32_t)a16);
     }
     if (!lolz_progress(c, LOLY_STAGE_OUTPUT)) {
@@ -1128,39 +1865,30 @@ static int encode_mtt1(const uint8_t *input, size_t len,
         !lolz_out_bytes(c, a16buf, 2u)) {
         goto done;
     }
-    for (bi = 0u; bi < blocks_done; bi++) {
-        if (blocks[bi].Hlen > 0xFFFFFFFFu ||
-            blocks[bi].reclen > 0xFFFFFFFFu) {
-            lolz_fail(c, LOLY_ERR_INTERNAL, "block too large");
-            goto done;
-        }
-        put_le32(vbuf, (uint32_t)blocks[bi].Hlen);
-        put_le32(lbuf, (uint32_t)blocks[bi].reclen);
+    for (i = 0u; i < nblocks; i++) {
+        put_le32(vbuf, (uint32_t)results[i].Hlen);
+        put_le32(lbuf, (uint32_t)results[i].reclen);
         if (!lolz_out_bytes(c, vbuf, 4u) ||
-            !lolz_out_bytes(c, blocks[bi].H, blocks[bi].Hlen) ||
+            !lolz_out_bytes(c, results[i].H, results[i].Hlen) ||
             !lolz_out_bytes(c, lbuf, 4u) ||
-            !lolz_out_bytes(c, blocks[bi].rec, blocks[bi].reclen)) {
+            !lolz_out_bytes(c, results[i].rec, results[i].reclen)) {
             goto done;
         }
     }
     if (!emit_u32_bytes(c, 0u)) {
         goto done;
     }
+    *blocks_out = (uint64_t)nblocks;
+    *rs = rs_total;
     ok = 1;
-    *blocks_out = blocks_done;
 
 done:
-    if (blocks != NULL) {
-        for (bi = 0u; bi < blocks_done; bi++) {
-            free(blocks[bi].H);
-            free(blocks[bi].rec);
+    if (results != NULL) {
+        for (i = 0u; i < nblocks; i++) {
+            mtt1_block_free(&results[i]);
         }
-        free(blocks);
+        free(results);
     }
-    free(hdr_model);
-    lolz_enc_evvec_free(&hdr_ev);
-    lolz_enc_evvec_free(&chunk_ev);
-    lolz_enc_snap_free(&snap);
     if (!ok && !c->failed) {
         lolz_fail(c, LOLY_ERR_INTERNAL, "encode failed");
     }

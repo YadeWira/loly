@@ -19,9 +19,11 @@
  *   - --detect=on selects per-chunk candidate chunk types (type-0, o1
  *     12..15, raw 1..4 / DXT 5..7 special models) and picks the smallest
  *     coded/raw payload conservatively; --detect=off forces type-0/raw;
- *   - --threads, --oh/--os, --fba/--fbb map to parser/chunk settings;
- *     multithreading still uses a single worker (mt=1), while ldmf is
- *     implemented for mtt0 (blob + long-distance spans; mtt1 forces it off);
+ *   - --oh/--os, --fba/--fbb map to parser/chunk settings; --threads
+ *     (0 = auto, 1..256 capped to 16) drives real workers: mtt0 splits
+ *     into per-thread streams (mt in header, round-major records) and
+ *     mtt1 encodes independent blocks in parallel; ldmf is implemented
+ *     for mtt0 (per-thread blob + long-distance spans; mtt1 forces it off);
  *   - --ldmf=on|off selects the ldmf bit/blob/spans; --ldmf-min-len maps to
  *     minimum match length 1<<N; --ldmf-memory scales the finder hash budget;
  *     --ldmf-parser selects finder grid density (clamped by memory).
@@ -398,6 +400,7 @@ static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
     cfg->ldmf_min_len = (uint32_t)1u << (uint32_t)ldmf_min_exp;
     cfg->ldmf_memory = (uint32_t)ldmf_memory;
     cfg->ldmf_parser = (uint32_t)ldmf_parser;
+    cfg->threads = options->threads;
     /* Internal verification hooks (not part of the public CLI/ABI). */
     {
         const char *v;

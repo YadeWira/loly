@@ -95,7 +95,22 @@ it into the link.
     (`chunks with spans are never raw`; a raw chunk must not cross a pending
     descriptor source-end threshold whose source is older than the dictionary
     ring), per-thread `[N][blob]` emission before `A16/V/H`, and forcing
-    ldmf off for `mtt1`.
+    ldmf off for `mtt1`.  Wave 10 implements true multithreading with POSIX
+    pthreads: `mtt0` creates `S` independent per-thread streams (own data
+    copy, model buffers, ring/history, matcher/parser, ldmf plan/blob and H
+    stream), splits input round-major/thread-minor into each thread's `S`-way
+    share, and emits per-thread `[blob?][A16][V][H]` then records in
+    round-major/thread-minor order; `mtt1` encodes independent blocks on up to
+    `min(effective_threads, blocks)` workers and emits inline
+    `[V][H][L][data]` in block order.  Workers use per-thread contexts and
+    deterministic result slots; progress callbacks are serialised through a
+    mutex shared control block and cancellation/error propagation stops all
+    workers cleanly.  The settings header `mt` field stores the effective
+    stream/thread count (1..16) for both modes (decoder `mtt0` requires it;
+    `mtt1` decoders ignore it and derive their own workers).  Per-stream
+    dictionary/block fields are re-derived when splitting (per-stream size
+    rounded to 16 MiB/2 MiB units, `mtt0` block <= `4*dict_units`), keeping
+    single-stream output byte-identical to the previous encoder.
   - `lolz_enc_ldmf.c/.h` — encoder-side ldmf (Wave 9 port of
     `tools/ref/lolz_refenc_ldmf.py`): inverse ldmf blob encoder (f1..f4
     fields, model template, value codecs `f_2dc90`/`f_2e160`/`f_2eab0`/
@@ -114,7 +129,8 @@ it into the link.
     unless `--detect=off`, special-model defaults `gm=2`, `dmX=0`, `dmY=0`),
     internal verification env hooks (`LOLY_ENC_FORCE_TYPE`, `FORCE_AUX`,
     `GM`, `DMX`, `DMY`, `MATCH_MIN`, `NO_LZ`, `NO_RAW_FALLBACK`,
-    `CHUNK_MAX`, `PARSER`, `CHAIN`, `MATCH_LENS`), progress/cancel, stats
+    `CHUNK_MAX`, `PARSER`, `CHAIN`, `MATCH_LENS`), `threads` mapping to the
+    stream/worker pool, progress/cancel, stats
     (`input_bytes`, encoded `output_bytes`, `blocks` = records/blocks,
     `elapsed_us`), sink callbacks and error mapping.
 
@@ -225,7 +241,7 @@ effective parameters are resolved there:
 | `--ldmf-min-len=N` | minimum long-distance match length `1 << N` bytes (5..12; default 8 = 256); finder rejects shorter spans (also quantizes min length, approximating `-ldl` granularity) |
 | `--ldmf-memory=N` | hash-table memory budget `16 MiB << min(N,4)` (0..9; default 1 = 32 MiB); table capacity is sized `min(next_pow2(2*grid), budget_slots)` and bounded probes cap work (approximates `-ldc`) |
 | `--ldmf-parser=0\|1\|2` | hash grid step 16/8/4 bytes (default preset 0/1/2 for levels 3/4/5); step is doubled when the `--ldmf-memory` budget cannot hold the grid at <= ~75% load (approximates the original `-lde` matcher clones by search density) |
-| `--threads` | validated and accepted; single worker (`mt=1`), no effect on stream bytes |
+| `--threads` | requested worker threads (0 = auto, 1..256 validated; effective cap 16 because the header `mt` field is 4 bits).  Auto resolves to `min(online CPUs, 16, floor(len / 2 MiB))`, at least 1, so inputs smaller than 2 MiB stay single-stream (baseline corpora unchanged); explicit counts split even small inputs.  In `mtt0` the count is the stream count `S` (also capped by input bytes) stored in header `mt`; each stream owns its models/ring/matcher/H/ldmf blob and records are written round-major/thread-minor.  In `mtt1` it is the worker-pool size (capped by block count) and stored in header `mt`; independent blocks keep fresh state and inline `[V][H][L][data]`.  Deterministic for fixed input/options/effective thread count; progress/cancel shared across workers. |
 
 The internal stream encoder `lolz_enc_stream_encode` accepts `cm=0` as well;
 the CLI has no `--cm` switch so it always asks for cm=1.  The cm=0 path was
@@ -274,8 +290,9 @@ Python refdec and original Wine oracle):
   (with os 6) -> 16725/16583/16553/16703; `--fba` 0/64/256 on pure optimal
   `mixed_64k` 15798/15803/15803 and `zero_64k` 77/83/83 (0 disables the
   long-match jump and is slower: ~1.0 s vs 0.05 s on zero_64k);
-  out-of-range `--oh`/`--os` still exit 2.  `--threads` remains a validated
-  no-op in this single-worker encoder (ldmf options became active in Wave 9).
+  out-of-range `--oh`/`--os` still exit 2.  `--threads` was still a validated
+  no-op in the Wave 9 single-worker encoder (ldmf options became active in
+  Wave 9; multithreading landed in Wave 10 below).
 - Price model validation: C vs Python `PriceModel` on 200,000 random cases
   per cm mode (cm=0/1, literals/new/rep, raw low bits) -> **0 mismatches**;
   C price vs actual C encoder event sums (`PRICE_TABLE` / `bits<<12`) on 3,000
@@ -333,12 +350,59 @@ Python refdec and original Wine oracle):
   parser 1 with `--ldmf-memory=0` clamps back to step 16; `--ldmf-memory`
   0..9 accepted; out-of-range CLI values exit 2; `--lmode=1 --ldmf=on`
   forces ldmf=0 and byte8 bit0=0 (3 MiB multi-block oracle OK, identical to
-  ldmf off); `--threads=4` is byte-identical no-op; empty input emits valid
+  ldmf off); `--threads=4` was a byte-identical no-op in Wave 9 (superseded
+  in Wave 10); empty input emits valid
   stream with total=0 blob and decodes by loly/refdec/oracle.
 - Decoder regression: `tests/run_diff.sh -- tests/decoders/loly.sh`
   **112/112 passed**; `make check` **133 checks passed**; clean `make` zero
   warnings.  Debug build (`make debug`, FPC range/overflow checks) spot
   cases (small mixed, active 17 MiB spans, mtt1, empty) clean.
+
+### Wave 10 multithreading results (2026-12-21)
+
+- True workers/multi-stream framing implemented as described above.  Default
+  auto `--threads` (0 from the CLI) resolves to 1 for inputs <2 MiB and to
+  `min(online CPUs,16,floor(len/2MiB))` otherwise; explicit 1..256 is capped
+  to 16.  `mtt0` splits input round-major/thread-minor (including the final
+  partial round q/r share with thread 0 getting the remainder, capped at one
+  block) with independent per-thread state/H/ldmf blobs and verifies record
+  counts; `mtt1` workers pull block indices through a mutex and write into
+  deterministic per-block result slots.  `pthread` links from glibc without
+  Makefile changes on this host.
+- Verification with `build/loly` (clean rebuild, 0 warnings):
+  - `make check`: **133 checks passed**; `tests/run_diff.sh --
+    tests/decoders/loly.sh`: **112/112 passed**.
+  - `tests/encode/run_encode_diff.sh --quick` (oracle): **20/20 PASS**,
+    0 WARN, 0 FAIL, 1,179,121 B -> ratio **0.7090** (matches Wave 9
+    baseline; default auto resolves 1 stream on this corpus).  Full
+    `--no-oracle` 71 cases: **71/71 PASS**, 1,578,779 B -> ratio **0.1855**
+    (exact Wave 9 baseline).
+  - `--quick --no-oracle --threads 4`: **20/20**, ratio 0.7183 (larger due to
+    per-stream model resets; expected mtt0 tradeoff); `--threads 2`: **20/20**
+    ratio 0.7130; `--lmode=1 --threads 4`: **20/20** ratio 0.7088.
+  - Oracle acceptance: mtt0 `mt=4` on mixed/zero/text/random/raw16/DXT1
+    (`--ldmf=on/off`), mtt0 multi-block 3 MiB with `--block-size=2M --dict=16M`
+    at threads 1/2/4, mtt1 multi-block 3 MiB at threads 2/4 (and lmode1
+    `--ldmf=on` forcing ldmf off), 34 MiB multi-stream with active per-thread
+    ldmf spans (both blobs N=76, size 10,449 B ldmf-on vs 11,715 B off),
+    16.3 MiB default auto (8 streams, 271,864 B), uneven final-round edges
+    (`4 MiB+1` 2 streams -> records t0,t1,t0; 10 B/16 threads; 100 B/16
+    threads), and empty/1-byte inputs — all decoded byte-exact by loly,
+    Python refdec and original Wine oracle.  `mtt1` headers store the
+    effective worker count but decoders ignore it (refdec/loly decode fresh
+    inline blocks; original decoder derives its own thread count).
+  - Determinism: repeated runs (3x) of mtt0 threads4, mtt1 threads4, mtt0/mtt1
+    multi-block and auto produced identical SHA-256.  SIGINT during level-5
+    mtt0 threads4 and mtt1 threads4 runs exited 130 with no output/temp left.
+  - 8 MiB benchmark (`--no-verify --no-sync`, level 3 default auto):
+    threads1 0.71 s/RSS 73 MB, threads4 0.54 s/RSS 143 MB, auto(4) 0.52 s;
+    mtt1 multi-block (`--block-size=2M --dict=16M`) threads1 1.78 s vs
+    threads4 0.50 s (3.6x).  Memory peaks modest for moderate inputs (auto
+    16 streams on 34 MiB ~466 MB; per-thread ldmf hash budget dominates).
+  - ASan+UBSan C ABI harness (scratch) over fixtures, 3 MiB multi-block,
+    empty/1-byte, threads 0/2/4, lmode 0/1, ldmf on/off, detect off, cm=0/1
+    direct stream calls, sink-failure and progress-cancel paths: clean, no
+    leaks; TSan on mixed/3 MiB cases: clean.
 
 ### Remaining encoder work
 
@@ -356,11 +420,16 @@ Python refdec and original Wine oracle):
    grid step / memory budget / min-length threshold, and requires aligned
    grid destinations (parser level 0 step 16; 1/2 step 8/4).  ldmf spans
    restrict their chunks to type-0 (special/detected chunk types are not mixed
-   with ldmf spans), and raw chunks with spans are never emitted.  True
-   multi-thread per-thread blobs/round-robin records (`mt>1`) and `mtt1` ldmf
-   are not implemented (mtt1 forces ldmf off).
-3. Multithreading / multi-stream `mtt0` (`mt>1`), `--threads` worker pool;
-   currently single worker, `mt=1`.
+   with ldmf spans), and raw chunks with spans are never emitted.  Per-thread
+   ldmf blobs/spans now work for mtt0 `mt>1`; `mtt1` still forces ldmf off.
+3. Multithreading refinements: `mtt0` auto uses multiple streams on inputs
+   >=2 MiB, which resets models per stream and can reduce compression on
+   highly repetitive data (a format property; explicit `--threads=1` keeps
+   single-stream output).  `mtt1` parallelism is limited by block count
+   (existing block-size resolution can yield one block on moderate inputs
+   unless `--block-size` is set).  Progress caches are serialised through a
+   global mutex per run; per-worker ldmf hash tables dominate memory at high
+   thread counts.
 4. Parser/model tuning beyond the exposed knobs: class 0 (len-1 rep0) and
    class 11 (rolz), `-ac/-x/-al`, `-lm` extra literal models, model context
    fields (`-bm/-bc/-bll/-blr/-blo`) exposed only as fixed defaults, and
@@ -371,9 +440,9 @@ Python refdec and original Wine oracle):
 ## Proposed module split (original plan, for reference)
 
 Each module is plain C99 (C89-friendly where practical), no external
-libraries, and keeps no mutable global state so decodes/encodes can run
-concurrently. Read-only lookup tables may be `static const`. Reference docs
-are under `docs/re/`.
+libraries (the encoder uses POSIX pthreads for its workers), and keeps no
+mutable global state so decodes/encodes can run concurrently. Read-only
+lookup tables may be `static const`. Reference docs are under `docs/re/`.
 
 | module | responsibility | reference |
 |---|---|---|

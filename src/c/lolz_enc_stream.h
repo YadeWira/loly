@@ -36,6 +36,7 @@ typedef struct lolz_enc_cfg {
     uint32_t ldmf_min_len;/* minimum long-match length (1<<ldmf-min-len) */
     uint32_t ldmf_memory; /* ldmf memory ratio 0..9 (hash budget)        */
     uint32_t ldmf_parser; /* ldmf parser level 0..2 (grid density)       */
+    int threads;          /* 0 = auto, 1..256 requested (effective <=16) */
 } lolz_enc_cfg;
 
 /*

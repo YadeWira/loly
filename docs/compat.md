@@ -199,7 +199,7 @@ compat `--level=N`).
 |---|---|---|---|
 | `-d<N>` (`-d16m`, `-d64m`, `-d24m`) | `atoi(rest)>>4` in 16 MB units; clamp 1..127 (64M) | `--dict=<code*16>M` | e.g. `-d24m` -> 16M, `-d4096m` -> 2032M; original per-input cap not reproduced |
 | `-mtb<N>` | `(atoi>>1)-1`, block MB `2*code+2`, 2..512 (32M) | `--block-size=<even>M` | odd MB rounded down; `-mtb33m` -> 32M; `mtt1` combined clamp not reproduced |
-| `-mt<N>` | stored `N-1` u8, clamp 0..15; `-mt0` wraps to 16 threads (1) | `--threads=<1..16>` | modern encoder currently single-worker; `--threads` accepted/no-op |
+| `-mt<N>` | stored `N-1` u8, clamp 0..15; `-mt0` wraps to 16 threads (1) | `--threads=<1..16>` | mapped to C encoder workers/multi-stream (WP29); exact original scheduling/ratios differ (allowed policy) |
 | `-mtt<0/1>` | lmode bit31 (0 interleaved, 1 independent) | `--lmode=0|1` | implemented; when `mtt1`, compat forces `--ldmf=off` (original validation) |
 | `-tt<N>` | parser paths, clamp 1..256 (4) | `--parser-paths=N` | modern maps to chain depth/DP paths; not algorithm-identical |
 | `-oh<N>` | 8..14 (12) | `--oh=N` | implemented (optimal parser) |
@@ -533,9 +533,11 @@ retained as the implementation blueprint.
   failure rather than exact text.
 - The WP28 Python prototype remains in `tools/compat/` unchanged as a reference; native
   code does not spawn Python or `build/loly a`/`x`.
-- `--threads` is still accepted/no-op in the C encoder (single worker; `mtt0 mt>1` not yet
-  implemented); legacy `-mt` parallelism is therefore not reproduced yet. `-mtt1` is
-  implemented and tested, and forces `ldmf=off` as in the original.
+- `--threads` is mapped to the C encoder's multithreading/multi-stream layer (WP29):
+  `mtt0` splits into per-thread streams (`mt` cap 16), `mtt1` parallelizes independent
+  blocks.  Output bytes/ratio can differ from the original (each stream resets models)
+  and scheduling is not algorithm-identical.  `-mtt1` forces `ldmf=off` as in the
+  original.
 - `-ldmf/-ldl/-ldc/-lde` now map to the C ldmf encoder (WP26) using hashed long-distance
   spans with approximations for memory/parser mapping (see table above); streams remain
   valid and original-decoder-compatible. `-pc/-cm/-dm/-gm/...` model pins remain ignored.

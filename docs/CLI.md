@@ -35,8 +35,14 @@ chunk, comparing candidate payloads conservatively against type-0/raw;
 The ldmf long-distance match finder is implemented for `mtt0` streams
 (`--ldmf=on` emits the per-thread blob, long-distance match spans and
 ldmf-aware token skipping; levels 3..5 enable it, levels 1..2 leave it off);
-`mtt1` (`--lmode=1`) forces it off as the format requires.  `--threads` is
-still validated and accepted by the current single-worker encoder (`mt=1`).
+`mtt1` (`--lmode=1`) forces it off as the format requires.  `--threads=N`
+(0 = auto) drives real workers/multi-stream framing: `mtt0` splits input into
+`mt` independent per-thread streams (own models/ring/ldmf blob/H, round-major
+records; effective cap 16 because the header `mt` field is 4 bits), `mtt1`
+encodes independent blocks in a worker pool with inline `[V][H][L][data]`.
+Auto resolves to `min(CPUs, 16, floor(len / 2 MiB))`, at least 1, so small
+inputs stay single-stream; explicit thread counts split even small inputs.
+Output is deterministic for fixed input/options/effective thread count.
 Streams are readable by loly, the Python reference decoder and the original
 decoder (validated by the encode harness). `selftest` checks the FreePascal
 safety layer and passes. Codec modules (`src/c/`, `src/c/README.md`) fill in
@@ -225,8 +231,13 @@ Parser/option mapping:
   `-ldl` granularity exponent, `-ldc` memory ratio and `-lde` matcher clone
   heuristics; the wire format is unchanged.  `--lmode=1` (`mtt1`) forces ldmf
   off (byte8 bit0 = 0, no blob), as the original packer does.
-- **`--threads`** is validated and accepted but the current encoder is still
-  single-worker (`mt=1`); it does not change stream bytes.
+- **`--threads=N`** (default auto, 0 passed by the CLI; explicit 1..256
+  validated) uses real workers/multi-stream framing as described above.
+  In `mtt0`, multi-stream encoding resets models per stream, so more threads
+  can trade some ratio for speed (e.g. the 35-fixture corpus: 0.7090 at auto
+  single-stream vs 0.7183 at `--threads 4` quick); `mtt1` independent blocks
+  parallelize with smaller changes.  `--threads=1` reproduces the previous
+  single-stream output.
 - **`--block-size`** is capped for `mtt0` by `min(SIZE, dictionary/2)` (the
   original packer validation `blockbyte <= 4*dict_units - 1`), so streams with
   small dictionaries remain oracle-decodable.
