@@ -28,14 +28,18 @@ position contexts (12..15), raw graphic models (types 1..4 / states 5..8,
 `gm` X/Y) and DXT1/3/5 models (types 5..7 / states 0..4, `dmX`/`dmY`) per
 chunk, comparing candidate payloads conservatively against type-0/raw;
 `--detect=off` disables special chunks.  Level presets and `--dict`,
-`--block-size`, `--parser-paths`, `--lmode`, `--oh`, `--os`, `--fba` and
+`--block-size`, `--parser-paths`, `--lmode`, `--ldmf`, `--ldmf-min-len`,
+`--ldmf-memory`, `--ldmf-parser`, `--oh`, `--os`, `--fba` and
 `--fbb` are applied (see the mapping below and `src/c/README.md`).
-`--threads` and `--ldmf*` remain validated and accepted but have no effect on
-the current single-worker, ldmf-off encoder yet. Streams are readable by loly,
-the Python reference decoder and the original decoder (validated by the encode
-harness). `selftest` checks the FreePascal safety layer and passes. Codec
-modules (`src/c/`, `src/c/README.md`) fill in behavior without changing this
-CLI.
+The ldmf long-distance match finder is implemented for `mtt0` streams
+(`--ldmf=on` emits the per-thread blob, long-distance match spans and
+ldmf-aware token skipping; levels 3..5 enable it, levels 1..2 leave it off);
+`mtt1` (`--lmode=1`) forces it off as the format requires.  `--threads` is
+still validated and accepted by the current single-worker encoder (`mt=1`).
+Streams are readable by loly, the Python reference decoder and the original
+decoder (validated by the encode harness). `selftest` checks the FreePascal
+safety layer and passes. Codec modules (`src/c/`, `src/c/README.md`) fill in
+behavior without changing this CLI.
 
 ## Build and run
 
@@ -150,7 +154,7 @@ again by the C codec core:
 |---|---|---|---|
 | `--level=N` | (new preset concept) | 1..5; default 3 | 3 |
 | `--dict=SIZE` | `-d<MB>` | 16M..2032M | 64M |
-| `--block-size=SIZE` | `-mtb<MB>` | 2M..512M | 32M |
+| `--block-size=SIZE` | `-mtb<MB>` | 2M..512M (mtt0 also capped at dict/2) | 32M |
 | `--lmode=0\|1` | `-mtt<0/1>` | 0 = interleaved blocks, 1 = independent blocks | 0 |
 | `--parser-paths=N` | `-tt<N>` | 1..256 | 4 (level preset) |
 | `--ldmf=on\|off` | `-ldmf<0/1>` | `on`/`off` (also `1`/`0`) | on |
@@ -170,7 +174,7 @@ preset value, then explicit options override it):
 |---:|---|---|---|---|---:|---:|---|---|
 | 1 | 16M | 16M | 256K | greedy | 64 | 1 | off | 0 |
 | 2 | 32M | 32M | 512K | lazy | 80 | 2 | off | 0 |
-| 3 (default) | 64M | 32M | 2M | auto | 96 | 4 | on | 0 |
+| 3 (default) | 64M | 32M | 2M | auto | 64 | 4 | on | 0 |
 | 4 | 256M | 64M | 2M | auto | 128 | 8 | on | 1 |
 | 5 | 1024M | 128M | 2M | auto | 192 | 16 | on | 2 |
 
@@ -206,8 +210,21 @@ Parser/option mapping:
   the complete greedy and optimal streams and never grows beyond the greedy
   stream; if greedy falls back to raw for every chunk the optimal run is
   skipped for speed.
-- **`--threads` and `--ldmf*`** are validated and accepted but remain no-ops
-  for the current single-worker, ldmf-off encoder (stream is ldmf=0, mt=1).
+- **`--ldmf=on|off` and `--ldmf-*`** control the long-distance match finder
+  (implemented port of `tools/ref/lolz_refenc_ldmf.py`; `mtt0` only):
+  `--ldmf-min-len=N` sets the minimum long-match length to `1 << N` bytes
+  (default 8 = 256 B), `--ldmf-memory=N` scales the finder hash-table memory
+  budget (`16 MiB << min(N,4)`) and `--ldmf-parser=0|1|2` selects the hash
+  grid density (16/8/4-byte step, clamped coarser when the memory budget
+  cannot hold the grid at bounded load).  These approximate the original
+  `-ldl` granularity exponent, `-ldc` memory ratio and `-lde` matcher clone
+  heuristics; the wire format is unchanged.  `--lmode=1` (`mtt1`) forces ldmf
+  off (byte8 bit0 = 0, no blob), as the original packer does.
+- **`--threads`** is validated and accepted but the current encoder is still
+  single-worker (`mt=1`); it does not change stream bytes.
+- **`--block-size`** is capped for `mtt0` by `min(SIZE, dictionary/2)` (the
+  original packer validation `blockbyte <= 4*dict_units - 1`), so streams with
+  small dictionaries remain oracle-decodable.
 
 ## Output safety and lifecycle
 

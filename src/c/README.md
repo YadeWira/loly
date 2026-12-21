@@ -38,7 +38,8 @@ it into the link.
   - `lolz_tables.c/.h` — generated static tables (WP12; do not edit).
 - Encoder modules (Wave 6 port of `tools/ref/lolz_refenc.py`; Wave 7 adds
   special models and detection; Wave 8 adds the WP22 price model and
-  greedy/lazy/optimal/auto parser):
+  greedy/lazy/optimal/auto parser; Wave 9 adds the ldmf encoder
+  (`lolz_enc_ldmf.c/.h`) and its `mtt0` stream integration):
   - `lolz_enc_rans.c/.h` — generic forward event recorders (14/15-bit binary
     models, 8/16-symbol threshold CDFs with signed target updates, cm=1 mixed
     16-symbol model with weight update, raw low-bit events; event frequencies
@@ -88,7 +89,25 @@ it into the link.
     header emission (`dmX`/`dmY`/`gm`/`cm`/`mtt`/dict/blockbyte), `mtt0`
     shared-stream records and `mtt1` independent-block framing, end-marker
     chunk header, H stream flush, record capacity `A16`, raw/chunk counters,
-    sink output and progress stages.
+    sink output and progress stages.  Wave 9 adds ldmf integration: plan/blob
+    construction before chunk encoding, per-chunk skip-span lookup,
+    type-0-only candidate restriction for span chunks, raw-fallback safety
+    (`chunks with spans are never raw`; a raw chunk must not cross a pending
+    descriptor source-end threshold whose source is older than the dictionary
+    ring), per-thread `[N][blob]` emission before `A16/V/H`, and forcing
+    ldmf off for `mtt1`.
+  - `lolz_enc_ldmf.c/.h` — encoder-side ldmf (Wave 9 port of
+    `tools/ref/lolz_refenc_ldmf.py`): inverse ldmf blob encoder (f1..f4
+    fields, model template, value codecs `f_2dc90`/`f_2e160`/`f_2eab0`/
+    `f_2e630`, regular/copy-B/run/flush descriptor commands with LD6 state
+    simulation, closing entry and backward rANS flush), bounded hash-grid
+    long-distance match finder (16-byte keys, monotonic non-overlapping
+    source spans outside the dictionary window, progress/cancel aware,
+    grid step/density/memory knobs), and descriptor plan builder splitting
+    matches at chunk boundaries and 65535-byte pieces while producing merged
+    per-chunk skip spans.  The planner emits regular entries plus the final
+    flush command (byte-identical to the prototype blob on verified cases);
+    the copy-B/run command encoders are included for completeness.
   - `loly_enc.c` — `loly_encode`: ABI validation (unchanged ranges/errors),
     input loading via `lolz_common`, level/option resolution (parser mode,
     chain depth, chunk cap, tt paths, oh/os, fba/fbb long-skip, detect on
@@ -193,7 +212,7 @@ effective parameters are resolved there:
 |---|---|
 | `--level=N` (default 3) | preset `dict`/`block size`/`chunk cap`/`parser mode`/`max_chain`/`parser_paths`/ldmf/ldmf_parser: 1:16M/16M/256K/greedy/64/1/off/0; 2:32M/32M/512K/lazy/80/2/off/0; 3:64M/32M/2M/auto/64/4/on/0; 4:256M/64M/2M/auto/128/8/on/1; 5:1024M/128M/2M/auto/192/16/on/2 |
 | `--dict=SIZE` | caps dictionary units: `min(ceil(len/16M), floor(SIZE/16M))`, clamped 1..127 (header dict field; ring is lazy-paged) |
-| `--block-size=SIZE` | caps block units: `min(ceil(len/2M), floor(SIZE/2M))`, clamped 1..255; `blockbyte=units-1` |
+| `--block-size=SIZE` | caps block units: `min(ceil(len/2M), floor(SIZE/2M))`, clamped 1..255; `blockbyte=units-1`; `mtt0` also capped at `4*dict_units` (block size <= dictionary/2, original packer validation, required for oracle-decodable small-dictionary multi-block streams) |
 | `--parser-paths=N` | optimal-parser DP arrivals per position (`-tt`), 1..256; used by optimal/auto (not by greedy/lazy); effective value is further capped by the row memory budget (~255 at default oh 12, 63 at oh 14, 256 at oh 8) |
 | `--oh=N` | hard lookahead exponent 8..14 for the optimal DP (`1<<oh` bytes); no effect on greedy/lazy levels |
 | `--os=N` | soft slice exponent 0..oh (`1<<os` bytes; 0 => 1); no effect on greedy/lazy levels |
@@ -202,7 +221,11 @@ effective parameters are resolved there:
 | internal | raw fallback always enabled; cm=1 from CLI; chunk cap from level preset (`LOLY_ENC_CHUNK_MAX` overrides) |
 | `--detect=on\|off` | on (default/`LOLY_AUTO`) = per-chunk detector + conservative candidate trials (types 0, 1..7, 12..15); off = type-0/raw only; optimal parser applies to type-0, o1 (12..15) and 0x3e LZ token loops, special types 1..7 keep the guarded greedy matchfinder |
 | special defaults | `gm=2`, `dmX=0`, `dmY=0`; settings header reflects them; internal `LOLY_ENC_GM/DMX/DMY/...` hooks override for verification |
-| `--threads`, `--ldmf*` | validated and accepted; single worker, ldmf off (no blob), still no modeling effect |
+| `--ldmf=on\|off` | on = emit settings ldmf bit (byte8 bit0) + per-thread `[u32 N][blob]` + long-distance match spans + ldmf-aware token skip; off = existing stream (no blob, byte8 bit0=0); default from level preset (levels 1..2 off, 3..5 on); `mtt1` (`--lmode=1`) forces off (byte8 bit0=0, no blob) |
+| `--ldmf-min-len=N` | minimum long-distance match length `1 << N` bytes (5..12; default 8 = 256); finder rejects shorter spans (also quantizes min length, approximating `-ldl` granularity) |
+| `--ldmf-memory=N` | hash-table memory budget `16 MiB << min(N,4)` (0..9; default 1 = 32 MiB); table capacity is sized `min(next_pow2(2*grid), budget_slots)` and bounded probes cap work (approximates `-ldc`) |
+| `--ldmf-parser=0\|1\|2` | hash grid step 16/8/4 bytes (default preset 0/1/2 for levels 3/4/5); step is doubled when the `--ldmf-memory` budget cannot hold the grid at <= ~75% load (approximates the original `-lde` matcher clones by search density) |
+| `--threads` | validated and accepted; single worker (`mt=1`), no effect on stream bytes |
 
 The internal stream encoder `lolz_enc_stream_encode` accepts `cm=0` as well;
 the CLI has no `--cm` switch so it always asks for cm=1.  The cm=0 path was
@@ -251,8 +274,8 @@ Python refdec and original Wine oracle):
   (with os 6) -> 16725/16583/16553/16703; `--fba` 0/64/256 on pure optimal
   `mixed_64k` 15798/15803/15803 and `zero_64k` 77/83/83 (0 disables the
   long-match jump and is slower: ~1.0 s vs 0.05 s on zero_64k);
-  out-of-range `--oh`/`--os` still exit 2.  `--threads` and `--ldmf*` remain
-  validated no-ops (single worker, ldmf off).
+  out-of-range `--oh`/`--os` still exit 2.  `--threads` remains a validated
+  no-op in this single-worker encoder (ldmf options became active in Wave 9).
 - Price model validation: C vs Python `PriceModel` on 200,000 random cases
   per cm mode (cm=0/1, literals/new/rep, raw low bits) -> **0 mismatches**;
   C price vs actual C encoder event sums (`PRICE_TABLE` / `bits<<12`) on 3,000
@@ -267,6 +290,56 @@ Python refdec and original Wine oracle):
   **112/112 passed**; `make check` **133 checks passed**; clean `make`
   zero warnings.
 
+### Wave 9 ldmf encoder results (2026-12-21)
+
+- `lolz_enc_ldmf.c/.h` ported WP25's `tools/ref/lolz_refenc_ldmf.py`:
+  no-match blobs are byte-identical to the Python prototype for totals
+  0/1/64/1000/65536/17.8M/21M (e.g. 65536 -> `ae0fa1013012e3c1`,
+  empty -> `5` bytes `781dd51a20`); active blobs are byte-identical on the
+  21 MiB repeat (88-byte blob on 256 KiB chunking, 80 bytes on 2 MiB chunks)
+  and all produced streams decode byte-exact with loly, Python refdec and the
+  original Wine oracle.
+- 21 MiB repeat (`l21`, `--dict=16M`): ldmf on vs off vs oracle pack
+  `-ldmf1 -mt1 -d16m` (input 22,020,096 B):
+  - default level 3 (`--ldmf=on`, auto, detect, 2 MiB chunks, 8 MiB blocks):
+    **1,063,884 B** vs ldmf0 **2,112,371 B** (50.4%), oracle **1,054,527 B**
+    (default blockbyte is now capped to 8 MiB for dict 16 MiB, matching the
+    original packer validation and making both ldmf0/ldmf1 oracle-decodable).
+  - level 1 greedy/detect-off (`--level=1 --detect=off --ldmf=on`):
+    **1,054,104 B** (same blob as prototype; 423 B smaller than oracle).
+  - forced 256 KiB chunks (`LOLY_ENC_CHUNK_MAX=262144` with level 3):
+    **1,054,045 B** (482 B smaller than oracle).
+  - ldmf0 level 1: **2,102,569 B** (same as prototype).
+- WP25 active-match corpus (level 1, detect off, 256 KiB chunks, ldmf on):
+  unaligned 1,054,124 B, multi 2,101,927 B, blockcross 1,055,079 B,
+  zeros17m 4,875 B; ldmf0 counterparts 2,105,724 / 4,198,903 / 2,103,540 /
+  4,863 B.  All loly x, refdec and oracle unpack exact (python refdec also
+  verified on the 21 MiB default stream and blockcross).  Raw-safety stress
+  (21 MiB random with a repeated 1 MiB tail and thousands of raw chunks,
+  forcing the raw-unsafe chunk to be coded): loly and oracle exact.
+- Harness results with new build: `--quick` with all three decoders **20/20
+  PASS**, 0 WARN/FAIL, aggregate **1,179,121 B ratio 0.7090** (baseline
+  1,178,894 / 0.7088; the +227 B is blob overhead on no-match small cases);
+  full 71-case `--no-oracle` **71/71 PASS**, **1,578,779 B ratio 0.1855**
+  (baseline 1,577,989 / 0.1854; +790 B blob overhead); `--ldmf=off` quick
+  streams are byte-identical SHA-256 to baseline and full 71/71 returns
+  **1,577,989 B / 0.1854**.  Level presets 1/2 emit ldmf=0, levels 3/4/5 emit
+  ldmf=1 (mixed64k streams: 16,167 / 16,163 / 15,815 / 15,818 / 15,816 B,
+  all oracle OK); level 4/5 presets apply ldmf-parser 1/2 (an 8-byte-aligned
+  17 MiB repeat is found by levels 4/5 and missed by level 3).
+- Option/boundary checks: `--ldmf-min-len` 5..10 accept a 1024-byte span at
+  17 MiB distance and 11/12 reject it (5,924 vs 6,903 B); `--ldmf-parser`
+  0 misses an 8-byte-aligned span, 1/2 find it (6,905 vs 5,925 B), and
+  parser 1 with `--ldmf-memory=0` clamps back to step 16; `--ldmf-memory`
+  0..9 accepted; out-of-range CLI values exit 2; `--lmode=1 --ldmf=on`
+  forces ldmf=0 and byte8 bit0=0 (3 MiB multi-block oracle OK, identical to
+  ldmf off); `--threads=4` is byte-identical no-op; empty input emits valid
+  stream with total=0 blob and decodes by loly/refdec/oracle.
+- Decoder regression: `tests/run_diff.sh -- tests/decoders/loly.sh`
+  **112/112 passed**; `make check` **133 checks passed**; clean `make` zero
+  warnings.  Debug build (`make debug`, FPC range/overflow checks) spot
+  cases (small mixed, active 17 MiB spans, mtt1, empty) clean.
+
 ### Remaining encoder work
 
 1. Finer detector/segmentation and width hints: current selector is
@@ -276,8 +349,16 @@ Python refdec and original Wine oracle):
    chunks (DXT/raw types 1..7) still use guarded greedy matching rather than
    price-based optimal parsing; `gen_dxt_64k` remains a case where o1/type-0
    can beat DXT special models.
-2. ldmf encoder (blob generation/descriptor VM, long-distance match
-   dedupe/sort); stream is always ldmf=0 and `--ldmf*` are validated no-ops.
+2. ldmf encoder gaps: descriptor command selection currently emits regular
+   entries plus the flush command (copy-B/run encoders exist but the planner
+   does not choose them yet); the finder uses a single latest grid candidate
+   per 16-byte key (no hash-chain search), approximates `-lde/-ldc/-ldl` via
+   grid step / memory budget / min-length threshold, and requires aligned
+   grid destinations (parser level 0 step 16; 1/2 step 8/4).  ldmf spans
+   restrict their chunks to type-0 (special/detected chunk types are not mixed
+   with ldmf spans), and raw chunks with spans are never emitted.  True
+   multi-thread per-thread blobs/round-robin records (`mt>1`) and `mtt1` ldmf
+   are not implemented (mtt1 forces ldmf off).
 3. Multithreading / multi-stream `mtt0` (`mt>1`), `--threads` worker pool;
    currently single worker, `mt=1`.
 4. Parser/model tuning beyond the exposed knobs: class 0 (len-1 rep0) and

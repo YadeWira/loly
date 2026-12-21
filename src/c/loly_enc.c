@@ -19,11 +19,15 @@
  *   - --detect=on selects per-chunk candidate chunk types (type-0, o1
  *     12..15, raw 1..4 / DXT 5..7 special models) and picks the smallest
  *     coded/raw payload conservatively; --detect=off forces type-0/raw;
- *   - --threads, --ldmf*, --oh/--os, --fba/--fbb are validated and accepted;
- *     ldmf and multithreading are not yet applied (stream is ldmf off,
- *     single worker).
+ *   - --threads, --oh/--os, --fba/--fbb map to parser/chunk settings;
+ *     multithreading still uses a single worker (mt=1), while ldmf is
+ *     implemented for mtt0 (blob + long-distance spans; mtt1 forces it off);
+ *   - --ldmf=on|off selects the ldmf bit/blob/spans; --ldmf-min-len maps to
+ *     minimum match length 1<<N; --ldmf-memory scales the finder hash budget;
+ *     --ldmf-parser selects finder grid density (clamped by memory).
  *   - Internal env hooks (LOLY_ENC_FORCE_TYPE/FORCE_AUX/GM/DMX/DMY/
- *     MATCH_MIN/NO_LZ/NO_RAW_FALLBACK/CHUNK_MAX) exist only for verification.
+ *     MATCH_MIN/NO_LZ/NO_RAW_FALLBACK/CHUNK_MAX/PARSER/CHAIN/MATCH_LENS)
+ *     exist only for verification.
  * cm defaults to 1 for the CLI; the internal stream encoder also supports
  * cm=0 (exercised by the codec test harness).
  */
@@ -263,6 +267,13 @@ static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
     int parser_paths = (options->parser_paths != LOLY_AUTO) ?
                            options->parser_paths : ps->parser_paths;
     int lmode = (options->lmode != LOLY_AUTO) ? options->lmode : 0;
+    int ldmf = (options->ldmf != LOLY_AUTO) ? options->ldmf : ps->ldmf;
+    int ldmf_min_exp = (options->ldmf_min_len != LOLY_AUTO) ?
+                           options->ldmf_min_len : 8;
+    int ldmf_memory = (options->ldmf_memory != LOLY_AUTO) ?
+                          options->ldmf_memory : 1;
+    int ldmf_parser = (options->ldmf_parser != LOLY_AUTO) ?
+                          options->ldmf_parser : ps->ldmf_parser;
     int oh = (options->oh != LOLY_AUTO) ? options->oh : 12;
     int os_exp = (options->os != LOLY_AUTO) ? options->os : 8;
     int fba = (options->fba != LOLY_AUTO) ? options->fba :
@@ -321,6 +332,12 @@ static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
             }
         }
     }
+    /* Original mtt0 validation: block size <= dictionary/2 (blockbyte <=
+     * 4*dict_units - 1).  Larger blocks are rejected/mis-decoded by the
+     * original decoder; apply the same cap here. */
+    if (lmode == 0 && block_units > 4u * dict_units) {
+        block_units = 4u * dict_units;
+    }
     if (os_exp > oh) {
         os_exp = oh;
     }
@@ -334,6 +351,28 @@ static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
         oh = 14;
     }
     long_skip = (uint32_t)((fbb > fba) ? fbb : fba);
+    if (ldmf_min_exp < 5) {
+        ldmf_min_exp = 5;
+    }
+    if (ldmf_min_exp > 12) {
+        ldmf_min_exp = 12;
+    }
+    if (ldmf_memory < 0) {
+        ldmf_memory = 0;
+    }
+    if (ldmf_memory > 9) {
+        ldmf_memory = 9;
+    }
+    if (ldmf_parser < 0) {
+        ldmf_parser = 0;
+    }
+    if (ldmf_parser > 2) {
+        ldmf_parser = 2;
+    }
+    if (lmode == 1) {
+        /* mtt1 independent blocks have no ldmf init path; forces ldmf off. */
+        ldmf = 0;
+    }
     cfg->cm = 1;
     cfg->dict_field = (uint32_t)dict_units;
     cfg->blockbyte = (uint32_t)(block_units - 1u);
@@ -355,6 +394,10 @@ static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
     cfg->force_aux = -1;
     cfg->match_min = -1;
     cfg->no_lz = 0;
+    cfg->ldmf = ldmf ? 1 : 0;
+    cfg->ldmf_min_len = (uint32_t)1u << (uint32_t)ldmf_min_exp;
+    cfg->ldmf_memory = (uint32_t)ldmf_memory;
+    cfg->ldmf_parser = (uint32_t)ldmf_parser;
     /* Internal verification hooks (not part of the public CLI/ABI). */
     {
         const char *v;

@@ -1264,16 +1264,21 @@ static int match_len_valid(int kind, uint32_t l, uint64_t arg)
 
 static int encode_chunk_lz(lolz_enc_state *st, lolz_enc_matcher *m,
                            lolz_enc_evvec *ev, const uint8_t *sdata,
-                           size_t total, int typ, int match_min, lolz_ctx *c)
+                           size_t total, int typ, int match_min,
+                           const lolz_enc_ldmf_span *spans, size_t nspans,
+                           lolz_ctx *c)
 {
     uint64_t dict_bytes = st->dict_bytes;
     uint64_t ppos_start = st->ppos;
     uint64_t cur = ppos_start % dict_bytes;
+    uint64_t abs_start = st->abs_pos;
+    uint64_t abs_end = abs_start + (uint64_t)total;
     uint32_t block_idx = (uint32_t)(ppos_start >> 24);
     uint64_t pos_start = ppos_start & 0xFFFFFFu;
     uint8_t last;
     int lit_state = st->lit_state;
     size_t rel = 0u;
+    size_t si = 0u;
     uint32_t next_progress = 4096u;
     (void)match_min;
 
@@ -1300,6 +1305,51 @@ static int encode_chunk_lz(lolz_enc_state *st, lolz_enc_matcher *m,
         uint64_t marg = 0u;
         int kind = 0;
         int64_t src_idx;
+        uint64_t abs_pos = abs_start + (uint64_t)rel;
+        uint64_t boundary_abs = abs_end;
+
+        if (nspans > 0u && spans != NULL) {
+            while (si < nspans && spans[si].end <= abs_pos) {
+                si++;
+            }
+            if (si < nspans && spans[si].start <= abs_pos) {
+                uint64_t send = spans[si].end;
+                size_t nb;
+                if (send > abs_end) {
+                    send = abs_end;
+                }
+                nb = (size_t)(send - abs_pos);
+                if (nb == 0u) {
+                    si++;
+                    continue;
+                }
+                ring_write_slice(st, cur, sdata + rel, nb);
+                cur = (cur + (uint64_t)nb) % dict_bytes;
+                last = sdata[rel + nb - 1u];
+                lit_state = (int)lolz_state_ldmf_a2b0[lit_state];
+                rel += nb;
+                if (abs_start + (uint64_t)rel >= spans[si].end) {
+                    si++;
+                }
+                if (m != NULL) {
+                    lolz_enc_parser_reset(m);
+                }
+                if (rel >= (size_t)next_progress) {
+                    next_progress = (uint32_t)(rel + 4096u);
+                    if (!lolz_progress(c, LOLY_STAGE_ENCODE)) {
+                        return 0;
+                    }
+                }
+                continue;
+            }
+            if (si < nspans && spans[si].start < boundary_abs) {
+                boundary_abs = spans[si].start;
+            }
+        }
+        if (m != NULL) {
+            m->chunk_start = (size_t)abs_start;
+            m->chunk_end = (size_t)boundary_abs;
+        }
 
         (void)chunk_ctx_sid(st, typ, rel, &ctx, &sid);
         slot_off = ctx * 0x40u + (uint32_t)stslot * 4u;
@@ -1311,6 +1361,10 @@ static int encode_chunk_lz(lolz_enc_state *st, lolz_enc_matcher *m,
             if (kind < 0) {
                 return 0;
             }
+        }
+        if (kind != 0 && (uint64_t)mlen > boundary_abs - abs_pos) {
+            ev->failed = 1;
+            return 0;
         }
         if (kind == 0) {
             uint8_t byte = sdata[rel];
@@ -1369,6 +1423,9 @@ static int encode_chunk_lz(lolz_enc_state *st, lolz_enc_matcher *m,
                 return 0;
             }
         }
+    }
+    if (m != NULL) {
+        m->chunk_end = (size_t)abs_end;
     }
     st->lit_state = lit_state;
     st->ppos = cur;
@@ -1568,18 +1625,35 @@ static int encode_chunk_special(lolz_enc_state *st, lolz_enc_matcher *m,
     return 1;
 }
 
+int lolz_enc_state_encode_chunk_ldmf(lolz_enc_state *st,
+                                     lolz_enc_matcher *m,
+                                     lolz_enc_evvec *ev,
+                                     const uint8_t *sdata, size_t total,
+                                     int typ, uint32_t aux, int match_min,
+                                     const lolz_enc_ldmf_span *spans,
+                                     size_t nspans, lolz_ctx *c)
+{
+    if (m != NULL) {
+        lolz_enc_parser_reset(m);
+    }
+    if (typ >= 1 && typ <= 7) {
+        if (nspans > 0u) {
+            return lolz_fail(c, LOLY_ERR_INTERNAL,
+                             "ldmf spans require a type-0 chunk");
+        }
+        return encode_chunk_special(st, m, ev, sdata, total, typ, aux,
+                                    match_min, c);
+    }
+    return encode_chunk_lz(st, m, ev, sdata, total, typ, match_min,
+                           spans, nspans, c);
+}
+
 int lolz_enc_state_encode_chunk(lolz_enc_state *st, lolz_enc_matcher *m,
                                 lolz_enc_evvec *ev,
                                 const uint8_t *sdata, size_t total,
                                 int typ, uint32_t aux, int match_min,
                                 lolz_ctx *c)
 {
-    if (m != NULL) {
-        lolz_enc_parser_reset(m);
-    }
-    if (typ >= 1 && typ <= 7) {
-        return encode_chunk_special(st, m, ev, sdata, total, typ, aux,
-                                    match_min, c);
-    }
-    return encode_chunk_lz(st, m, ev, sdata, total, typ, match_min, c);
+    return lolz_enc_state_encode_chunk_ldmf(st, m, ev, sdata, total, typ,
+                                            aux, match_min, NULL, 0u, c);
 }

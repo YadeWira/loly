@@ -10,6 +10,7 @@
 
 #include "lolz_common.h"
 #include "lolz_enc_rans.h"
+#include "lolz_enc_ldmf.h"
 
 #define LOLZ_ENC_B50_BYTES 0xE5FE8u
 #define LOLZ_ENC_B58_BYTES 0x1B96C0u
@@ -148,5 +149,19 @@ int lolz_enc_state_encode_chunk(lolz_enc_state *st, lolz_enc_matcher *m,
                                 const uint8_t *sdata, size_t total,
                                 int typ, uint32_t aux, int match_min,
                                 lolz_ctx *c);
+
+/*
+ * ldmf-aware variant: spans (if any) are absolute output skip ranges inside
+ * this chunk that must be copied without emitting LZ events, mirroring the
+ * decoder's ldmf take_match branch (ring write, lit_state A2B0 transition,
+ * last byte update).  Only LZ chunk types are supported with spans.
+ */
+int lolz_enc_state_encode_chunk_ldmf(lolz_enc_state *st,
+                                     lolz_enc_matcher *m,
+                                     lolz_enc_evvec *ev,
+                                     const uint8_t *sdata, size_t total,
+                                     int typ, uint32_t aux, int match_min,
+                                     const lolz_enc_ldmf_span *spans,
+                                     size_t nspans, lolz_ctx *c);
 
 #endif /* LOLZ_ENC_LZ_H */

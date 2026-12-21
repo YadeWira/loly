@@ -2,6 +2,7 @@
  * blocks/chunks, raw fallback and chunk-header H stream. */
 #include "lolz_enc_stream.h"
 #include "lolz_enc_lz.h"
+#include "lolz_enc_ldmf.h"
 #include "lolz_enc_parser.h"
 #include "lolz_enc_rans.h"
 
@@ -110,7 +111,8 @@ static void put_le32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)((v >> 24) & 0xFFu);
 }
 
-/* Pack the 9-byte settings header (default v22c4b parameters, ldmf off). */
+/* Pack the 9-byte settings header (default v22c4b parameters; ldmf bit set
+ * only for mtt0 streams with cfg->ldmf on). */
 static void build_settings_header(uint8_t hdr9[9], const lolz_enc_cfg *cfg,
                                   int mtt)
 {
@@ -122,10 +124,11 @@ static void build_settings_header(uint8_t hdr9[9], const lolz_enc_cfg *cfg,
                   (((uint32_t)(mtt ? 1 : 0)) << 31);
     uint32_t w1 = 0x1Fu | ((cfg->dict_field & 0x7Fu) << 13) |
                   ((cfg->blockbyte & 0xFFu) << 24);
+    uint32_t ldmf_bit = (!mtt && cfg->ldmf) ? 1u : 0u;
 
     put_le32(hdr9, w0);
     put_le32(hdr9 + 4u, w1);
-    hdr9[8] = (uint8_t)((((uint32_t)cfg->gm) & 7u) << 1); /* ldmf=0 */
+    hdr9[8] = (uint8_t)(((((uint32_t)cfg->gm) & 7u) << 1) | ldmf_bit);
 }
 
 static int fail_buf(lolz_ctx *c, enc_buf *b, const char *what)
@@ -413,7 +416,9 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
                             lolz_enc_evvec *chunk_ev, lolz_enc_evvec *hdr_ev,
                             lolz_enc_hdr_state *hs, const uint8_t *sdata,
                             uint32_t clen, const lolz_enc_cfg *cfg,
-                            enc_run_stats *rs, lolz_ctx *c)
+                            const lolz_enc_ldmf_span *spans, size_t nspans,
+                            int raw_allowed, int *raw_used, enc_run_stats *rs,
+                            lolz_ctx *c)
 {
     enc_cand cands[8];
     int ncand;
@@ -422,10 +427,18 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
     uint64_t best_cost = 0u;
     int i;
 
+    if (raw_used != NULL) {
+        *raw_used = 0;
+    }
     if (clen == 0u) {
         return 1;
     }
-    if (cfg->force_type >= 0) {
+    if (nspans > 0u) {
+        /* ldmf spans are only supported by the plain type-0 LZ token loop. */
+        ncand = 1;
+        cands[0].type = 0;
+        cands[0].aux = 0u;
+    } else if (cfg->force_type >= 0) {
         ncand = 1;
         cands[0].type = cfg->force_type;
         cands[0].aux = (cfg->force_aux >= 0) ? (uint32_t)cfg->force_aux : 0u;
@@ -444,10 +457,12 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
             lolz_enc_state_restore(st, snap);
             lolz_enc_msnap_restore(m, msnap);
             lolz_enc_evvec_reset(chunk_ev);
-            if (!lolz_enc_state_encode_chunk(st, m, chunk_ev, sdata,
-                                             (size_t)clen, cands[i].type,
-                                             cands[i].aux, cfg->match_min,
-                                             c)) {
+            if (!lolz_enc_state_encode_chunk_ldmf(st, m, chunk_ev, sdata,
+                                                  (size_t)clen,
+                                                  cands[i].type,
+                                                  cands[i].aux,
+                                                  cfg->match_min, spans,
+                                                  nspans, c)) {
                 if (!c->failed) {
                     return lolz_fail(c, LOLY_ERR_INTERNAL,
                                      "token encoding failed");
@@ -463,7 +478,7 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
                 return lolz_fail(c, LOLY_ERR_INTERNAL,
                                  "payload rANS flush failed");
             }
-            cost = (cfg->raw_fallback && plen >= (size_t)clen) ?
+            cost = (raw_allowed && plen >= (size_t)clen) ?
                        (uint64_t)clen : (uint64_t)plen;
             free(payload);
             if (i == 0) {
@@ -479,7 +494,7 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
         lolz_enc_state_restore(st, snap);
         lolz_enc_msnap_restore(m, msnap);
     }
-    if (best_type == 0x3F) {
+    if (best_type == 0x3F && raw_allowed) {
         lolz_enc_hdr_chunk(hdr_ev, hs, 0x3Fu, clen, 0u, 0u);
         if (hdr_ev->failed) {
             return lolz_fail(c, LOLY_ERR_INTERNAL,
@@ -493,12 +508,19 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
             rs->chunks++;
             rs->raw_chunks++;
         }
+        if (raw_used != NULL) {
+            *raw_used = 1;
+        }
         return 1;
     }
+    if (best_type == 0x3F) {
+        best_type = 0;
+        best_aux = 0u;
+    }
     lolz_enc_evvec_reset(chunk_ev);
-    if (!lolz_enc_state_encode_chunk(st, m, chunk_ev, sdata, (size_t)clen,
-                                     best_type, best_aux, cfg->match_min,
-                                     c)) {
+    if (!lolz_enc_state_encode_chunk_ldmf(st, m, chunk_ev, sdata,
+                                          (size_t)clen, best_type, best_aux,
+                                          cfg->match_min, spans, nspans, c)) {
         if (!c->failed) {
             return lolz_fail(c, LOLY_ERR_INTERNAL, "token encoding failed");
         }
@@ -516,7 +538,7 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
             return lolz_fail(c, LOLY_ERR_INTERNAL,
                              "payload rANS flush failed");
         }
-        use_raw = (cfg->raw_fallback && plen >= (size_t)clen);
+        use_raw = (raw_allowed && plen >= (size_t)clen);
         if (use_raw) {
             /* Roll back models/history; ring already holds the raw bytes. */
             lolz_enc_state_rollback_raw(st, snap, (uint64_t)clen);
@@ -532,6 +554,9 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
             }
             if (rs != NULL) {
                 rs->raw_chunks++;
+            }
+            if (raw_used != NULL) {
+                *raw_used = 1;
             }
         } else {
             lolz_enc_hdr_chunk(hdr_ev, hs, (uint8_t)best_type, clen,
@@ -579,6 +604,111 @@ static int emit_u32_bytes(lolz_ctx *c, uint32_t v)
     return lolz_out_bytes(c, b, 4u);
 }
 
+static size_t enc_src_end_gt(const lolz_enc_ldmf_plan *plan, uint64_t target)
+{
+    size_t lo = 0u;
+    size_t hi = plan->npieces;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2u;
+        uint64_t send = plan->pieces[mid].src +
+                        (uint64_t)plan->pieces[mid].len;
+        if (send <= target) {
+            lo = mid + 1u;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+static int enc_ldmf_raw_safe(const lolz_enc_ldmf_plan *plan,
+                             uint64_t chunk_end, uint64_t saved_upto,
+                             uint64_t dict_bytes)
+{
+    size_t i;
+    size_t j;
+    uint64_t earliest;
+    if (plan->npieces == 0u) {
+        return 1;
+    }
+    i = enc_src_end_gt(plan, saved_upto);
+    j = enc_src_end_gt(plan, chunk_end);
+    if (i >= j) {
+        return 1;
+    }
+    if (chunk_end <= dict_bytes) {
+        return 1;
+    }
+    earliest = plan->pieces[i].src;
+    return earliest >= chunk_end - dict_bytes;
+}
+
+static int enc_build_chunk_arrays(size_t len, uint64_t block_target,
+                                  uint32_t chunk_max, uint64_t **starts_out,
+                                  uint64_t **ends_out, size_t *nout,
+                                  lolz_ctx *c)
+{
+    uint64_t *starts = NULL;
+    uint64_t *ends = NULL;
+    size_t n = 0u;
+    size_t k;
+    uint64_t off;
+
+    *starts_out = NULL;
+    *ends_out = NULL;
+    *nout = 0u;
+    if (len == 0u) {
+        return 1;
+    }
+    if (block_target == 0u || chunk_max == 0u) {
+        return lolz_fail(c, LOLY_ERR_INTERNAL, "invalid chunk layout");
+    }
+    for (off = 0u; off < (uint64_t)len; off += block_target) {
+        uint64_t remain = (uint64_t)len - off;
+        uint64_t blen = (remain < block_target) ? remain : block_target;
+        uint64_t pos = 0u;
+        while (pos < blen) {
+            uint64_t left = blen - pos;
+            uint64_t clen = (left < (uint64_t)chunk_max) ?
+                                left : (uint64_t)chunk_max;
+            n++;
+            pos += clen;
+        }
+    }
+    if (n == 0u) {
+        return 1;
+    }
+    if (n > ((~(size_t)0) / sizeof(uint64_t))) {
+        return lolz_fail(c, LOLY_ERR_INTERNAL, "chunk layout overflow");
+    }
+    starts = (uint64_t *)malloc(n * sizeof(uint64_t));
+    ends = (uint64_t *)malloc(n * sizeof(uint64_t));
+    if (starts == NULL || ends == NULL) {
+        free(starts);
+        free(ends);
+        return lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+    }
+    k = 0u;
+    for (off = 0u; off < (uint64_t)len; off += block_target) {
+        uint64_t remain = (uint64_t)len - off;
+        uint64_t blen = (remain < block_target) ? remain : block_target;
+        uint64_t pos = 0u;
+        while (pos < blen) {
+            uint64_t left = blen - pos;
+            uint64_t clen = (left < (uint64_t)chunk_max) ?
+                                left : (uint64_t)chunk_max;
+            starts[k] = off + pos;
+            ends[k] = off + pos + clen;
+            k++;
+            pos += clen;
+        }
+    }
+    *starts_out = starts;
+    *ends_out = ends;
+    *nout = n;
+    return 1;
+}
+
 /* ------------------------------------------------------------------------- */
 /* mtt0: single shared stream/state, one record per block                    */
 /* ------------------------------------------------------------------------- */
@@ -606,6 +736,15 @@ static int encode_mtt0(const uint8_t *input, size_t len,
     uint8_t a16buf[2];
     uint8_t vbuf[4];
     int ok = 0;
+    int ldmf_on = (cfg->ldmf && cfg->lmode == 0) ? 1 : 0;
+    lolz_enc_ldmf_plan plan;
+    uint8_t *blob = NULL;
+    size_t blob_len = 0u;
+    uint64_t *chunk_starts = NULL;
+    uint64_t *chunk_ends = NULL;
+    size_t nchunks = 0u;
+    size_t chunk_idx = 0u;
+    uint64_t saved_upto = 0u;
 
     buf_init(&all);
     lolz_enc_evvec_init(&chunk_ev);
@@ -614,6 +753,7 @@ static int encode_mtt0(const uint8_t *input, size_t len,
     memset(&st, 0, sizeof(st));
     memset(&snap, 0, sizeof(snap));
     memset(&msnap, 0, sizeof(msnap));
+    lolz_enc_ldmf_plan_init(&plan);
 
     if (!lolz_progress(c, LOLY_STAGE_HEADER)) {
         goto done;
@@ -621,6 +761,28 @@ static int encode_mtt0(const uint8_t *input, size_t len,
     if (!lolz_enc_state_init(&st, cfg->cm, cfg->dict_field, cfg->gm,
                              cfg->dmX, cfg->dmY, c)) {
         goto done;
+    }
+    if (ldmf_on) {
+        if (!enc_build_chunk_arrays(len, block_target, cfg->chunk_max,
+                                    &chunk_starts, &chunk_ends, &nchunks,
+                                    c)) {
+            goto done;
+        }
+        if (!lolz_enc_ldmf_plan_build(input, len, st.dict_bytes,
+                                      cfg->ldmf_min_len, cfg->ldmf_parser,
+                                      cfg->ldmf_memory, chunk_starts,
+                                      chunk_ends, nchunks, &plan, c)) {
+            goto done;
+        }
+        if (!lolz_enc_ldmf_encode_blob((uint64_t)len, plan.pieces,
+                                       plan.npieces, st.dict_bytes, &blob,
+                                       &blob_len, c)) {
+            goto done;
+        }
+        if (blob_len == 0u || blob_len > 0xFFFFFFFFu) {
+            lolz_fail(c, LOLY_ERR_INTERNAL, "invalid ldmf blob size");
+            goto done;
+        }
     }
     if (!lolz_enc_snap_init(&snap, c)) {
         goto done;
@@ -656,14 +818,43 @@ static int encode_mtt0(const uint8_t *input, size_t len,
             uint32_t clen = (uint32_t)((left < (uint64_t)cfg->chunk_max) ?
                                            left : (uint64_t)cfg->chunk_max);
             size_t abs_off = (size_t)(off + pos);
+            uint64_t c_end = off + pos + (uint64_t)clen;
+            const lolz_enc_ldmf_span *cspans = NULL;
+            size_t cnspans = 0u;
+            int raw_allowed;
+            int raw_used = 0;
+
+            if (ldmf_on) {
+                if (chunk_idx >= plan.nchunks) {
+                    buf_free(&rec);
+                    lolz_fail(c, LOLY_ERR_INTERNAL,
+                              "ldmf chunk layout mismatch");
+                    goto done;
+                }
+                if (plan.chunk_off[chunk_idx + 1u] >
+                    plan.chunk_off[chunk_idx]) {
+                    cspans = &plan.spans[plan.chunk_off[chunk_idx]];
+                    cnspans = plan.chunk_off[chunk_idx + 1u] -
+                              plan.chunk_off[chunk_idx];
+                }
+            }
+            raw_allowed = cfg->raw_fallback && (cnspans == 0u) &&
+                          (!ldmf_on ||
+                           enc_ldmf_raw_safe(&plan, c_end, saved_upto,
+                                             st.dict_bytes));
             m.chunk_start = abs_off;
             m.chunk_end = abs_off + (size_t)clen;
             if (!encode_one_chunk(&rec, &st, &m, &snap, &msnap, &chunk_ev,
                                   &hdr_ev, &hs, input + abs_off, clen, cfg,
+                                  cspans, cnspans, raw_allowed, &raw_used,
                                   rs, c)) {
                 buf_free(&rec);
                 goto done;
             }
+            if (!raw_used && c_end > saved_upto) {
+                saved_upto = c_end;
+            }
+            chunk_idx++;
             pos += (uint64_t)clen;
         }
         if (rec.failed) {
@@ -697,6 +888,10 @@ static int encode_mtt0(const uint8_t *input, size_t len,
     if (!flush_hstream(&hdr_ev, &H, &Hlen, c)) {
         goto done;
     }
+    if (ldmf_on && chunk_idx != plan.nchunks) {
+        lolz_fail(c, LOLY_ERR_INTERNAL, "ldmf chunk layout mismatch");
+        goto done;
+    }
     {
         uint64_t a16 = (max_record > 0u) ?
                            ((max_record + 0xFFFFu) / 0x10000u) : 0u;
@@ -711,8 +906,16 @@ static int encode_mtt0(const uint8_t *input, size_t len,
     if (!lolz_progress(c, LOLY_STAGE_OUTPUT)) {
         goto done;
     }
-    if (!lolz_out_bytes(c, hdr9, 9u) ||
-        !lolz_out_bytes(c, a16buf, 2u) ||
+    if (!lolz_out_bytes(c, hdr9, 9u)) {
+        goto done;
+    }
+    if (ldmf_on) {
+        if (!emit_u32_bytes(c, (uint32_t)blob_len) ||
+            !lolz_out_bytes(c, blob, blob_len)) {
+            goto done;
+        }
+    }
+    if (!lolz_out_bytes(c, a16buf, 2u) ||
         !lolz_out_bytes(c, vbuf, 4u) ||
         !lolz_out_bytes(c, H, Hlen) ||
         !lolz_out_bytes(c, all.p, all.len) ||
@@ -723,6 +926,10 @@ static int encode_mtt0(const uint8_t *input, size_t len,
     *blocks_out = blocks_done;
 
 done:
+    free(blob);
+    free(chunk_starts);
+    free(chunk_ends);
+    lolz_enc_ldmf_plan_free(&plan);
     free(H);
     free(hdr_model);
     buf_free(&all);
@@ -835,11 +1042,13 @@ static int encode_mtt1(const uint8_t *input, size_t len,
             uint32_t clen = (uint32_t)((left < (size_t)cfg->chunk_max) ?
                                            left :
                                            (size_t)cfg->chunk_max);
+            int raw_used = 0;
             m.chunk_start = pos;
             m.chunk_end = pos + (size_t)clen;
             if (!encode_one_chunk(&rec, &st, &m, &snap, &msnap, &chunk_ev,
-                                  &hdr_ev, &hs, bdata + pos, clen, cfg, rs,
-                                  c)) {
+                                  &hdr_ev, &hs, bdata + pos, clen, cfg,
+                                  NULL, 0u, cfg->raw_fallback, &raw_used,
+                                  rs, c)) {
                 chunk_ok = 0;
                 break;
             }
