@@ -119,6 +119,7 @@ type
 var
   GProg: TProgressUI;
   GFilterStage: string = '';
+  GFilterTag: string = '';
   GFilterEntryName: string = '';
   GFilterEntryIndex: Integer = 0;
 
@@ -230,6 +231,11 @@ begin
   GFilterStage := '';
   GFilterEntryName := '';
   GFilterEntryIndex := 0;
+  GFilterTag := '';
+  if opts.Filter.Kind = FILTER_OSREP then
+    GFilterTag := '[osrep]'
+  else if opts.Filter.Kind = FILTER_SREP then
+    GFilterTag := '[srep]';
 end;
 
 procedure FinishProgressUI;
@@ -237,6 +243,7 @@ begin
   ClearProgressLine;
   GProg.Enabled := False;
   GProg.VerifyMode := False;
+  GFilterTag := '';
 end;
 
 procedure StopNow;
@@ -251,7 +258,7 @@ var
   overall, etaD: Double;
   pct, filled, overallPct: Integer;
   nowUs, elapsedUs, diffUs, etaUs: QWord;
-  bar, line, etaText, rateText, elapsedText: string;
+  bar, line, etaText, rateText, elapsedText, shownStage: string;
 begin
   if not GProg.Enabled then
     Exit;
@@ -313,11 +320,15 @@ begin
     end;
   end;
 
+  shownStage := stageName;
+  if (GFilterTag <> '') and (Pos('filter', LowerCase(shownStage)) = 0) then
+    shownStage := GFilterTag + ' ' + shownStage;
+
   if GProg.IsTTY then
   begin
     line := '[' + IntToStr(GProg.FileIndex) + '/' +
       IntToStr(GProg.TotalFiles) + '] [' + bar + '] ' + IntToStr(pct) +
-      '% ' + stageName + ' ' + FormatSize(processed) + '/' +
+      '% ' + shownStage + ' ' + FormatSize(processed) + '/' +
       FormatSize(total);
     if (not verifyMode) and (outBytes > 0) then
       line := line + ' out ' + FormatSize(outBytes);
@@ -343,7 +354,7 @@ begin
   begin
     line := 'loly: progress [' + IntToStr(GProg.FileIndex) + '/' +
       IntToStr(GProg.TotalFiles) + '] ' + IntToStr(pct) + '% ' +
-      stageName + ' ' + FormatSize(processed) + '/' + FormatSize(total);
+      shownStage + ' ' + FormatSize(processed) + '/' + FormatSize(total);
     if (not verifyMode) and (outBytes > 0) then
       line := line + ' out ' + FormatSize(outBytes);
     line := line + ' elapsed ' + elapsedText + ' speed ' + rateText +
@@ -1185,6 +1196,10 @@ begin
   filter.Kind := e.FilterKind;
   filter.Params := e.FilterParams;
   filter.Version := e.FilterVersion;
+  if e.FilterKind = FILTER_OSREP then
+    GFilterTag := '[osrep]'
+  else if e.FilterKind = FILTER_SREP then
+    GFilterTag := '[srep]';
   if not FilterDecodeCap(filter, e.Size, cap, errMsg) then Exit;
   t0 := MonoUs;
   stC := DecodeStreamToMemory(streamData, threads, cap, filtered, outCount,

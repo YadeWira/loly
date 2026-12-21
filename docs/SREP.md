@@ -58,7 +58,9 @@ loly x/t --srep-path=PATH CONTAINER...  # decode SREP-filtered container
   read+hash NAME` while reading/hashing, `filter osrep NAME #k pass p/3` with
   per-pass byte/percentage/elapsed/rate/ETA for the three OSREP passes, and
   `unfilter osrep NAME #k` plus `unfilter osrep sha256` during `x`/`t`.
-  The external SREP driver exposes no internal progress; a static
+  Codec stages of a filtered container are tagged `[osrep]` (or `[srep]`) in
+  every progress line/bar by default. The external SREP driver exposes no
+  internal progress; a static
   `filter srep`/`unfilter srep` stage line is shown while it runs.
 - Usage examples:
 

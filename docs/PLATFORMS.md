@@ -348,7 +348,7 @@ Wine 10 (`WINEDEBUG=-all`) for the Windows binaries, vendored OSREP 0.0.23 under
 - **Linux decoder-only** (`make linux-x64-decoder`, `make linux-x86`): `--version`
   reports 0.3.0 and capabilities 5 (decode + inspect); `selftest` -> **67/67** each;
   on main after 0.3.0 the OSREP hooks add progress/cancellation checks (`srep_smoke`
-  294 checks, 335 with local SREP; selftest still 67);
+  296 checks, 337 with local SREP; selftest still 67);
   embedded OSREP decode and v1/v2 container fixtures work without encoder; earlier
   0.2.0 decoder-only 112-fixture runs remain valid (decoder output code unchanged
   except optimized hot paths; 0.3.0 main full build passes 112/112).

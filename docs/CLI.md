@@ -372,8 +372,9 @@ passes, plus an optional model-context candidate pass when the tuned candidate
 is applicable, and the CLI weights them into overall progress). Containers
 also show container `read+hash`, OSREP filter passes (`pass 1/3` filter,
 `2/3` matches, `3/3` blocks), `unfilter osrep` and `unfilter osrep sha256`
-progress lines; external SREP shows an indeterminate filter line while its
-child process runs.
+progress lines; codec stages of filtered containers are tagged `[osrep]` or
+`[srep]` in every progress line/bar by default; external SREP shows an
+indeterminate filter line while its child process runs.
 
 - **Where**: progress is written only to **stderr**, so stdout (including
   `--json` lines and summaries) is never polluted. Final per-file lines,

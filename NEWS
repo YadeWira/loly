@@ -8,7 +8,9 @@ loly NEWS
   verification now reports `filter osrep read+hash NAME`, OSREP encoder passes
   (`pass 1/3` filter, `2/3` matches, `3/3` blocks) with per-pass bytes/percent/rate/ETA,
   `unfilter osrep` decode progress, and `unfilter osrep sha256` verification through the
-  existing `--progress` UI (stderr-only, TTY bar or plain lines, `-q`/`--json` unchanged).
+  existing `--progress` UI (stderr-only, TTY bar or plain lines, `-q`/`--json` unchanged);
+  codec stages of filtered containers carry a default `[osrep]`/`[srep]` tag in every
+  progress line/bar (also in the default TTY `auto` bar).
   Ctrl+C/SIGINT/TERM/HUP is polled during container read/hash (64 KiB chunks) and at
   OSREP safe points (256 KiB finder pieces, block boundaries, decode chunks) through new
   hooks in the vendored OSREP units; cancellation exits 128+sig promptly with no output

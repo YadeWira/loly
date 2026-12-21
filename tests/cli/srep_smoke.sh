@@ -366,11 +366,13 @@ expect_stderr_has "loly: progress" "osrep progress a line"
 expect_stderr_has "filter osrep read+hash" "osrep progress a read+hash detail"
 expect_stderr_has "filter osrep" "osrep progress a filter detail"
 expect_stderr_has "pass 1/3" "osrep progress a pass detail"
+expect_stderr_has "[osrep] encode" "osrep progress a codec tag"
 run t --progress=always "$RUN/tree.llyc"
 expect_rc 0 "osrep progress t"
 expect_stderr_has "loly: progress" "osrep progress line"
 expect_stderr_has "unfilter osrep" "osrep progress t unfilter detail"
 expect_stderr_has "unfilter osrep sha256" "osrep progress t sha256 detail"
+expect_stderr_has "[osrep] decode" "osrep progress t codec tag"
 if LC_ALL=C grep -q $'\r' "$ERR" || LC_ALL=C grep -q $'\033' "$ERR"; then
   fail "osrep progress: CR/ANSI on redirected stderr"
 else ok; fi
