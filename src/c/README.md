@@ -6,9 +6,18 @@ parsing, paths, bounds checking, output verification policy, atomic I/O and
 user-facing messages; C owns the codec itself and never touches files except
 reading through `loly_input_t` and writing through `loly_sink_t`.
 
-The build (`Makefile`) compiles every `src/c/*.c` into `build/obj/*.o` and
-links all of them into `build/loly`. Adding a `.c` file here is enough to pull
-it into the link.
+The build (`Makefile`) compiles every `src/c/*.c` into `build/release/obj/*.o`
+(or `build/debug/obj` and `build/windows-x64/obj` for the debug/Win64 targets)
+and links all of them into `build/loly` (or `build/windows-x64/loly.exe`).
+Adding a `.c` file here is enough to pull it into the link.
+
+Portability: `lolz_port.h` provides the tiny OS abstraction (mutex, thread
+create/join, CPU count, monotonic microseconds) used by the encoder workers
+and timing code: POSIX pthreads/`clock_gettime`/`sysconf` on Unix,
+`CRITICAL_SECTION`/`_beginthreadex`/`QueryPerformanceCounter` on Win64.
+`lolz_common.c` reads `LOLY_IN_FD` descriptors with `read()` on POSIX and
+`_read()` on Win32; codec algorithms and tables are unchanged.  See
+`docs/PLATFORMS.md`.
 
 ## Current state (decoder + compressing encoder implemented)
 
@@ -77,6 +86,8 @@ it into the link.
     0/1/2 + Y catch-up, predictor weights/features, record 0/1 trees, raw
     code table low bits, adaptive selectors); reuses decoder-identical cost
     helpers to update non-selected models during adaptive selection.
+  - `lolz_port.h` — portable mutex/thread/CPU/monotonic-clock helpers
+    (POSIX pthreads + Win32 CRITICAL_SECTION/`_beginthreadex`).
   - `lolz_enc_stream.c/.h` — block/chunk partition (`blockbyte` in 2 MiB
     units, internal per-level chunk cap), practical per-chunk detector (raw
     lag smoothness, positional periodicity/o1, DXT block endpoint smoothness
@@ -95,8 +106,9 @@ it into the link.
     (`chunks with spans are never raw`; a raw chunk must not cross a pending
     descriptor source-end threshold whose source is older than the dictionary
     ring), per-thread `[N][blob]` emission before `A16/V/H`, and forcing
-    ldmf off for `mtt1`.  Wave 10 implements true multithreading with POSIX
-    pthreads: `mtt0` creates `S` independent per-thread streams (own data
+    ldmf off for `mtt1`.  Wave 10 implements true multithreading using
+    `lolz_port.h` (POSIX pthreads on Unix, Win32 CRITICAL_SECTION/
+    `_beginthreadex` on Windows): `mtt0` creates `S` independent per-thread streams (own data
     copy, model buffers, ring/history, matcher/parser, ldmf plan/blob and H
     stream), splits input round-major/thread-minor into each thread's `S`-way
     share, and emits per-thread `[blob?][A16][V][H]` then records in
@@ -367,8 +379,9 @@ Python refdec and original Wine oracle):
   partial round q/r share with thread 0 getting the remainder, capped at one
   block) with independent per-thread state/H/ldmf blobs and verifies record
   counts; `mtt1` workers pull block indices through a mutex and write into
-  deterministic per-block result slots.  `pthread` links from glibc without
-  Makefile changes on this host.
+  deterministic per-block result slots.  `lolz_port.h` maps this to pthreads
+  on POSIX and CRITICAL_SECTION/`_beginthreadex` on Win64 (see
+  `docs/PLATFORMS.md`).
 - Verification with `build/loly` (clean rebuild, 0 warnings):
   - `make check`: **133 checks passed**; `tests/run_diff.sh --
     tests/decoders/loly.sh`: **112/112 passed**.
@@ -442,7 +455,8 @@ Python refdec and original Wine oracle):
 ## Proposed module split (original plan, for reference)
 
 Each module is plain C99 (C89-friendly where practical), no external
-libraries (the encoder uses POSIX pthreads for its workers), and keeps no
+libraries (the encoder uses the `lolz_port.h` thread layer for its workers),
+and keeps no
 mutable global state so decodes/encodes can run concurrently. Read-only
 lookup tables may be `static const`. Reference docs are under `docs/re/`.
 

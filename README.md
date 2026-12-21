@@ -13,10 +13,10 @@ License: MIT (see `LICENSE`). Reference binaries are **not** part of this reposi
 Status: **0.2.0 (decoder + encoder milestone)**. The FreePascal CLI + C codec core can
 decompress, test and **compress** lolz v22c4b streams (`loly x`, `t`, `a`, `info`/`list`)
 and includes the native legacy compatibility layer (`loly compat`, argv0 aliases,
-`CLS.ini`/`arc.ini`). Cross-platform release binaries (Linux/Windows, x64 + x86 decoder)
-are prepared separately; see [NEWS](NEWS), the
+`CLS.ini`/`arc.ini`). Linux x86_64 and Windows x64 builds are available from the same
+sources (see `docs/PLATFORMS.md`; x86 decoder binaries come later). See [NEWS](NEWS), the
 **[wiki](https://github.com/YadeWira/loly/wiki)**, `docs/CLI.md`, `docs/PROJECT.md`,
-`docs/BENCHMARKS.md` and the reverse-engineering reports in `docs/re/`.
+`docs/BENCHMARKS.md`, `docs/PLATFORMS.md` and the reverse-engineering reports in `docs/re/`.
 
 ## Progress
 
@@ -24,7 +24,7 @@ are prepared separately; see [NEWS](NEWS), the
 |---|---:|
 | **Decoding (lolz v22c4b)** | **100 %** |
 | Encoding (lolz v22c4b core) | **100 %** (0.2.0) |
-| Cross-platform release binaries | in progress |
+| Cross-platform builds | Linux x86_64, Windows x64 (`make windows-x64`); x86 decoder later |
 
 Decoding breakdown (all 100 %): settings header + `mtt0`/`mtt1` framing · adaptive rANS
 entropy layer · LZ core (literals, 16 match classes, `cm=0`/`cm=1`) · detection/special
@@ -58,9 +58,13 @@ gaps and optional older lolz versions. Details: [[Progress|wiki Progress]].
 
 ```sh
 make                        # build/loly (FreePascal + C, no external libraries)
+make windows-x64            # build/windows-x64/loly.exe (FPC -Twin64 + mingw-w64 gcc)
 ./build/loly x file.lolz    # decompress to file
 ./build/loly t file.lolz    # test / verify without writing
 ./build/loly info file.lolz # show the parsed 9-byte header and stream info
 make check                  # CLI smoke tests
 tests/run_diff.sh -- tests/decoders/loly.sh   # differential fixtures vs original oracle
 ```
+
+Windows x64 build requirements, OS-layer details and Wine verification results are in
+`docs/PLATFORMS.md`.

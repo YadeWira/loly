@@ -22,7 +22,7 @@ function RunCommand(const opts: TOptions): Integer;
 implementation
 
 uses
-  BaseUnix, Classes;
+  ctypes, Classes;
 
 type
   TStrArray = array of string;
@@ -92,9 +92,8 @@ function SinkWriteCb(user_data: Pointer; data: PByte; len: csize_t): cint; cdecl
 var
   st: PSinkState;
   tmpBuf: array[0..4095] of Byte;
-  done, chunk: csize_t;
-  n: TSsize;
-  k, err: Integer;
+  done, chunk, got: csize_t;
+  k: Integer;
   errMsg: string;
   off: SizeInt;
 begin
@@ -134,30 +133,27 @@ begin
           chunk := len - done;
           if chunk > csize_t(SizeOf(tmpBuf)) then
             chunk := csize_t(SizeOf(tmpBuf));
-          n := fpRead(st^.CompareFd, tmpBuf, TSize(chunk));
-          if n < 0 then
+          if not ReadFd(st^.CompareFd, tmpBuf, chunk, got, errMsg) then
           begin
-            err := fpgeterrno;
-            if err = ESysEINTR then Continue;
-            st^.ErrMsg := 'verification read failed: ' + SysErrorMessage(err);
+            st^.ErrMsg := 'verification read failed: ' + errMsg;
             Exit(cint(LOLY_ERR_FILE));
           end;
-          if n = 0 then
+          if got = 0 then
           begin
             st^.ErrMsg := 'verification failed: decoded output is longer than the input';
             Exit(cint(LOLY_ERR_FILE));
           end;
           off := SizeInt(done);
-          for k := 0 to Integer(n) - 1 do
+          for k := 0 to Integer(got) - 1 do
             if tmpBuf[k] <> data[off + k] then
             begin
               st^.ErrMsg := 'verification failed: decoded bytes differ from the input at offset ' +
                 IntToStr(st^.CompareOffset + QWord(done) + QWord(k));
               Exit(cint(LOLY_ERR_FILE));
             end;
-          Inc(done, csize_t(n));
-          Inc(st^.CompareOffset, QWord(n));
-          Inc(st^.OutCount, QWord(n));
+          Inc(done, got);
+          Inc(st^.CompareOffset, QWord(got));
+          Inc(st^.OutCount, QWord(got));
         end;
         Result := cint(LOLY_OK);
       end;
@@ -340,10 +336,18 @@ function SystemTempDir: string;
 var
   t: string;
 begin
+  {$ifdef WINDOWS}
+  t := GetEnvironmentVariable('TEMP');
+  if (t <> '') and EntryIsDirectory(t) then Exit(t);
+  t := GetEnvironmentVariable('TMP');
+  if (t <> '') and EntryIsDirectory(t) then Exit(t);
+  Result := '.';
+  {$else}
   t := GetEnvironmentVariable('TMPDIR');
   if (t <> '') and DirectoryExists(t) then Exit(t);
   if DirectoryExists('/tmp') then Exit('/tmp');
   Result := '.';
+  {$endif}
 end;
 
 procedure PerformCleanTemps(const opts: TOptions; var state: TRunState);
@@ -426,7 +430,8 @@ var
   res: cint;
   maxCap: QWord;
   one: Byte;
-  n: TSsize;
+  got: csize_t;
+  readErr: string;
 begin
   Result := False;
   errMsg := '';
@@ -435,7 +440,7 @@ begin
   if not OpenInputFile(tmpPath, tmpFd, tmpSize, errMsg) then Exit;
   if not OpenInputFile(origPath, origFd, origSize, errMsg) then
   begin
-    fpClose(tmpFd);
+    CloseFd(tmpFd);
     Exit;
   end;
   try
@@ -475,21 +480,20 @@ begin
         IntToStr(expectedSize) + ' B';
       Exit;
     end;
-    n := fpRead(origFd, one, 1);
-    if n > 0 then
+    if not ReadFd(origFd, one, 1, got, readErr) then
+    begin
+      errMsg := 'verification read failed: ' + readErr;
+      Exit;
+    end;
+    if got > 0 then
     begin
       errMsg := 'decoded output is shorter than the input';
       Exit;
     end;
-    if n < 0 then
-    begin
-      errMsg := 'verification read failed: ' + SysErrorMessage(fpgeterrno);
-      Exit;
-    end;
     Result := True;
   finally
-    if tmpFd >= 0 then fpClose(tmpFd);
-    if origFd >= 0 then fpClose(origFd);
+    if tmpFd >= 0 then CloseFd(tmpFd);
+    if origFd >= 0 then CloseFd(origFd);
   end;
 end;
 
@@ -621,7 +625,7 @@ begin
     if a.Active then
       AtomicAbort(a);
     if inFd >= 0 then
-      fpClose(inFd);
+      CloseFd(inFd);
   end;
 end;
 
@@ -716,7 +720,7 @@ begin
     if a.Active then
       AtomicAbort(a);
     if inFd >= 0 then
-      fpClose(inFd);
+      CloseFd(inFd);
   end;
 end;
 
@@ -758,7 +762,7 @@ begin
     res.OutBytes := stats.output_bytes;
     res.Ok := True;
   finally
-    if inFd >= 0 then fpClose(inFd);
+    if inFd >= 0 then CloseFd(inFd);
   end;
 end;
 
@@ -800,7 +804,7 @@ begin
     res.OutBytes := info.stored_bytes;
     res.Ok := True;
   finally
-    if inFd >= 0 then fpClose(inFd);
+    if inFd >= 0 then CloseFd(inFd);
   end;
 end;
 
@@ -848,7 +852,7 @@ begin
     a.Fd := -1;
     if not AtomicBegin(a, dest, errMsg) then
     begin
-      fpClose(inFd);
+      CloseFd(inFd);
       res.ErrorMsg := errMsg;
       Exit;
     end;
@@ -872,7 +876,7 @@ begin
         Exit;
       end;
       res.OutBytes := sinkState.OutCount;
-      fpClose(inFd);
+      CloseFd(inFd);
       inFd := -1;
       if StopRequested then
       begin
@@ -906,7 +910,7 @@ begin
           Exit;
         end;
       finally
-        if tmpFd >= 0 then fpClose(tmpFd);
+        if tmpFd >= 0 then CloseFd(tmpFd);
         tmpFd := -1;
         AtomicAbort(a);
       end;
@@ -920,7 +924,7 @@ begin
       if (res.BenchRuns = 0) or (decUs < res.BestDecUs) then res.BestDecUs := decUs;
       Inc(res.BenchRuns);
     finally
-      if inFd >= 0 then fpClose(inFd);
+      if inFd >= 0 then CloseFd(inFd);
     end;
   end;
   res.Ok := True;
@@ -1246,6 +1250,7 @@ var
     a: TAtomicOut;
     data: array[0..11] of Byte;
     ok: Boolean;
+    dirExists: Boolean;
 
     procedure PutData(const text: string);
     var
@@ -1260,10 +1265,10 @@ var
     dir := '';
     for seq := 0 to 999 do
     begin
-      dir := JoinPath(base, '.loly-selftest-' + IntToStr(fpGetPid) + '-' + IntToStr(seq));
-      if fpMkdir(PChar(dir), &700) = 0 then Break;
+      dir := JoinPath(base, '.loly-selftest-' + IntToStr(CurrentPid) + '-' + IntToStr(seq));
+      if TryMkdirNew(dir, dirExists) then Break;
       dir := '';
-      if fpgeterrno <> ESysEEXIST then Break;
+      if not dirExists then Break;
     end;
     if dir = '' then
     begin
@@ -1334,8 +1339,8 @@ var
       else
         Check('atomic begin (abort)', False, err);
     finally
-      fpUnlink(PChar(dest));
-      fpRmdir(PChar(dir));
+      RemoveFileQuiet(dest);
+      RemoveDirQuiet(dir);
     end;
   end;
 

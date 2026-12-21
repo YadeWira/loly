@@ -1,4 +1,6 @@
+#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
+#endif
 /*
  * loly_enc.c -- loly_encode: compressing lolz v22c4b encoder.
  *
@@ -37,11 +39,11 @@
 #include "lolz_common.h"
 #include "lolz_enc_parser.h"
 #include "lolz_enc_stream.h"
+#include "lolz_port.h"
 
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 #define ENC_MIB ((uint64_t)1024u * 1024u)
 #define ENC_MIN_DICT_BYTES (16u * ENC_MIB)
@@ -85,11 +87,7 @@ static const enc_preset enc_presets[5] = {
 
 static uint64_t enc_now_us(void)
 {
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
-        return 0u;
-    }
-    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+    return lolz_mono_us();
 }
 
 static void enc_set_error(loly_error_t *error, loly_status_t st,

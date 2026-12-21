@@ -40,7 +40,7 @@ function RunCompatEntry(const argv0: string; const viaSubcommand: Boolean): Inte
 implementation
 
 uses
-  BaseUnix, ctypes, loly_util, loly_capi, loly_sys;
+  {$ifdef UNIX}BaseUnix, {$endif}ctypes, loly_util, loly_capi, loly_sys;
 
 const
   MIB = QWord(1024) * 1024;
@@ -377,47 +377,38 @@ end;
 { ------------------------------------------------------------------------- }
 
 function IsRegularFollowing(const path: string): Boolean;
-var
-  st: Stat;
 begin
-  Result := (path <> '') and (Pos(#0, path) = 0) and
-    (fpStat(PChar(path), st) = 0) and fpS_ISREG(st.st_mode);
+  Result := EntryIsRegularFollowing(path);
 end;
 
 function ReadWholeFile(const path: string; out text: string): Boolean;
 var
   fd: cint;
+  size: QWord;
   buf: array[0..8191] of Byte;
-  n: TSsize;
-  chunk, piece: string;
+  n: csize_t;
+  errMsg, piece: string;
 begin
   Result := False;
-  chunk := '';
-  piece := '';
   text := '';
-  if (path = '') or (Pos(#0, path) > 0) then
+  if path = '' then
     Exit;
-  fd := fpOpen(PChar(path), O_RDONLY, 0);
-  if fd < 0 then
+  if not OpenInputFile(path, fd, size, errMsg) then
     Exit;
   try
     repeat
-      repeat
-        n := fpRead(fd, buf, SizeOf(buf));
-      until (n >= 0) or (fpgeterrno <> ESysEINTR);
-      if n < 0 then
+      if not ReadFd(fd, buf, SizeOf(buf), n, errMsg) then
         Exit;
       if n > 0 then
       begin
         SetLength(piece, Integer(n));
         Move(buf[0], piece[1], n);
-        chunk := chunk + piece;
+        text := text + piece;
       end;
     until n = 0;
-    text := chunk;
     Result := True;
   finally
-    fpClose(fd);
+    CloseFd(fd);
   end;
 end;
 
@@ -430,19 +421,36 @@ begin
     Exit(GetCurrentDir);
   if (Pos('/', exePath) > 0) or (Pos('\', exePath) > 0) then
     Exit(ExpandFileName(exePath));
+  {$ifdef WINDOWS}
+  if (Length(exePath) >= 2) and (exePath[2] = ':') then
+    Exit(ExpandFileName(exePath));
+  {$endif}
   envPath := GetEnvironmentVariable('PATH');
   i := 1;
   while i <= Length(envPath) + 1 do
   begin
     segStart := i;
+    {$ifdef WINDOWS}
+    while (i <= Length(envPath)) and (envPath[i] <> ';') do
+      Inc(i);
+    {$else}
     while (i <= Length(envPath)) and (envPath[i] <> ':') do
       Inc(i);
+    {$endif}
     dir := Copy(envPath, segStart, i - segStart);
+    {$ifdef WINDOWS}
+    if (Length(dir) >= 2) and (dir[1] = '"') and (dir[Length(dir)] = '"') then
+      dir := Copy(dir, 2, Length(dir) - 2);
+    {$endif}
     if dir = '' then
       dir := GetCurrentDir;
     candPath := JoinPath(dir, exePath);
     if IsRegularFollowing(candPath) then
       Exit(ExpandFileName(candPath));
+    {$ifdef WINDOWS}
+    if IsRegularFollowing(candPath + '.exe') then
+      Exit(ExpandFileName(candPath + '.exe'));
+    {$endif}
     Inc(i);
   end;
   Result := ExpandFileName(exePath);
@@ -1862,13 +1870,19 @@ begin
 end;
 
 function SelfExePath(const argv0: string): string;
+{$ifdef linux}
 var
   s: RawByteString;
+{$endif}
 begin
   {$ifdef linux}
   s := fpReadLink('/proc/self/exe');
   if s <> '' then
     Exit(string(s));
+  {$endif}
+  {$ifdef WINDOWS}
+  if ParamStr(0) <> '' then
+    Exit(ExpandFileName(ParamStr(0)));
   {$endif}
   Result := ExpandFileName(argv0);
 end;
@@ -2212,10 +2226,10 @@ function CompatSinkWriteCb(user_data: Pointer; data: PByte;
 var
   st: PCompatSinkState;
   tmpBuf: array[0..4095] of Byte;
-  done, chunk: csize_t;
-  n: TSsize;
-  k, err: Integer;
+  done, chunk, got: csize_t;
+  k: Integer;
   off: SizeInt;
+  readErr: string;
 begin
   st := PCompatSinkState(user_data);
   if StopRequested then
@@ -2251,31 +2265,27 @@ begin
           chunk := len - done;
           if chunk > csize_t(SizeOf(tmpBuf)) then
             chunk := csize_t(SizeOf(tmpBuf));
-          n := fpRead(st^.CompareFd, tmpBuf, TSize(chunk));
-          if n < 0 then
+          if not ReadFd(st^.CompareFd, tmpBuf, chunk, got, readErr) then
           begin
-            err := fpgeterrno;
-            if err = ESysEINTR then
-              Continue;
-            st^.ErrMsg := 'verification read failed: ' + SysErrorMessage(err);
+            st^.ErrMsg := 'verification read failed: ' + readErr;
             Exit(cint(LOLY_ERR_FILE));
           end;
-          if n = 0 then
+          if got = 0 then
           begin
             st^.ErrMsg := 'verification failed: decoded output is longer than the input';
             Exit(cint(LOLY_ERR_FILE));
           end;
           off := SizeInt(done);
-          for k := 0 to Integer(n) - 1 do
+          for k := 0 to Integer(got) - 1 do
             if tmpBuf[k] <> data[off + k] then
             begin
               st^.ErrMsg := 'verification failed: decoded bytes differ from the input at offset ' +
                 IntToStr(st^.CompareOffset + QWord(done) + QWord(k));
               Exit(cint(LOLY_ERR_FILE));
             end;
-          Inc(done, csize_t(n));
-          Inc(st^.CompareOffset, QWord(n));
-          Inc(st^.OutCount, QWord(n));
+          Inc(done, got);
+          Inc(st^.CompareOffset, QWord(got));
+          Inc(st^.OutCount, QWord(got));
         end;
         Result := cint(LOLY_OK);
       end;
@@ -2378,7 +2388,8 @@ var
   cerr: TlolyError;
   res: cint;
   one: Byte;
-  n: TSsize;
+  got: csize_t;
+  readErr: string;
 begin
   Result := False;
   errMsg := '';
@@ -2388,7 +2399,7 @@ begin
     Exit;
   if not OpenInputFile(origPath, origFd, origSize, errMsg) then
   begin
-    fpClose(tmpFd);
+    CloseFd(tmpFd);
     Exit;
   end;
   try
@@ -2428,23 +2439,22 @@ begin
         ' B, input size is ' + IntToStr(expectedSize) + ' B';
       Exit;
     end;
-    n := fpRead(origFd, one, 1);
-    if n > 0 then
+    if not ReadFd(origFd, one, 1, got, readErr) then
     begin
-      errMsg := 'decoded output is shorter than the input';
+      errMsg := 'verification read failed: ' + readErr;
       Exit;
     end;
-    if n < 0 then
+    if got > 0 then
     begin
-      errMsg := 'verification read failed: ' + SysErrorMessage(fpgeterrno);
+      errMsg := 'decoded output is shorter than the input';
       Exit;
     end;
     Result := True;
   finally
     if tmpFd >= 0 then
-      fpClose(tmpFd);
+      CloseFd(tmpFd);
     if origFd >= 0 then
-      fpClose(origFd);
+      CloseFd(origFd);
   end;
 end;
 
@@ -2583,7 +2593,7 @@ begin
     if a.Active then
       AtomicAbort(a);
     if inFd >= 0 then
-      fpClose(inFd);
+      CloseFd(inFd);
   end;
 end;
 
@@ -2667,7 +2677,7 @@ begin
     if a.Active then
       AtomicAbort(a);
     if inFd >= 0 then
-      fpClose(inFd);
+      CloseFd(inFd);
   end;
 end;
 
@@ -2764,8 +2774,8 @@ end;
 
 function RawArgv0: string;
 begin
-  {$ifdef UNIX}
-  if (argv <> nil) and (argv[0] <> nil) then
+  {$if defined(UNIX) or defined(WINDOWS)}
+  if (argc > 0) and (argv <> nil) and (argv[0] <> nil) then
     Exit(string(AnsiString(argv[0])));
   {$endif}
   Result := ParamStr(0);

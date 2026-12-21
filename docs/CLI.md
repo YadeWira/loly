@@ -54,14 +54,21 @@ compatibility).
 ## Build and run
 
 ```sh
-make             # release build -> build/loly (fpc + gcc, no external libs)
-make debug       # debug build -> build/loly (range/overflow checks stay on)
-make check       # build and run tests/cli/cli_smoke.sh
-make clean       # remove build/ and stray compiler output
+make                 # release build -> build/loly (fpc + gcc, no external libs)
+make debug           # debug build -> build/loly (range/overflow checks stay on)
+make check           # build and run tests/cli/cli_smoke.sh
+make windows-x64     # Windows x64 cross build -> build/windows-x64/loly.exe
+make clean           # remove build/ (including build/windows-x64) and stray compiler output
 ```
 
 The FreePascal layer owns argument parsing, paths, bounds, atomic output and
 messages; C owns the codec hot paths behind the ABI in `src/c/loly_dec.h`.
+Windows x64 uses the same CLI/safety layer with a Win32 implementation of
+`loly_sys` (UTF-16 path conversion, `CreateFileW`/`WriteFile`/`FlushFileBuffers`/
+`MoveFileExW` atomic publishing, console Ctrl-C/Break stop events) and the same
+C codec behind a portable thread/mutex layer; see `docs/PLATFORMS.md` for build
+requirements, verification and Windows limitations.  Redirected stdout/stderr
+use LF on both platforms.
 
 ## Commands
 

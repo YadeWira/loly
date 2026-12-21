@@ -1,4 +1,6 @@
+#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
+#endif
 /* lolz_enc_stream.c -- lolz v22c4b stream assembly: settings, framing,
  * blocks/chunks, raw fallback and chunk-header H stream. */
 #include "lolz_enc_stream.h"
@@ -6,11 +8,10 @@
 #include "lolz_enc_ldmf.h"
 #include "lolz_enc_parser.h"
 #include "lolz_enc_rans.h"
+#include "lolz_port.h"
 
-#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #define ENC_TWO_MIB ((uint64_t)2u * 1024u * 1024u)
 #define ENC_MAX_STREAMS 16
@@ -770,7 +771,7 @@ static int enc_thread_result_add_rec(enc_thread_result *r, uint8_t *data,
 }
 
 typedef struct enc_shared_ctl {
-    pthread_mutex_t lock;
+    lolz_mutex lock;
     int cancel;
     loly_progress_fn user_cb;
     void *user_data;
@@ -781,7 +782,7 @@ static int enc_shared_ctl_init(enc_shared_ctl *ctl, const lolz_ctx *parent)
     ctl->cancel = 0;
     ctl->user_cb = parent->progress;
     ctl->user_data = parent->progress_user;
-    if (pthread_mutex_init(&ctl->lock, NULL) != 0) {
+    if (!lolz_mutex_init(&ctl->lock)) {
         return 0;
     }
     return 1;
@@ -789,14 +790,14 @@ static int enc_shared_ctl_init(enc_shared_ctl *ctl, const lolz_ctx *parent)
 
 static void enc_shared_ctl_destroy(enc_shared_ctl *ctl)
 {
-    pthread_mutex_destroy(&ctl->lock);
+    lolz_mutex_destroy(&ctl->lock);
 }
 
 static void enc_shared_cancel(enc_shared_ctl *ctl)
 {
-    pthread_mutex_lock(&ctl->lock);
+    lolz_mutex_lock(&ctl->lock);
     ctl->cancel = 1;
-    pthread_mutex_unlock(&ctl->lock);
+    lolz_mutex_unlock(&ctl->lock);
 }
 
 static int enc_worker_progress(void *user_data,
@@ -804,7 +805,7 @@ static int enc_worker_progress(void *user_data,
 {
     enc_shared_ctl *ctl = (enc_shared_ctl *)user_data;
     int rc = 0;
-    pthread_mutex_lock(&ctl->lock);
+    lolz_mutex_lock(&ctl->lock);
     if (ctl->cancel) {
         rc = 1;
     } else if (ctl->user_cb != NULL) {
@@ -813,7 +814,7 @@ static int enc_worker_progress(void *user_data,
             ctl->cancel = 1;
         }
     }
-    pthread_mutex_unlock(&ctl->lock);
+    lolz_mutex_unlock(&ctl->lock);
     return rc;
 }
 
@@ -835,12 +836,12 @@ static int enc_resolve_threads(int requested, size_t len)
     if (requested > 0) {
         eff = requested;
     } else {
-        long n = sysconf(_SC_NPROCESSORS_ONLN);
+        int n = lolz_num_cpus();
         uint64_t per;
         if (n < 1) {
             n = 1;
         }
-        eff = (n > (long)ENC_MAX_STREAMS) ? ENC_MAX_STREAMS : (int)n;
+        eff = (n > ENC_MAX_STREAMS) ? ENC_MAX_STREAMS : n;
         per = (uint64_t)len / ENC_TWO_MIB;
         if (per < 1u) {
             per = 1u;
@@ -1108,7 +1109,7 @@ static int encode_mtt0(const uint8_t *input, size_t len,
     enc_thread_result res[ENC_MAX_STREAMS];
     lolz_ctx wctx[ENC_MAX_STREAMS];
     enc_mtt0_job jobs[ENC_MAX_STREAMS];
-    pthread_t pth[ENC_MAX_STREAMS];
+    lolz_thread pth[ENC_MAX_STREAMS];
     int created = 0;
     int ctl_inited = 0;
     enc_shared_ctl ctl;
@@ -1302,21 +1303,21 @@ static int encode_mtt0(const uint8_t *input, size_t len,
             jobs[t].ldmf_on = ldmf_on;
             jobs[t].res = &res[t];
             jobs[t].ok = 0;
-            if (pthread_create(&pth[t], NULL, enc_mtt0_worker,
-                               &jobs[t]) != 0) {
+            if (!lolz_thread_create(&pth[t], enc_mtt0_worker,
+                                    &jobs[t])) {
                 int j;
                 lolz_fail(c, LOLY_ERR_INTERNAL,
                           "unable to create encoder thread");
                 enc_shared_cancel(&ctl);
                 for (j = 0; j < created; j++) {
-                    (void)pthread_join(pth[j], NULL);
+                    (void)lolz_thread_join(pth[j]);
                 }
                 goto done;
             }
             created++;
         }
         for (t = 0; t < S; t++) {
-            (void)pthread_join(pth[t], NULL);
+            (void)lolz_thread_join(pth[t]);
         }
         {
             int first_fail = -1;
@@ -1565,7 +1566,7 @@ done:
 
 typedef struct enc_mtt1_common {
     enc_shared_ctl ctl;
-    pthread_mutex_t next_lock;
+    lolz_mutex next_lock;
     size_t next;
     size_t nblocks;
     const uint8_t *input;
@@ -1608,12 +1609,12 @@ static void *enc_mtt1_worker(void *arg)
         size_t i;
         uint64_t off;
         size_t blen;
-        pthread_mutex_lock(&co->next_lock);
+        lolz_mutex_lock(&co->next_lock);
         i = co->next;
         if (i < co->nblocks) {
             co->next = i + 1u;
         }
-        pthread_mutex_unlock(&co->next_lock);
+        lolz_mutex_unlock(&co->next_lock);
         if (i >= co->nblocks) {
             break;
         }
@@ -1742,13 +1743,13 @@ static int encode_mtt1(const uint8_t *input, size_t len,
     } else if (nblocks > 0u) {
         enc_mtt1_common common;
         enc_mtt1_worker_arg *wa;
-        pthread_t *pth;
+        lolz_thread *pth;
         int created = 0;
         int t;
         memset(&common, 0, sizeof(common));
         wa = (enc_mtt1_worker_arg *)calloc((size_t)W,
                                            sizeof(enc_mtt1_worker_arg));
-        pth = (pthread_t *)calloc((size_t)W, sizeof(pthread_t));
+        pth = (lolz_thread *)calloc((size_t)W, sizeof(lolz_thread));
         if (wa == NULL || pth == NULL) {
             free(wa);
             free(pth);
@@ -1761,7 +1762,7 @@ static int encode_mtt1(const uint8_t *input, size_t len,
             lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
             goto done;
         }
-        if (pthread_mutex_init(&common.next_lock, NULL) != 0) {
+        if (!lolz_mutex_init(&common.next_lock)) {
             enc_shared_ctl_destroy(&common.ctl);
             free(wa);
             free(pth);
@@ -1779,16 +1780,16 @@ static int encode_mtt1(const uint8_t *input, size_t len,
             wa[t].common = &common;
             wa[t].parent = c;
             wa[t].ok = 0;
-            if (pthread_create(&pth[t], NULL, enc_mtt1_worker,
-                               &wa[t]) != 0) {
+            if (!lolz_thread_create(&pth[t], enc_mtt1_worker,
+                                    &wa[t])) {
                 int j;
                 lolz_fail(c, LOLY_ERR_INTERNAL,
                           "unable to create encoder thread");
                 enc_shared_cancel(&common.ctl);
                 for (j = 0; j < created; j++) {
-                    (void)pthread_join(pth[j], NULL);
+                    (void)lolz_thread_join(pth[j]);
                 }
-                pthread_mutex_destroy(&common.next_lock);
+                lolz_mutex_destroy(&common.next_lock);
                 enc_shared_ctl_destroy(&common.ctl);
                 free(wa);
                 free(pth);
@@ -1797,7 +1798,7 @@ static int encode_mtt1(const uint8_t *input, size_t len,
             created++;
         }
         for (t = 0; t < W; t++) {
-            (void)pthread_join(pth[t], NULL);
+            (void)lolz_thread_join(pth[t]);
         }
         {
             int first_fail = -1;
@@ -1823,7 +1824,7 @@ static int encode_mtt1(const uint8_t *input, size_t len,
                 const char *em = (wa[pick].wctx.failed &&
                                   wa[pick].wctx.err[0] != '\0') ?
                                      wa[pick].wctx.err : "encode failed";
-                pthread_mutex_destroy(&common.next_lock);
+                lolz_mutex_destroy(&common.next_lock);
                 enc_shared_ctl_destroy(&common.ctl);
                 free(wa);
                 free(pth);
@@ -1831,7 +1832,7 @@ static int encode_mtt1(const uint8_t *input, size_t len,
                 goto done;
             }
         }
-        pthread_mutex_destroy(&common.next_lock);
+        lolz_mutex_destroy(&common.next_lock);
         enc_shared_ctl_destroy(&common.ctl);
         free(wa);
         free(pth);

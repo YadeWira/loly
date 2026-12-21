@@ -3,8 +3,8 @@
   output (temp file in the destination directory, fsync, publish without
   clobbering unless --force), and safe cleanup of stale loly temporaries.
 
-  Unix implementation (Linux x86_64 target).  FPC scalar range and overflow
-  checks are mandatory (checked in loly.lpr / Makefile).
+  Portable implementation: Unix (Linux x86_64) and Windows x64.  FPC scalar
+  range and overflow checks are mandatory (checked in loly.lpr / Makefile).
 }
 unit loly_sys;
 
@@ -13,12 +13,17 @@ unit loly_sys;
 interface
 
 uses
-  BaseUnix, SysUtils, loly_defs, loly_util;
+  SysUtils, ctypes, loly_defs, loly_util
+  {$ifdef UNIX}, BaseUnix{$endif}
+  {$ifdef WINDOWS}, Windows{$endif};
 
 type
   TAtomicOut = record
     Active: Boolean;
-    Fd: cint;
+    Fd: cint;          { Unix CRT/file descriptor (unused on Windows) }
+    {$ifdef WINDOWS}
+    Handle: THandle;   { Windows file handle for the open temp file }
+    {$endif}
     TmpPath: string;
     DestPath: string;
   end;
@@ -26,9 +31,11 @@ type
 { Monotonic-ish wall clock in microseconds (for --stats). }
 function MonoUs: QWord;
 
-{ Signal handling: SIGINT, SIGTERM, SIGHUP set a flag; stop is checked between
-  files, in the sink callback and via the codec progress callback.  On stop,
-  temporaries are removed and the process exits 128 + signal. }
+{ Signal/console-stop handling: SIGINT, SIGTERM, SIGHUP on Unix; Ctrl-C,
+  Ctrl-Break, close and shutdown console events on Windows set a flag; stop
+  is checked between files, in the sink callback and via the codec progress
+  callback.  On stop, temporaries are removed and the process exits 128 +
+  mapped signal (2 for Ctrl-C, 15 for the other console events). }
 procedure InstallSignalHandlers;
 function StopRequested: Boolean;
 function StopSignal: cint;
@@ -36,9 +43,24 @@ procedure HaltIfStopped;
 procedure CleanupAllTemps;
 
 { Checked input opening: must be an existing regular file (not a directory,
-  FIFO, device or socket).  Caller closes fd. }
+  FIFO, device or socket).  Caller closes fd with CloseFd. }
 function OpenInputFile(const path: string; out fd: cint; out size: QWord;
   out errMsg: string): Boolean;
+
+{ Portable descriptor helpers used by the FPC safety layer (the C core reads
+  descriptors through _read/read directly, so Windows descriptors are real
+  CRT descriptors created via _open_osfhandle).  ReadFd returns False with a
+  reason in errMsg; n = 0 means end of file. }
+function ReadFd(fd: cint; var buf; len: csize_t; out n: csize_t;
+  out errMsg: string): Boolean;
+procedure CloseFd(fd: cint);
+function CurrentPid: QWord;
+
+{ Portable filesystem helpers for the safety layer. }
+function EntryIsRegularFollowing(const path: string): Boolean;
+function TryMkdirNew(const path: string; out alreadyExists: Boolean): Boolean;
+procedure RemoveFileQuiet(const path: string);
+procedure RemoveDirQuiet(const path: string);
 
 { Atomic output.  Begin creates a fresh .loly-tmp-<pid>-<seq> in the
   destination's directory; Write appends; Commit fsyncs (unless noSync),
@@ -55,7 +77,8 @@ procedure AtomicAbort(var a: TAtomicOut);
 
 { --clean-temps: delete stale loly temporaries in one directory.  Only names
   matching .loly-tmp-<pid>-<seq>, only regular files (lstat, no links), only
-  owned by this euid, only older than one hour, and never a live process. }
+  owned by this euid (Unix), only older than one hour, and never a live
+  process.  Windows has no uid check and rejects reparse points. }
 function CleanOldTempsInDir(const dir: string; var removed: Integer): Boolean;
 function ParseLolyTempName(const name: string; out pid, seq: QWord): Boolean;
 
@@ -69,23 +92,180 @@ function EntryIsSymlinkNoFollow(const path: string): Boolean;
 
 implementation
 
+{$ifdef UNIX}
 uses
   Unix
   {$ifdef linux}, initc{$endif};
+{$endif}
 
 const
+  TEMP_MAX_AGE_SECONDS = 3600;
   {$ifdef linux}
   O_CLOEXEC_ = $80000;
   {$else}
+  {$ifdef UNIX}
   O_CLOEXEC_ = 0;
   {$endif}
-  TEMP_MAX_AGE_SECONDS = 3600;
+  {$endif}
 
 var
   GStopSignal: cint = 0;
   GActiveTemps: array of string;
   GActiveTempCount: Integer = 0;
 
+{$ifdef WINDOWS}
+const
+  _O_RDONLY_ = $0000;
+  _O_BINARY_ = $8000;
+  FILE_READ_ATTRIBUTES_ = $00000080;
+  IO_REPARSE_TAG_MOUNT_POINT_ = $A0000003;
+  MOVEFILE_WRITE_THROUGH_ = 8;
+  WIN_EXISTS_ERR = 183;
+  EPOCH100NS = QWord(116444736000000000);
+
+function _open_osfhandle(osfhandle: PtrInt; flags: cint): cint; cdecl;
+  external 'msvcrt.dll' name '_open_osfhandle';
+function _setmode(fd: cint; mode: cint): cint; cdecl;
+  external 'msvcrt.dll' name '_setmode';
+function _read(fd: cint; buf: Pointer; count: cuint): cint; cdecl;
+  external 'msvcrt.dll' name '_read';
+function _close(fd: cint): cint; cdecl;
+  external 'msvcrt.dll' name '_close';
+function _errno: pcint; cdecl;
+  external 'msvcrt.dll' name '_errno';
+
+{ string <-> UTF-16 conversion for Win32 wide APIs.  Input strings are valid
+  UTF-8 when they contain UTF-8, otherwise the system ANSI codepage (matching
+  FPC's ANSI ParamStr bytes); strings returned from the OS use UTF-8.  ASCII
+  paths are identical in both conventions. }
+function AnsiToWide(const s: string): UnicodeString;
+var
+  n, cp, flags: Integer;
+begin
+  Result := '';
+  if s = '' then Exit;
+  cp := CP_UTF8;
+  flags := MB_ERR_INVALID_CHARS;
+  n := MultiByteToWideChar(cp, flags, PAnsiChar(s), Length(s), nil, 0);
+  if n <= 0 then
+  begin
+    cp := CP_ACP;
+    flags := 0;
+    n := MultiByteToWideChar(cp, flags, PAnsiChar(s), Length(s), nil, 0);
+    if n <= 0 then Exit;
+  end;
+  SetLength(Result, n);
+  MultiByteToWideChar(cp, flags, PAnsiChar(s), Length(s),
+    PWideChar(Result), n);
+end;
+
+function WideBufToUtf8(p: PWideChar; len: Integer): string;
+var
+  n: Integer;
+begin
+  Result := '';
+  if len <= 0 then Exit;
+  n := WideCharToMultiByte(CP_UTF8, 0, p, len, nil, 0, nil, nil);
+  if n <= 0 then Exit;
+  SetLength(Result, n);
+  WideCharToMultiByte(CP_UTF8, 0, p, len, PAnsiChar(Result), n, nil, nil);
+end;
+
+function WideToUtf8(const w: UnicodeString): string;
+begin
+  Result := WideBufToUtf8(PWideChar(w), Length(w));
+end;
+
+function WideZToUtf8(p: PWideChar): string;
+var
+  n: Integer;
+begin
+  n := 0;
+  while p[n] <> #0 do Inc(n);
+  Result := WideBufToUtf8(p, n);
+end;
+
+{ Win32 paths accept both separators in most APIs, but normalizing '/' to
+  '\' keeps our JoinPath-generated paths consistent everywhere. }
+function PathW(const s: string): UnicodeString;
+var
+  i: Integer;
+begin
+  Result := AnsiToWide(s);
+  for i := 1 to Length(Result) do
+    if Result[i] = '/' then
+      Result[i] := '\';
+end;
+
+function MapWinErr(code: DWORD): string;
+begin
+  case code of
+    ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND: Result := 'file not found';
+    ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION: Result := 'permission denied';
+    ERROR_INVALID_NAME: Result := 'invalid file name';
+    206: Result := 'file name too long';
+  else
+    Result := 'cannot open: ' + SysErrorMessage(code);
+  end;
+end;
+
+function WinFileAlive(pid: QWord): Boolean;
+var
+  h: THandle;
+  code: DWORD;
+  err: DWORD;
+begin
+  if (pid = 0) or (pid > QWord(High(DWORD))) then Exit(False);
+  h := OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, DWORD(pid));
+  if h = 0 then
+  begin
+    err := GetLastError;
+    Result := (err = ERROR_ACCESS_DENIED);
+    Exit;
+  end;
+  code := 0;
+  if GetExitCodeProcess(h, code) then
+    Result := (code = STILL_ACTIVE)
+  else
+    Result := True;
+  CloseHandle(h);
+end;
+
+function FileTimeToUnixSec(ft: TFileTime): QWord;
+var
+  v: QWord;
+begin
+  v := (QWord(ft.dwHighDateTime) shl 32) or QWord(ft.dwLowDateTime);
+  if v < EPOCH100NS then
+    Result := 0
+  else
+    Result := (v - EPOCH100NS) div 10000000;
+end;
+
+function GetReparseTag(const path: string; out tag: DWORD): Boolean;
+var
+  w: UnicodeString;
+  wfd: TWIN32FindDataW;
+  h: THandle;
+begin
+  Result := False;
+  tag := 0;
+  w := PathW(path);
+  h := FindFirstFileW(PWideChar(w), wfd);
+  if h = INVALID_HANDLE_VALUE then Exit;
+  try
+    if (wfd.dwFileAttributes and FILE_ATTRIBUTE_REPARSE_POINT) <> 0 then
+    begin
+      tag := wfd.dwReserved0;
+      Result := True;
+    end;
+  finally
+    FindClose(h);
+  end;
+end;
+{$endif}
+
+{$ifdef UNIX}
 procedure OnSignal(sig: longint); cdecl;
 begin
   if GStopSignal = 0 then
@@ -98,6 +278,26 @@ begin
   fpSignal(SIGTERM, @OnSignal);
   fpSignal(SIGHUP, @OnSignal);
 end;
+{$endif}
+
+{$ifdef WINDOWS}
+function ConsoleCtrlHandler(ctrlType: DWORD): WINBOOL; stdcall;
+begin
+  case ctrlType of
+    CTRL_C_EVENT:
+      if GStopSignal = 0 then GStopSignal := 2;   { SIGINT }
+    CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT,
+    CTRL_SHUTDOWN_EVENT:
+      if GStopSignal = 0 then GStopSignal := 15;  { SIGTERM }
+  end;
+  Result := True;
+end;
+
+procedure InstallSignalHandlers;
+begin
+  SetConsoleCtrlHandler(@ConsoleCtrlHandler, True);
+end;
+{$endif}
 
 function StopRequested: Boolean;
 begin
@@ -138,7 +338,7 @@ var
 begin
   for i := 0 to GActiveTempCount - 1 do
     if GActiveTemps[i] <> '' then
-      fpUnlink(PChar(GActiveTemps[i]));
+      RemoveFileQuiet(GActiveTemps[i]);
   GActiveTempCount := 0;
 end;
 
@@ -156,19 +356,36 @@ begin
 end;
 
 function MonoUs: QWord;
+{$ifdef UNIX}
 var
   tv: TTimeVal;
+{$endif}
+{$ifdef WINDOWS}
+var
+  freq, cnt, f, c: Int64;
+{$endif}
 begin
   {$ifdef UNIX}
   if fpgettimeofday(@tv, nil) = 0 then
     Result := QWord(tv.tv_sec) * 1000000 + QWord(tv.tv_usec)
   else
     Result := GetTickCount64 * 1000;
-  {$else}
-  Result := GetTickCount64 * 1000;
+  {$endif}
+  {$ifdef WINDOWS}
+  if (not QueryPerformanceFrequency(freq)) or (freq <= 0) or
+     (not QueryPerformanceCounter(cnt)) then
+  begin
+    Result := GetTickCount64 * 1000;
+    Exit;
+  end;
+  f := freq;
+  c := cnt;
+  Result := QWord(c div f) * 1000000 +
+            QWord((c mod f) * 1000000) div QWord(f);
   {$endif}
 end;
 
+{$ifdef UNIX}
 function OpenInputFile(const path: string; out fd: cint; out size: QWord;
   out errMsg: string): Boolean;
 var
@@ -236,8 +453,260 @@ begin
   size := QWord(st.st_size);
   Result := True;
 end;
+{$endif}
 
-{$ifdef linux}
+{$ifdef WINDOWS}
+function OpenInputFile(const path: string; out fd: cint; out size: QWord;
+  out errMsg: string): Boolean;
+var
+  w: UnicodeString;
+  h: THandle;
+  attrs, ftype, err: DWORD;
+  fbi: BY_HANDLE_FILE_INFORMATION;
+  fsz: Int64;
+  cfd: cint;
+begin
+  Result := False;
+  fd := -1;
+  size := 0;
+  errMsg := '';
+  if path = '' then
+  begin
+    errMsg := 'empty file name';
+    Exit;
+  end;
+  if Pos(#0, path) > 0 then
+  begin
+    errMsg := 'file name contains NUL';
+    Exit;
+  end;
+  w := PathW(path);
+  attrs := GetFileAttributesW(PWideChar(w));
+  if attrs = INVALID_FILE_ATTRIBUTES then
+  begin
+    errMsg := MapWinErr(GetLastError);
+    Exit;
+  end;
+  if (attrs and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+  begin
+    errMsg := 'is a directory';
+    Exit;
+  end;
+  h := CreateFileW(PWideChar(w), GENERIC_READ,
+    FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE,
+    nil, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+  if h = INVALID_HANDLE_VALUE then
+  begin
+    errMsg := MapWinErr(GetLastError);
+    Exit;
+  end;
+  if not GetFileInformationByHandle(h, fbi) then
+  begin
+    err := GetLastError;
+    errMsg := 'cannot stat: ' + SysErrorMessage(err);
+    CloseHandle(h);
+    Exit;
+  end;
+  if (fbi.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+  begin
+    errMsg := 'is a directory';
+    CloseHandle(h);
+    Exit;
+  end;
+  ftype := GetFileType(h);
+  if ftype <> FILE_TYPE_DISK then
+  begin
+    errMsg := 'not a regular file';
+    CloseHandle(h);
+    Exit;
+  end;
+  fsz := (Int64(fbi.nFileSizeHigh) shl 32) or Int64(fbi.nFileSizeLow);
+  if fsz < 0 then
+  begin
+    errMsg := 'invalid file size';
+    CloseHandle(h);
+    Exit;
+  end;
+  cfd := _open_osfhandle(PtrInt(h), _O_RDONLY_ or _O_BINARY_);
+  if cfd < 0 then
+  begin
+    CloseHandle(h);
+    errMsg := 'cannot open input file';
+    Exit;
+  end;
+  _setmode(cfd, _O_BINARY_);
+  size := QWord(fsz);
+  fd := cfd;
+  Result := True;
+end;
+{$endif}
+
+function ReadFd(fd: cint; var buf; len: csize_t; out n: csize_t;
+  out errMsg: string): Boolean;
+{$ifdef UNIX}
+var
+  r: TSsize;
+{$endif}
+{$ifdef WINDOWS}
+var
+  r: cint;
+  req: cuint;
+  e: cint;
+{$endif}
+begin
+  errMsg := '';
+  n := 0;
+  if len = 0 then
+  begin
+    Result := True;
+    Exit;
+  end;
+  {$ifdef UNIX}
+  repeat
+    r := fpRead(fd, buf, TSize(len));
+  until (r >= 0) or (fpgeterrno <> ESysEINTR);
+  if r < 0 then
+  begin
+    errMsg := SysErrorMessage(fpgeterrno);
+    Exit(False);
+  end;
+  n := csize_t(r);
+  Result := True;
+  {$endif}
+  {$ifdef WINDOWS}
+  req := cuint(len);
+  if req > $7FFFFFFF then req := $7FFFFFFF;
+  repeat
+    r := _read(fd, @buf, req);
+    if r >= 0 then Break;
+    e := _errno^;
+    if e = 4 then Continue; { EINTR }
+    errMsg := 'read failed (CRT errno ' + IntToStr(e) + ')';
+    Exit(False);
+  until False;
+  n := csize_t(r);
+  Result := True;
+  {$endif}
+end;
+
+procedure CloseFd(fd: cint);
+begin
+  {$ifdef UNIX}
+  if fd >= 0 then fpClose(fd);
+  {$endif}
+  {$ifdef WINDOWS}
+  if fd >= 0 then _close(fd);
+  {$endif}
+end;
+
+function CurrentPid: QWord;
+begin
+  {$ifdef UNIX}
+  Result := QWord(fpGetPid);
+  {$endif}
+  {$ifdef WINDOWS}
+  Result := QWord(GetCurrentProcessId);
+  {$endif}
+end;
+
+{$ifdef UNIX}
+function EntryIsRegularFollowing(const path: string): Boolean;
+var
+  st: Stat;
+begin
+  Result := (path <> '') and (Pos(#0, path) = 0) and
+    (fpStat(PChar(path), st) = 0) and fpS_ISREG(st.st_mode);
+end;
+
+function TryMkdirNew(const path: string; out alreadyExists: Boolean): Boolean;
+var
+  err: cint;
+begin
+  alreadyExists := False;
+  Result := fpMkdir(PChar(path), &700) = 0;
+  if not Result then
+  begin
+    err := fpgeterrno;
+    alreadyExists := err = ESysEEXIST;
+  end;
+end;
+
+procedure RemoveFileQuiet(const path: string);
+begin
+  if path <> '' then fpUnlink(PChar(path));
+end;
+
+procedure RemoveDirQuiet(const path: string);
+begin
+  if path <> '' then fpRmdir(PChar(path));
+end;
+{$endif}
+
+{$ifdef WINDOWS}
+function EntryIsRegularFollowing(const path: string): Boolean;
+var
+  w: UnicodeString;
+  h: THandle;
+  fbi: BY_HANDLE_FILE_INFORMATION;
+  ftype: DWORD;
+begin
+  Result := False;
+  if (path = '') or (Pos(#0, path) > 0) then Exit;
+  w := PathW(path);
+  h := CreateFileW(PWideChar(w), FILE_READ_ATTRIBUTES_,
+    FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE,
+    nil, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
+  if h = INVALID_HANDLE_VALUE then Exit;
+  try
+    ftype := GetFileType(h);
+    if ftype <> FILE_TYPE_DISK then Exit;
+    if not GetFileInformationByHandle(h, fbi) then Exit;
+    Result := (fbi.dwFileAttributes and FILE_ATTRIBUTE_DIRECTORY) = 0;
+  finally
+    CloseHandle(h);
+  end;
+end;
+
+function TryMkdirNew(const path: string; out alreadyExists: Boolean): Boolean;
+var
+  w: UnicodeString;
+  code: DWORD;
+begin
+  alreadyExists := False;
+  if (path = '') or (Pos(#0, path) > 0) then Exit(False);
+  w := PathW(path);
+  if CreateDirectoryW(PWideChar(w), nil) then
+    Result := True
+  else
+    Result := False;
+  if not Result then
+  begin
+    code := GetLastError;
+    alreadyExists := (code = ERROR_ALREADY_EXISTS) or
+      (code = ERROR_FILE_EXISTS);
+  end;
+end;
+
+procedure RemoveFileQuiet(const path: string);
+var
+  w: UnicodeString;
+begin
+  if (path = '') or (Pos(#0, path) > 0) then Exit;
+  w := PathW(path);
+  DeleteFileW(PWideChar(w));
+end;
+
+procedure RemoveDirQuiet(const path: string);
+var
+  w: UnicodeString;
+begin
+  if (path = '') or (Pos(#0, path) > 0) then Exit;
+  w := PathW(path);
+  RemoveDirectoryW(PWideChar(w));
+end;
+{$endif}
+
+{$ifdef UNIX}
 const
   AT_FDCWD = -100;
   RENAME_NOREPLACE = 1;
@@ -246,14 +715,20 @@ function renameat2(olddirfd: cint; oldpath: PChar; newdirfd: cint;
 {$endif}
 
 { Move temp to dest without replacing an existing name: renameat2 with
-  RENAME_NOREPLACE where available (Linux 3.15+), else link()+unlink(). }
+  RENAME_NOREPLACE where available (Linux 3.15+), else link()+unlink().
+  Windows uses MoveFileExW without MOVEFILE_REPLACE_EXISTING. }
 function MoveNoReplace(const a, b: string; out code: cint): Boolean;
-{$ifdef linux}
+{$ifdef UNIX}
 var
   e: cint;
 {$endif}
+{$ifdef WINDOWS}
+var
+  wa, wb: UnicodeString;
+  wcode: DWORD;
+{$endif}
 begin
-  {$ifdef linux}
+  {$ifdef UNIX}
   if renameat2(AT_FDCWD, PChar(a), AT_FDCWD, PChar(b), RENAME_NOREPLACE) = 0 then
   begin
     code := 0;
@@ -266,7 +741,6 @@ begin
     Exit(False);
   end;
   { ENOSYS / EINVAL / EXDEV etc.: try link() below }
-  {$endif}
   if fpLink(PChar(a), PChar(b)) = 0 then
   begin
     code := 0;
@@ -275,8 +749,25 @@ begin
   end;
   code := fpgeterrno;
   Result := False;
+  {$endif}
+  {$ifdef WINDOWS}
+  wa := PathW(a);
+  wb := PathW(b);
+  if MoveFileExW(PWideChar(wa), PWideChar(wb), 0) then
+  begin
+    code := 0;
+    Exit(True);
+  end;
+  wcode := GetLastError;
+  if (wcode = ERROR_FILE_EXISTS) or (wcode = ERROR_ALREADY_EXISTS) then
+    code := WIN_EXISTS_ERR
+  else
+    code := cint(wcode);
+  Result := False;
+  {$endif}
 end;
 
+{$ifdef UNIX}
 procedure SyncDirectoryOf(const destPath: string);
 var
   dir: string;
@@ -290,17 +781,37 @@ begin
   until (fpfsync(fd) = 0) or (fpgeterrno <> ESysEINTR);
   fpClose(fd);
 end;
+{$endif}
+
+{$ifdef WINDOWS}
+procedure SyncDirectoryOf(const destPath: string);
+begin
+  { Windows has no portable directory fsync; FlushFileBuffers on the temp
+    handle plus MOVEFILE_WRITE_THROUGH cover the file data and rename. }
+  if destPath = '' then Exit;
+end;
+{$endif}
 
 procedure DiscardAtomic(var a: TAtomicOut);
 begin
+  {$ifdef UNIX}
   if a.Fd >= 0 then
   begin
     fpClose(a.Fd);
     a.Fd := -1;
   end;
+  {$endif}
+  {$ifdef WINDOWS}
+  if a.Handle <> 0 then
+  begin
+    CloseHandle(a.Handle);
+    a.Handle := 0;
+  end;
+  a.Fd := -1;
+  {$endif}
   if a.Active and (a.TmpPath <> '') then
   begin
-    fpUnlink(PChar(a.TmpPath));
+    RemoveFileQuiet(a.TmpPath);
     UnregisterTemp(a.TmpPath);
   end;
   a.Active := False;
@@ -308,6 +819,7 @@ begin
   a.DestPath := '';
 end;
 
+{$ifdef UNIX}
 function AtomicBegin(var a: TAtomicOut; const destPath: string;
   out errMsg: string): Boolean;
 var
@@ -361,7 +873,67 @@ begin
   end;
   errMsg := 'cannot allocate a temporary file name in ' + dir;
 end;
+{$endif}
 
+{$ifdef WINDOWS}
+function AtomicBegin(var a: TAtomicOut; const destPath: string;
+  out errMsg: string): Boolean;
+var
+  dir, name, full: string;
+  w: UnicodeString;
+  h: THandle;
+  seq: Integer;
+  code: DWORD;
+begin
+  Result := False;
+  errMsg := '';
+  a.Active := False;
+  a.Fd := -1;
+  a.Handle := 0;
+  a.TmpPath := '';
+  a.DestPath := destPath;
+  if destPath = '' then
+  begin
+    errMsg := 'empty output path';
+    Exit;
+  end;
+  dir := ExtractFileDir(destPath);
+  if dir = '' then dir := '.';
+  if not EntryIsDirectory(dir) then
+  begin
+    errMsg := 'output directory does not exist: ' + dir;
+    Exit;
+  end;
+  for seq := 0 to 9999 do
+  begin
+    name := '.loly-tmp-' + IntToStr(CurrentPid) + '-' + IntToStr(seq);
+    full := JoinPath(dir, name);
+    w := PathW(full);
+    h := CreateFileW(PWideChar(w), GENERIC_WRITE,
+      FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE,
+      nil, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
+    if h <> INVALID_HANDLE_VALUE then
+    begin
+      a.Active := True;
+      a.Fd := -1;
+      a.Handle := h;
+      a.TmpPath := full;
+      RegisterTemp(full);
+      Exit(True);
+    end;
+    code := GetLastError;
+    if (code <> ERROR_FILE_EXISTS) and (code <> ERROR_ALREADY_EXISTS) then
+    begin
+      errMsg := 'cannot create temporary file in ' + dir + ': ' +
+        SysErrorMessage(code);
+      Exit(False);
+    end;
+  end;
+  errMsg := 'cannot allocate a temporary file name in ' + dir;
+end;
+{$endif}
+
+{$ifdef UNIX}
 function AtomicWrite(var a: TAtomicOut; const data; len: csize_t;
   out errMsg: string): Boolean;
 var
@@ -404,7 +976,56 @@ begin
   end;
   Result := True;
 end;
+{$endif}
 
+{$ifdef WINDOWS}
+function AtomicWrite(var a: TAtomicOut; const data; len: csize_t;
+  out errMsg: string): Boolean;
+var
+  p: PByte;
+  done: csize_t;
+  chunk: csize_t;
+  written: DWORD;
+  code: DWORD;
+begin
+  Result := False;
+  errMsg := '';
+  if (not a.Active) or (a.Handle = 0) then
+  begin
+    errMsg := 'temporary output is not open';
+    Exit;
+  end;
+  if len = 0 then
+  begin
+    Result := True;
+    Exit;
+  end;
+  p := @data;
+  done := 0;
+  while done < len do
+  begin
+    chunk := len - done;
+    if chunk > csize_t($40000000) then chunk := csize_t($40000000);
+    written := 0;
+    if not WriteFile(a.Handle, p^, DWORD(chunk), written, nil) then
+    begin
+      code := GetLastError;
+      errMsg := 'write failed: ' + SysErrorMessage(code);
+      Exit(False);
+    end;
+    if written = 0 then
+    begin
+      errMsg := 'write returned 0';
+      Exit(False);
+    end;
+    Inc(p, written);
+    Inc(done, csize_t(written));
+  end;
+  Result := True;
+end;
+{$endif}
+
+{$ifdef UNIX}
 function AtomicCommit(var a: TAtomicOut; force, noSync: Boolean;
   out errMsg: string): Boolean;
 var
@@ -472,6 +1093,72 @@ begin
   a.DestPath := '';
   Result := True;
 end;
+{$endif}
+
+{$ifdef WINDOWS}
+function AtomicCommit(var a: TAtomicOut; force, noSync: Boolean;
+  out errMsg: string): Boolean;
+var
+  wa, wb: UnicodeString;
+  code: DWORD;
+  flags: DWORD;
+begin
+  Result := False;
+  errMsg := '';
+  if (not a.Active) or (a.Handle = 0) then
+  begin
+    errMsg := 'no temporary output to commit';
+    Exit;
+  end;
+  if not noSync then
+  begin
+    if not FlushFileBuffers(a.Handle) then
+    begin
+      errMsg := 'cannot sync output: ' + SysErrorMessage(GetLastError);
+      DiscardAtomic(a);
+      Exit(False);
+    end;
+  end;
+  if not CloseHandle(a.Handle) then
+  begin
+    code := GetLastError;
+    a.Handle := 0;
+    errMsg := 'cannot close temporary output: ' + SysErrorMessage(code);
+    DiscardAtomic(a);
+    Exit(False);
+  end;
+  a.Handle := 0;
+  wa := PathW(a.TmpPath);
+  wb := PathW(a.DestPath);
+  flags := 0;
+  if not noSync then
+    flags := flags or MOVEFILE_WRITE_THROUGH_;
+  if force then
+    flags := flags or MOVEFILE_REPLACE_EXISTING;
+  if not MoveFileExW(PWideChar(wa), PWideChar(wb), flags) then
+  begin
+    code := GetLastError;
+    if (not force) and
+       ((code = ERROR_ALREADY_EXISTS) or (code = ERROR_FILE_EXISTS)) then
+      errMsg := 'output already exists (use -f to replace): ' + a.DestPath
+    else if force then
+      errMsg := 'cannot replace output ' + a.DestPath + ': ' +
+        SysErrorMessage(code)
+    else
+      errMsg := 'cannot publish output ' + a.DestPath + ': ' +
+        SysErrorMessage(code);
+    DiscardAtomic(a);
+    Exit(False);
+  end;
+  UnregisterTemp(a.TmpPath);
+  a.Active := False;
+  a.TmpPath := '';
+  if not noSync then
+    SyncDirectoryOf(a.DestPath);
+  a.DestPath := '';
+  Result := True;
+end;
+{$endif}
 
 procedure AtomicAbort(var a: TAtomicOut);
 begin
@@ -504,6 +1191,7 @@ begin
   Result := True;
 end;
 
+{$ifdef UNIX}
 function PidAlive(pid: Int64): Boolean;
 begin
   if (pid <= 0) or (pid > High(LongInt)) then Exit(False);
@@ -546,13 +1234,54 @@ begin
     FindClose(sr);
   end;
 end;
+{$endif}
 
+{$ifdef WINDOWS}
+function CleanOldTempsInDir(const dir: string; var removed: Integer): Boolean;
+var
+  mask, full, name: string;
+  wmask: UnicodeString;
+  wfd: TWIN32FindDataW;
+  hFind: THandle;
+  pid, seq: QWord;
+  nowFt: TFileTime;
+  mtimeSec, nowSec: QWord;
+begin
+  removed := 0;
+  Result := True;
+  if not EntryIsDirectory(dir) then Exit;
+  mask := JoinPath(dir, '.loly-tmp-*');
+  wmask := PathW(mask);
+  hFind := FindFirstFileW(PWideChar(wmask), wfd);
+  if hFind = INVALID_HANDLE_VALUE then Exit;
+  try
+    repeat
+      name := WideZToUtf8(PWideChar(@wfd.cFileName[0]));
+      if not ParseLolyTempName(name, pid, seq) then Continue;
+      if (wfd.dwFileAttributes and
+          (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT or
+           FILE_ATTRIBUTE_DEVICE)) <> 0 then Continue;
+      full := JoinPath(dir, name);
+      GetSystemTimeAsFileTime(nowFt);
+      nowSec := FileTimeToUnixSec(nowFt);
+      mtimeSec := FileTimeToUnixSec(wfd.ftLastWriteTime);
+      if (nowSec >= mtimeSec) and
+         (nowSec - mtimeSec < QWord(TEMP_MAX_AGE_SECONDS)) then Continue;
+      if nowSec < mtimeSec then Continue; { future mtime: leave it alone }
+      if pid = QWord(GetCurrentProcessId) then Continue;
+      if WinFileAlive(pid) then Continue;
+      if DeleteFileW(PWideChar(PathW(full))) then Inc(removed);
+    until not FindNextFileW(hFind, wfd);
+  finally
+    FindClose(hFind);
+  end;
+end;
+{$endif}
+
+{$ifdef UNIX}
 function PathKey(const path: string): string;
 begin
   Result := ExpandFileName(path);
-  {$ifdef MSWINDOWS}
-  Result := LowerCase(Result);
-  {$endif}
 end;
 
 function SameFilePath(const a, b: string): Boolean;
@@ -597,7 +1326,130 @@ var
 begin
   Result := (Pos(#0, path) = 0) and (fpLStat(PChar(path), st) = 0) and fpS_ISLNK(st.st_mode);
 end;
+{$endif}
+
+{$ifdef WINDOWS}
+function PathKey(const path: string): string;
+var
+  w, buf: UnicodeString;
+  n, m: DWORD;
+  filePart: LPWSTR;
+begin
+  if path = '' then Exit('');
+  w := PathW(path);
+  filePart := nil;
+  n := GetFullPathNameW(PWideChar(w), 0, nil, filePart);
+  if n = 0 then
+  begin
+    Result := LowerCase(path);
+    Exit;
+  end;
+  SetLength(buf, n + 1);
+  filePart := nil;
+  m := GetFullPathNameW(PWideChar(w), n + 1, PWideChar(buf), filePart);
+  if (m = 0) or (m > n + 1) then
+  begin
+    Result := LowerCase(path);
+    Exit;
+  end;
+  SetLength(buf, m);
+  Result := LowerCase(WideToUtf8(buf));
+end;
+
+function OpenMetaHandle(const path: string; out h: THandle): Boolean;
+var
+  w: UnicodeString;
+begin
+  h := 0;
+  if (path = '') or (Pos(#0, path) > 0) then Exit(False);
+  w := PathW(path);
+  h := CreateFileW(PWideChar(w), FILE_READ_ATTRIBUTES_,
+    FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE,
+    nil, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
+  Result := h <> INVALID_HANDLE_VALUE;
+  if not Result then h := 0;
+end;
+
+function SameFilePath(const a, b: string): Boolean;
+var
+  ha, hb: THandle;
+  fa, fb: BY_HANDLE_FILE_INFORMATION;
+  oka, okb: Boolean;
+begin
+  if PathKey(a) = PathKey(b) then
+  begin
+    Result := True;
+    Exit;
+  end;
+  oka := OpenMetaHandle(a, ha);
+  okb := OpenMetaHandle(b, hb);
+  try
+    if oka and okb and
+       GetFileInformationByHandle(ha, fa) and
+       GetFileInformationByHandle(hb, fb) then
+      Result := (fa.dwVolumeSerialNumber = fb.dwVolumeSerialNumber) and
+        (fa.nFileIndexHigh = fb.nFileIndexHigh) and
+        (fa.nFileIndexLow = fb.nFileIndexLow)
+    else
+      Result := False;
+  finally
+    if oka then CloseHandle(ha);
+    if okb then CloseHandle(hb);
+  end;
+end;
+
+function EntryExists(const path: string): Boolean;
+var
+  attrs: DWORD;
+begin
+  if (path = '') or (Pos(#0, path) > 0) then Exit(False);
+  attrs := GetFileAttributesW(PWideChar(PathW(path)));
+  Result := attrs <> INVALID_FILE_ATTRIBUTES;
+end;
+
+function EntryIsDirectory(const path: string): Boolean;
+var
+  attrs: DWORD;
+begin
+  if (path = '') or (Pos(#0, path) > 0) then Exit(False);
+  attrs := GetFileAttributesW(PWideChar(PathW(path)));
+  Result := (attrs <> INVALID_FILE_ATTRIBUTES) and
+    ((attrs and FILE_ATTRIBUTE_DIRECTORY) <> 0);
+end;
+
+function EntryIsRegularNoFollow(const path: string): Boolean;
+var
+  attrs: DWORD;
+begin
+  if (path = '') or (Pos(#0, path) > 0) then Exit(False);
+  attrs := GetFileAttributesW(PWideChar(PathW(path)));
+  if attrs = INVALID_FILE_ATTRIBUTES then Exit(False);
+  Result := ((attrs and FILE_ATTRIBUTE_DIRECTORY) = 0) and
+    ((attrs and FILE_ATTRIBUTE_REPARSE_POINT) = 0) and
+    ((attrs and FILE_ATTRIBUTE_DEVICE) = 0);
+end;
+
+function EntryIsSymlinkNoFollow(const path: string): Boolean;
+var
+  attrs: DWORD;
+  tag: DWORD;
+begin
+  if (path = '') or (Pos(#0, path) > 0) then Exit(False);
+  attrs := GetFileAttributesW(PWideChar(PathW(path)));
+  if (attrs = INVALID_FILE_ATTRIBUTES) then Exit(False);
+  if (attrs and FILE_ATTRIBUTE_REPARSE_POINT) = 0 then Exit(False);
+  if not GetReparseTag(path, tag) then
+    Result := True
+  else
+    Result := (tag = IO_REPARSE_TAG_SYMLINK) or
+              (tag = IO_REPARSE_TAG_MOUNT_POINT_);
+end;
+{$endif}
 
 finalization
   CleanupAllTemps;
 end.
+Free Pascal Compiler version 3.2.2+dfsg-46 [2025/02/08] for x86_64
+Copyright (c) 1993-2021 by Florian Klaempfl and others
+Fatal: No source file name in command line
+Fatal: Compilation aborted

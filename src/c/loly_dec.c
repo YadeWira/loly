@@ -1,23 +1,21 @@
+#ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
+#endif
 /* loly_dec.c -- C ABI entry points: loly_decode, loly_inspect and identity. */
 #include "loly_dec.h"
 #include "lolz_common.h"
 #include "lolz_framing.h"
 #include "lolz_lz.h"
+#include "lolz_port.h"
 #include "lolz_tables.h"
 
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 static uint64_t now_us(void)
 {
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
-        return 0u;
-    }
-    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+    return lolz_mono_us();
 }
 
 static void clear_error(loly_error_t *error)

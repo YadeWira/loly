@@ -5,7 +5,11 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#include <io.h>
+#else
 #include <unistd.h>
+#endif
 
 void lolz_err_init(lolz_ctx *c)
 {
@@ -359,7 +363,14 @@ int lolz_input_load(const loly_input_t *in, uint8_t **buf, size_t *len,
             }
             room = cap - used;
             if (is_fd) {
+#if defined(_WIN32)
+                int n;
+                unsigned int want = (room > 0x7FFFFFFFu) ? 0x7FFFFFFFu
+                                                          : (unsigned int)room;
+                n = _read(fd, acc + used, want);
+#else
                 ssize_t n = read(fd, acc + used, room);
+#endif
                 if (n < 0) {
                     if (errno == EINTR) {
                         continue;
