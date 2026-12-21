@@ -1,0 +1,4 @@
+#!/bin/sh
+# Generic loly legacy compatibility entry point (prototype); use --mode pack|unpack.
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec python3 "$DIR/legacy_cli.py" --exe-path "$DIR/$(basename -- "$0")" "$@"
