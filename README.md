@@ -1,107 +1,127 @@
 # loly
 
-Open-source reverse-engineering reconstruction of **lolz** v22c4b, the closed-source
-universal compressor by ProFrager (2016-2018), last published on 2018-12-30.
+**Open-source reconstruction of lolz v22c4b**, the closed-source universal compressor by
+ProFrager (Krinkels.org, 2016–2018; last public build 2018-12-30), written in
+**FreePascal + C** under the MIT license.
 
-The original binaries are lost-in-time Windows executables and the creator apparently
-abandoned the project (not confirmed with certainty). `loly` keeps lolz streams readable
-**and writable** on current systems with an
-independent implementation in **FreePascal + C**, using FreePascal as the safety-critical
-layer and C for the speed-critical codec pieces.
+The original Windows binaries still exist, but their author apparently abandoned the
+project (not confirmed with certainty). `loly` keeps lolz streams **readable and
+writable** on current systems with an independent implementation, and adds a modern CLI,
+a safe legacy-compatibility layer, folders/containers and other tools.
 
-License: MIT (see `LICENSE`). Reference binaries and SREP are **not** part of this
-repository. Embedded OSREP is MIT (`contrib/osrep/LICENSE`).
+📖 **[Documentation is in the wiki](https://github.com/YadeWira/loly/wiki)** — status,
+format notes, benchmarks, compatibility and roadmap.
 
-Status: **0.3.0 (folders, filters, progress and codec tuning)**. The FreePascal CLI + C
-codec core decompresses, tests and compresses lolz v22c4b streams (`loly x`, `t`, `a`,
-`info`/`list`) and includes the native legacy compatibility layer (`loly compat`, argv0
-aliases, `CLS.ini`/`arc.ini`). New in 0.3.0: live progress bars/details
-(`--progress=auto|always|never`, `--no-progress`), folder/multi-file containers
-(`.llyc`), optional dedup filters inside containers (embedded MIT OSREP 0.0.23 via
-`--osrep[=PARAMS]`, optional external SREP via `--srep[=PARAMS]`/`--srep-path`), better
-encoder ratio and faster decoder hot paths. Raw `.lly`/`.loly`/`.lolz` streams remain
-unchanged pure v22c4b.
+> **Status: 0.3.0 — work in progress, not finished or guaranteed stable.**
+> Raw `.lly`/`.loly`/`.lolz` v22c4b streams stay unchanged; loly writes `.lly` by default
+> (`.loly` alias) and still reads original `.lolz` streams. Use at your own risk;
+> keep backups and test on copies.
 
-Linux and Windows binaries follow the lolz philosophy: an x64 main binary with encode +
-decode, plus x86 and x64 decoder-only binaries (all built from the same sources; see
-`docs/PLATFORMS.md` and the GitHub release). loly writes newly compressed files with the
-default **`.lly`** extension (`.loly` is accepted as an alias); original **`.lolz`**
-streams remain accepted for extraction, testing and inspection. Dedup filters live only
-in `.llyc` containers; raw streams are never filtered. The raw stream is still v22c4b
-and is checked against the original decoder as best-effort; that compatibility is not
-promised forever, while reading original `.lolz` streams is permanent. See [NEWS](NEWS),
-the **[wiki](https://github.com/YadeWira/loly/wiki)**, `docs/CLI.md`,
-`docs/CONTAINER.md`, `docs/SREP.md`, `docs/PROJECT.md`, `docs/BENCHMARKS.md`,
-`docs/PLATFORMS.md` and the reverse-engineering reports in `docs/re/`.
+## Download
 
-## Progress
+Prebuilt binaries are on the [Releases](https://github.com/YadeWira/loly/releases/tag/v0.3.0)
+page (same sources for all targets):
 
-| Part | Progress |
-|---|---:|
-| **Decoding (lolz v22c4b)** | **100 %** (single-threaded; hot paths optimized in 0.3.0) |
-| Encoding (lolz v22c4b core) | **100 %** (0.3.0 ratio/ldmf improvements) |
-| Cross-platform builds | **100 %**: Linux/Windows x64 full (decode+encode); Linux/Windows x86 + x64 decoder-only |
-| CLI extras (0.3.0) | live progress, `.llyc` folders/containers, OSREP embedded + optional SREP driver |
+| Platform | Full (encode + decode) | Decoder only (decode + inspect) |
+|---|---|---|
+| Linux x86_64 | `loly-0.3.0-linux-x86_64` | `loly-0.3.0-linux-x86_64-decoder` |
+| Windows x86_64 | `loly-0.3.0-windows-x86_64.exe` | `loly-0.3.0-windows-x86_64-decoder.exe` |
+| Linux x86 (32-bit) | — | `loly-0.3.0-linux-x86-decoder` |
+| Windows x86 (32-bit) | — | `loly-0.3.0-windows-x86-decoder.exe` |
 
-Decoding breakdown (all 100 %): settings header + `mtt0`/`mtt1` framing · adaptive rANS
-entropy layer · LZ core (literals, 16 match classes, `cm=0`/`cm=1`) · detection/special
-models (DXT1/3/5, raw 8/16/24/32, o1/position contexts) · `ldmf` · decode/inspect CLI.
-Verified byte-exact against the original decoder: 112/112 core fixtures, 17/17 large
-fixtures, 100/100 differential fuzz cases, 20/20 DXT probes, and 2,589 malformed mutations
-with 0 violations (ASan/UBSan clean). Known non-reproduced original defects (`-lm1..4`,
-`-rt1`) are rejected cleanly; `-dt0` streams decode exact though the original crashes.
-0.3.0 decoder optimizations (rANS/LZ/ring/output hot paths, guarded SSE2 + scalar
-fallback) keep output byte-identical with ~2.3x–4.4x faster large-stream decode in the
-reported host measurements; decode is still single-threaded.
+Also on the release: `loly-0.3.0-linux.tar.gz`, `loly-0.3.0-windows.zip` (binaries + docs +
+OSREP license) and `SHA256SUMS`. Decoder-only builds also extract `.llyc` containers,
+including embedded OSREP; they cleanly refuse encoding. On Linux, `chmod +x` the binary
+if needed.
 
-Encoding status: `loly a` compresses with a real C codec core: type-0 chunks, literals +
-LZ (greedy/lazy/optimal DP with exact price model, `auto` selection, `--level 1..5`
-presets, `--parser-paths/--oh/--os/--fba/--fbb`), `cm=0`/`cm=1`, rANS chunk-header
-encoding, raw `0x3F` fallback with model rollback, multi-block/multi-chunk, `mtt0`/`mtt1`
-framing, **special-model detection in C** (DXT1/3/5, raw 8/16/24/32, o1 position contexts
-with conservative per-chunk auto-selection), a **C ldmf encoder** (blobs plus active
-long-distance spans; `--ldmf=on/off/min-len/memory/parser`; `mtt1` forces it off) and
-**true multithreading** (`--threads=N`: `mtt0` per-thread streams with round-major records
-and independent model/ring/ldmf/H state, `mtt1` parallel independent blocks; auto =
-min(CPUs,16,len/2MiB); deterministic). 0.3.0 adds an AUTO-parser model-context candidate
-(kept only when strictly smaller), ldmf bit/blob omission without long spans, copy-B/run
-descriptor selection and a content-defined/backward-extension ldmf finder. Verified:
-71/71 full corpus (ratio **0.18524**, down from 0.18547; 0.1854 ldmf off),
-20/20 quick cases with the original oracle (ratio **0.70851**, down from 0.70898),
-167/167 encoder fuzz, 245/245 benchmark streams, 49/49 original-decoder acceptance.
-The **native FPC legacy compatibility layer** passes `tests/cli/compat_smoke.sh`
-277/277 checks; Python prototype + CLS protocol mock remain as reference. Decoder-only
-builds refresh OSREP/container decoding without an encoder. CLI smoke is 206 checks,
-container smoke 279, srep smoke 285 (326 with local SREP 3.93a), selftest 67.
-Remaining work is tracked in [docs/ROADMAP.md](docs/ROADMAP.md) (solid container mode,
-timestamps/modes/symlinks, split volumes, streaming/API, multithreaded decode/SIMD,
-Windows CLS transfer worker, libsrep/SREP library, OSREP v6/CLI modes, older lolz
-versions are out of scope: only v22c4b is targeted). Details:
-[[Progress|wiki Progress]].
+## Use
 
 ```sh
-make                        # build/loly (FreePascal + C; vendored MIT OSREP, no external libs)
-make windows-x64            # build/windows-x64/loly.exe (FPC -Twin64 + mingw-w64 gcc)
-make linux-x86 windows-x86 linux-x64-decoder windows-x64-decoder  # decoder-only
-./build/loly a file         # compress -> file.lly
-./build/loly x file.lly     # decompress; also strips .loly and .lolz
-./build/loly a folder       # folder tree -> folder.llyc container
-./build/loly a --osrep data.bin   # single-entry .llyc with embedded OSREP filter
-./build/loly a --srep --srep-path=/path/to/srep64 folder
-./build/loly --progress=always a file  # live progress on stderr
-./build/loly t file.lolz    # test / verify original stream, write nothing
-./build/loly info file.lolz # show the parsed 9-byte header and stream info
-make check                  # CLI + container + srep smoke tests
-tests/run_diff.sh -- tests/decoders/loly.sh   # differential fixtures vs original oracle
-tools/release/make_release.sh                 # stage release binaries/archives in dist/
+loly a data.bin                    # raw v22c4b stream -> data.bin.lly
+loly x data.bin.lly                # decompress; also strips .loly/.lolz
+loly t archive.lolz                # verify without writing
+loly info archive.lolz             # stream header/parameters
+loly a folder                      # folder tree -> folder.llyc container
+loly x -o restored folder.llyc     # extract (verified paths/sizes/SHA-256)
+loly list folder.llyc              # container entries + filter metadata
+loly a --osrep data.bin            # single-entry .llyc with embedded OSREP 0.0.23
+loly a --srep='-m3 -l64' --srep-path=./srep64 folder
+loly a --progress=always -o out.lly dir
 ```
 
-Prebuilt binaries for v0.3.0 are attached to the GitHub release:
-`loly-0.3.0-linux-x86_64`, `loly-0.3.0-windows-x86_64.exe`,
-`loly-0.3.0-linux-x86_64-decoder`, `loly-0.3.0-windows-x86_64-decoder.exe`,
-`loly-0.3.0-linux-x86-decoder`, `loly-0.3.0-windows-x86-decoder.exe`,
-plus `loly-0.3.0-linux.tar.gz`, `loly-0.3.0-windows.zip` and `SHA256SUMS`.
-The archives include `README.md`, `NEWS`, `LICENSE`, `docs/CLI.md`,
-`docs/CONTAINER.md`, `docs/SREP.md` and `docs/PLATFORMS.md`.
-Windows x64 build requirements, OS-layer details and Wine verification results are in
-`docs/PLATFORMS.md`.
+- **Folders / `.llyc` containers (0.3.0):** relative UTF-8 paths, empty directories,
+  per-entry independent v22c4b streams, manifest sizes/SHA-256/manifest hash, safe-path
+  validation, symlink/special-file skip warnings, atomic staging extraction, merge/`-f`,
+  dry-run, JSON/stats/max-output/threads. See [`docs/CONTAINER.md`](docs/CONTAINER.md).
+- **Dedup filters inside containers only:** embedded MIT **OSREP 0.0.23** (`--osrep[=PARAMS]`,
+  v7/`-m6`, in-process, full and decoder-only builds) and optional external **SREP**
+  (`--srep[=PARAMS]`, `--srep-path`; driver not bundled, 3.94+ recommended). Raw streams
+  never contain filters. See [`docs/SREP.md`](docs/SREP.md).
+- **Live progress (0.3.0):** `--progress=auto|always|never` / `--no-progress`; TTY ASCII
+  bar or plain periodic lines on redirected stderr (`a`, `x`, `t`, `bench`), never mixed
+  into `--json` stdout.
+- **Legacy compatibility:** `loly compat pack|unpack ...` and `argv[0]` aliases
+  (`lolz_x64.exe`, `cls-lolz_x64.exe`, `cls-lolz_x86.exe`) accept the original option
+  grammar, `CLS.ini` and `arc.ini`/FreeArc command forms. See [`docs/compat.md`](docs/compat.md).
+- **Formats and safety:** content-based detection (extension only affects default output
+  naming, except writing raw `.lly` vs container `.llyc`); no overwrite without `-f`;
+  atomic writes; `--max-output`; clean errors on malformed input; original decoder
+  crash/hang bugs are deliberately not reproduced.
+
+Full CLI reference and examples: [`docs/CLI.md`](docs/CLI.md).
+
+## Build
+
+```sh
+make                               # Linux x64 full -> build/loly
+make debug                         # debug build with FPC range/overflow/stack checks
+make check                         # CLI + container + srep smoke suites
+make windows-x64                   # Windows x64 full -> build/windows-x64/loly.exe
+make linux-x86 windows-x86 linux-x64-decoder windows-x64-decoder  # decoder-only
+tools/release/make_release.sh      # stage six binaries, archives, SHA256SUMS in dist/
+tests/run_diff.sh -- tests/decoders/loly.sh   # 112 decoder fixtures vs oracle outputs
+```
+
+Requirements: FPC 3.2.2, GCC (C99), GNU make; no external dynamic libraries — OSREP
+0.0.23 (MIT) is vendored under `contrib/osrep/`. Windows x64 cross builds need FPC Win64
+units + mingw-w64; x86 decoder-only builds need the local i386 toolchain helper
+(`tools/toolchain/setup_i386.sh`). Details: [`docs/PLATFORMS.md`](docs/PLATFORMS.md).
+
+## Status and verification
+
+| Part | State |
+|---|---|
+| Decoder (lolz v22c4b) | **100 %** — 112/112 core fixtures, 17/17 large, 100/100 differential fuzz, 20/20 DXT probes, 2,589 mutations 0 violations; ASan/UBSan clean |
+| Encoder (lolz v22c4b) | **Valid streams**, not byte-identical to lolz; greedy/lazy/optimal parsing, levels 1–5, detection/DXT/raw/o1 models, ldmf, `mtt0`/`mtt1` multithreading; 0.3.0 corpus ratio **0.18524** (quick oracle 0.70851), 0 regressions |
+| Decoder speed (0.3.0) | Hot paths rANS/LZ/ring/output, guarded SSE2 + scalar fallback; byte-identical, ~2.3×–4.4× faster large-stream decode in host measurements |
+| Folders / container / filters | `.llyc` v2 (v1 readable), folder support, embedded OSREP + external SREP; **206** CLI + **279** container + **285** srep checks (326 with local SREP 3.93a), selftest 67 |
+| Compatibility / platforms | Native compat **277/277**; six targets build; Windows verified under Wine 10 (selftests 67/67, container/OSREP roundtrips); CI green |
+
+Known 0.3.0 limits: containers are per-entry (no solid mode/timestamps/modes/symlinks/split
+volumes yet); OSREP exposes only `-m6`/v7; SREP is external-executable only (no
+`libsrep.so`/`.dll`, no real Windows SREP runtime test yet); filter step has no incremental
+progress; decoder is still single-threaded; older lolz versions (`v21a7`, `v22b8o`, …) are
+out of scope.
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [Wiki](https://github.com/YadeWira/loly/wiki) | Progress, format, using loly, container/filters, testing, benchmarks, compatibility, roadmap |
+| [`docs/CLI.md`](docs/CLI.md) | Modern CLI specification: commands, switches, outputs, JSON, exit codes |
+| [`docs/CONTAINER.md`](docs/CONTAINER.md) | `.llyc` v1/v2 format, safety rules, limits |
+| [`docs/SREP.md`](docs/SREP.md) | OSREP embedded / SREP external dedup pipeline |
+| [`docs/PLATFORMS.md`](docs/PLATFORMS.md) | Build targets, toolchains, Wine verification, limits |
+| [`docs/compat.md`](docs/compat.md) | Legacy CLI, `CLS.ini`/FreeArc mapping, CLS protocol status |
+| [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) | Benchmark methodology and v0.2.0 tables |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Future work after 0.3.0 |
+| [`docs/re/`](docs/re/) | Reverse-engineering reports and format notes |
+| [`NEWS`](NEWS) | Release history |
+
+## License and third party
+
+- `loly` code and docs: **MIT** — see [`LICENSE`](LICENSE).
+- Embedded OSREP 0.0.23: **MIT**, vendored in [`contrib/osrep/`](contrib/osrep/) with its
+  own `LICENSE`, `VERSION` and attribution.
+- Original lolz binaries and SREP are the property of their authors and are **not**
+  redistributed. Reference binaries are used only as an oracle during development.
