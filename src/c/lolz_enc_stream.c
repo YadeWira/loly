@@ -105,19 +105,21 @@ static void put_le32(uint8_t *p, uint32_t v)
 }
 
 /* Pack the 9-byte settings header (default v22c4b parameters, ldmf off). */
-static void build_settings_header(uint8_t hdr9[9], uint32_t dict_units,
-                                  uint32_t blockbyte, int cm, int mtt)
+static void build_settings_header(uint8_t hdr9[9], const lolz_enc_cfg *cfg,
+                                  int mtt)
 {
     uint32_t w0 = 4u | (4u << 4) | (8u << 8) | (4u << 12) | (8u << 16) |
-                  (2u << 20) | (4u << 23) | (3u << 26) | (1u << 29) |
-                  (((uint32_t)(cm ? 1 : 0)) << 30) |
+                  (2u << 20) |
+                  ((((uint32_t)cfg->dmY) & 7u) << 23) |
+                  ((((uint32_t)cfg->dmX) & 7u) << 26) | (1u << 29) |
+                  (((uint32_t)(cfg->cm ? 1 : 0)) << 30) |
                   (((uint32_t)(mtt ? 1 : 0)) << 31);
-    uint32_t w1 = 0x1Fu | ((dict_units & 0x7Fu) << 13) |
-                  ((blockbyte & 0xFFu) << 24);
+    uint32_t w1 = 0x1Fu | ((cfg->dict_field & 0x7Fu) << 13) |
+                  ((cfg->blockbyte & 0xFFu) << 24);
 
     put_le32(hdr9, w0);
     put_le32(hdr9 + 4u, w1);
-    hdr9[8] = 0u; /* ldmf=0, gm=0 */
+    hdr9[8] = (uint8_t)((((uint32_t)cfg->gm) & 7u) << 1); /* ldmf=0 */
 }
 
 static int fail_buf(lolz_ctx *c, enc_buf *b, const char *what)
@@ -128,26 +130,364 @@ static int fail_buf(lolz_ctx *c, enc_buf *b, const char *what)
     return lolz_fail(c, LOLY_ERR_INTERNAL, "%s", what);
 }
 
+/* ------------------------------------------------------------------------- */
+/* Practical data-type detection and per-chunk candidate selection           */
+/* ------------------------------------------------------------------------- */
+
+typedef struct enc_cand {
+    int type;
+    uint32_t aux;
+} enc_cand;
+
+static uint32_t enc_lag_score(const uint8_t *s, uint32_t n, uint32_t lag)
+{
+    uint32_t wlen;
+    uint32_t nwin;
+    uint32_t wi;
+    uint64_t sum = 0u;
+    uint64_t cnt = 0u;
+    if (n <= lag) {
+        return 0x7FFFFFFFu;
+    }
+    wlen = (n < 1024u) ? n : 1024u;
+    nwin = (wlen == 0u) ? 0u : (n / wlen);
+    if (nwin < 1u) {
+        nwin = 1u;
+    }
+    if (nwin > 32u) {
+        nwin = 32u;
+    }
+    for (wi = 0u; wi < nwin; wi++) {
+        uint32_t start = (nwin > 1u) ?
+            (uint32_t)(((uint64_t)(n - wlen) * (uint64_t)wi) /
+                       (uint64_t)(nwin - 1u)) : 0u;
+        uint32_t end = start + wlen;
+        uint32_t i;
+        if (end > n) {
+            end = n;
+        }
+        i = start + lag;
+        while (i < end) {
+            int d = (int)s[i] - (int)s[i - lag];
+            sum += (uint64_t)(d < 0 ? -d : d);
+            cnt++;
+            i++;
+        }
+    }
+    if (cnt == 0u) {
+        return 0x7FFFFFFFu;
+    }
+    return (uint32_t)((sum * 16u) / cnt);
+}
+
+static uint32_t enc_block_ep_score(const uint8_t *s, uint32_t n,
+                                   uint32_t bs, uint32_t off,
+                                   uint32_t elen)
+{
+    uint32_t nb;
+    uint32_t wblocks;
+    uint32_t nwin;
+    uint32_t wi;
+    uint64_t sum = 0u;
+    uint64_t cnt = 0u;
+    if (n < bs * 2u || (n % bs) != 0u) {
+        return 0x7FFFFFFFu;
+    }
+    nb = n / bs;
+    wblocks = 16u;
+    if (wblocks > nb) {
+        wblocks = nb;
+    }
+    nwin = nb / wblocks;
+    if (nwin < 1u) {
+        nwin = 1u;
+    }
+    if (nwin > 32u) {
+        nwin = 32u;
+    }
+    for (wi = 0u; wi < nwin; wi++) {
+        uint32_t start = (nwin > 1u) ?
+            (uint32_t)(((uint64_t)(nb - wblocks) * (uint64_t)wi) /
+                       (uint64_t)(nwin - 1u)) : 0u;
+        uint32_t bi;
+        for (bi = start + 1u; bi < start + wblocks; bi++) {
+            uint32_t p = bi * bs + off;
+            uint32_t q = (bi - 1u) * bs + off;
+            uint32_t k;
+            for (k = 0u; k < elen; k++) {
+                int d = (int)s[p + k] - (int)s[q + k];
+                sum += (uint64_t)(d < 0 ? -d : d);
+                cnt++;
+            }
+        }
+    }
+    if (cnt == 0u) {
+        return 0x7FFFFFFFu;
+    }
+    return (uint32_t)((sum * 16u) / cnt);
+}
+
+static int enc_sample_all_same(const uint8_t *s, uint32_t n)
+{
+    uint32_t i;
+    uint32_t step = (n > 4096u) ? (n / 4096u) : 1u;
+    uint8_t b = s[0];
+    for (i = 0u; i < n; i += step) {
+        if (s[i] != b) {
+            return 0;
+        }
+    }
+    if (s[n - 1u] != b) {
+        return 0;
+    }
+    return 1;
+}
+
+static int enc_build_candidates(const uint8_t *s, uint32_t n,
+                                const lolz_enc_cfg *cfg, enc_cand out[],
+                                int max_out)
+{
+    int cnt = 1;
+    int raw_like = 0;
+    uint32_t raw_score[4];
+    uint32_t raw_best;
+    int raw_type = 0;
+    uint32_t lag1;
+    uint32_t lags[6];
+    int lag_vals[6] = { 2, 4, 8, 16, 32, 64 };
+    int pi;
+    int periodic_type = -1;
+    int try_o1 = 0;
+    int dxt_cand = 0;
+    uint32_t ep8;
+    uint32_t ep16;
+    int i;
+
+    out[0].type = 0;
+    out[0].aux = 0u;
+    if (!cfg->detect || n < 16u) {
+        return 1;
+    }
+    if (enc_sample_all_same(s, n)) {
+        return 1;
+    }
+    lag1 = enc_lag_score(s, n, 1u);
+    raw_score[0] = enc_lag_score(s, n, 1u);
+    raw_score[1] = enc_lag_score(s, n, 2u);
+    raw_score[2] = enc_lag_score(s, n, 3u);
+    raw_score[3] = enc_lag_score(s, n, 4u);
+    raw_best = raw_score[0];
+    for (i = 1; i < 4; i++) {
+        if (raw_score[i] < raw_best) {
+            raw_best = raw_score[i];
+        }
+    }
+    /* mean |delta| <= 16 (fixed-point 1/16 units: 16*16) */
+    if (raw_best <= 16u * 16u) {
+        raw_like = 1;
+        for (i = 0; i < 4; i++) {
+            if (raw_score[i] == raw_best) {
+                raw_type = i + 1;
+                break;
+            }
+        }
+    }
+    for (i = 0; i < 6; i++) {
+        lags[i] = enc_lag_score(s, n, (uint32_t)lag_vals[i]);
+    }
+    if (!raw_like) {
+        for (pi = 0; pi < 6; pi++) {
+            /* strong periodicity: mean delta <= 4 and <= lag1/4 */
+            if (lags[pi] <= 4u * 16u &&
+                (uint64_t)lags[pi] * 4u <= (uint64_t)lag1) {
+                int lv = lag_vals[pi];
+                if (lv <= 2) {
+                    periodic_type = 12;
+                } else if (lv <= 4) {
+                    periodic_type = 13;
+                } else if (lv <= 8) {
+                    periodic_type = 14;
+                } else {
+                    periodic_type = 15;
+                }
+                break;
+            }
+        }
+        if (periodic_type < 0) {
+            for (pi = 0; pi < 6; pi++) {
+                /* weaker positional structure: try o1 context candidates */
+                if (lags[pi] <= 32u * 16u &&
+                    (uint64_t)lags[pi] * 2u <= (uint64_t)lag1) {
+                    try_o1 = 1;
+                    break;
+                }
+            }
+        }
+    }
+    if (!raw_like && periodic_type < 0) {
+        ep8 = (n % 8u == 0u) ? enc_block_ep_score(s, n, 8u, 0u, 4u)
+                             : 0x7FFFFFFFu;
+        ep16 = (n % 16u == 0u) ?
+                   enc_block_ep_score(s, n, 16u, 8u, 4u) :
+                   0x7FFFFFFFu;
+        if (ep8 <= 25u * 16u || ep16 <= 22u * 16u ||
+            (n >= 132u && s[0] == 'D' && s[1] == 'D' && s[2] == 'S' &&
+             s[3] == ' ')) {
+            dxt_cand = 1;
+        }
+    }
+    if (raw_like) {
+        if (cnt < max_out) {
+            out[cnt].type = raw_type;
+            out[cnt].aux = 0u;
+            cnt++;
+        }
+    } else if (periodic_type >= 0) {
+        if (cnt < max_out) {
+            out[cnt].type = periodic_type;
+            out[cnt].aux = 0u;
+            cnt++;
+        }
+    } else {
+        if (dxt_cand) {
+            if (n % 8u == 0u && cnt < max_out) {
+                out[cnt].type = 5;
+                out[cnt].aux = 0u;
+                cnt++;
+            }
+            if (n % 16u == 0u && cnt < max_out) {
+                out[cnt].type = 6;
+                out[cnt].aux = 0u;
+                cnt++;
+                if (cnt < max_out) {
+                    out[cnt].type = 7;
+                    out[cnt].aux = 0u;
+                    cnt++;
+                }
+            }
+        }
+        if (try_o1) {
+            int t;
+            for (t = 12; t <= 15 && cnt < max_out; t++) {
+                out[cnt].type = t;
+                out[cnt].aux = 0u;
+                cnt++;
+            }
+        }
+    }
+    return cnt;
+}
+
+static int enc_write_ring_bytes(lolz_enc_state *st, const uint8_t *data,
+                                uint32_t len)
+{
+    uint64_t d = st->dict_bytes;
+    uint64_t pos = st->ppos % d;
+    uint32_t i;
+    for (i = 0u; i < len; i++) {
+        lolz_ring_write_u(&st->ring, pos, data[i]);
+        pos++;
+        if (pos == d) {
+            pos = 0u;
+        }
+    }
+    st->ppos = pos;
+    st->abs_pos += (uint64_t)len;
+    return 1;
+}
+
 /*
- * Encode one chunk of input bytes into chunk_events/payload, choosing the
- * type-0 coded chunk or raw type-0x3f fallback, and record its header events.
+ * Encode one chunk of input bytes into chunk_events/payload, selecting the
+ * chunk type/aux (forced, type-0/raw with detect off, or candidates compared
+ * conservatively) and adding its header events + record bytes.
  */
 static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
                             lolz_enc_matcher *m, lolz_enc_snap *snap,
+                            lolz_enc_msnap *msnap,
                             lolz_enc_evvec *chunk_ev, lolz_enc_evvec *hdr_ev,
                             lolz_enc_hdr_state *hs, const uint8_t *sdata,
-                            uint32_t clen, int raw_fallback, lolz_ctx *c)
+                            uint32_t clen, const lolz_enc_cfg *cfg,
+                            lolz_ctx *c)
 {
-    uint8_t *payload = NULL;
-    size_t plen;
-    int use_raw;
+    enc_cand cands[8];
+    int ncand;
+    int best_type = 0;
+    uint32_t best_aux = 0u;
+    uint64_t best_cost = 0u;
+    int i;
 
     if (clen == 0u) {
         return 1;
     }
-    lolz_enc_evvec_reset(chunk_ev);
+    if (cfg->force_type >= 0) {
+        ncand = 1;
+        cands[0].type = cfg->force_type;
+        cands[0].aux = (cfg->force_aux >= 0) ? (uint32_t)cfg->force_aux : 0u;
+    } else {
+        ncand = enc_build_candidates(sdata, clen, cfg, cands, 8);
+    }
     lolz_enc_state_snapshot(st, snap);
+    best_type = cands[0].type;
+    best_aux = cands[0].aux;
+    if (ncand > 1) {
+        lolz_enc_msnap_take(m, msnap);
+        for (i = 0; i < ncand; i++) {
+            uint8_t *payload = NULL;
+            size_t plen;
+            uint64_t cost;
+            lolz_enc_state_restore(st, snap);
+            lolz_enc_msnap_restore(m, msnap);
+            lolz_enc_evvec_reset(chunk_ev);
+            if (!lolz_enc_state_encode_chunk(st, m, chunk_ev, sdata,
+                                             (size_t)clen, cands[i].type,
+                                             cands[i].aux, cfg->match_min,
+                                             c)) {
+                if (!c->failed) {
+                    return lolz_fail(c, LOLY_ERR_INTERNAL,
+                                     "token encoding failed");
+                }
+                return 0;
+            }
+            if (chunk_ev->failed) {
+                return lolz_fail(c, LOLY_ERR_INTERNAL, "token event failed");
+            }
+            plen = lolz_enc_rans_flush(chunk_ev, &payload);
+            if (payload == NULL || plen == 0u || plen > 0xFFFFFFFFu) {
+                free(payload);
+                return lolz_fail(c, LOLY_ERR_INTERNAL,
+                                 "payload rANS flush failed");
+            }
+            cost = (cfg->raw_fallback && plen >= (size_t)clen) ?
+                       (uint64_t)clen : (uint64_t)plen;
+            free(payload);
+            if (i == 0) {
+                best_cost = cost;
+                best_type = cands[0].type;
+                best_aux = cands[0].aux;
+            } else if (cost + 8u <= best_cost) {
+                best_cost = cost;
+                best_type = cands[i].type;
+                best_aux = cands[i].aux;
+            }
+        }
+        lolz_enc_state_restore(st, snap);
+        lolz_enc_msnap_restore(m, msnap);
+    }
+    if (best_type == 0x3F) {
+        lolz_enc_hdr_chunk(hdr_ev, hs, 0x3Fu, clen, 0u, 0u);
+        if (hdr_ev->failed) {
+            return lolz_fail(c, LOLY_ERR_INTERNAL,
+                             "chunk header event failed");
+        }
+        if (!buf_append(rec, sdata, (size_t)clen)) {
+            return fail_buf(c, rec, "record allocation failed");
+        }
+        (void)enc_write_ring_bytes(st, sdata, clen);
+        return 1;
+    }
+    lolz_enc_evvec_reset(chunk_ev);
     if (!lolz_enc_state_encode_chunk(st, m, chunk_ev, sdata, (size_t)clen,
+                                     best_type, best_aux, cfg->match_min,
                                      c)) {
         if (!c->failed) {
             return lolz_fail(c, LOLY_ERR_INTERNAL, "token encoding failed");
@@ -157,36 +497,44 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
     if (chunk_ev->failed) {
         return lolz_fail(c, LOLY_ERR_INTERNAL, "token event failed");
     }
-    plen = lolz_enc_rans_flush(chunk_ev, &payload);
-    if (payload == NULL || plen == 0u || plen > 0xFFFFFFFFu) {
+    {
+        uint8_t *payload = NULL;
+        size_t plen = lolz_enc_rans_flush(chunk_ev, &payload);
+        int use_raw;
+        if (payload == NULL || plen == 0u || plen > 0xFFFFFFFFu) {
+            free(payload);
+            return lolz_fail(c, LOLY_ERR_INTERNAL,
+                             "payload rANS flush failed");
+        }
+        use_raw = (cfg->raw_fallback && plen >= (size_t)clen);
+        if (use_raw) {
+            /* Roll back models/history; ring already holds the raw bytes. */
+            lolz_enc_state_rollback_raw(st, snap, (uint64_t)clen);
+            lolz_enc_hdr_chunk(hdr_ev, hs, 0x3Fu, clen, 0u, 0u);
+            if (hdr_ev->failed) {
+                free(payload);
+                return lolz_fail(c, LOLY_ERR_INTERNAL,
+                                 "chunk header event failed");
+            }
+            if (!buf_append(rec, sdata, (size_t)clen)) {
+                free(payload);
+                return fail_buf(c, rec, "record allocation failed");
+            }
+        } else {
+            lolz_enc_hdr_chunk(hdr_ev, hs, (uint8_t)best_type, clen,
+                               (uint32_t)plen, best_aux);
+            if (hdr_ev->failed) {
+                free(payload);
+                return lolz_fail(c, LOLY_ERR_INTERNAL,
+                                 "chunk header event failed");
+            }
+            if (!buf_append(rec, payload, plen)) {
+                free(payload);
+                return fail_buf(c, rec, "record allocation failed");
+            }
+        }
         free(payload);
-        return lolz_fail(c, LOLY_ERR_INTERNAL, "payload rANS flush failed");
     }
-    use_raw = (raw_fallback && plen >= (size_t)clen);
-    if (use_raw) {
-        /* Roll back models/history; ring already holds the raw bytes. */
-        lolz_enc_state_rollback_raw(st, snap, (uint64_t)clen);
-        lolz_enc_hdr_chunk(hdr_ev, hs, 0x3Fu, clen, 0u, 0u);
-        if (hdr_ev->failed) {
-            free(payload);
-            return lolz_fail(c, LOLY_ERR_INTERNAL, "chunk header event failed");
-        }
-        if (!buf_append(rec, sdata, (size_t)clen)) {
-            free(payload);
-            return fail_buf(c, rec, "record allocation failed");
-        }
-    } else {
-        lolz_enc_hdr_chunk(hdr_ev, hs, 0x00u, clen, (uint32_t)plen, 0u);
-        if (hdr_ev->failed) {
-            free(payload);
-            return lolz_fail(c, LOLY_ERR_INTERNAL, "chunk header event failed");
-        }
-        if (!buf_append(rec, payload, plen)) {
-            free(payload);
-            return fail_buf(c, rec, "record allocation failed");
-        }
-    }
-    free(payload);
     return 1;
 }
 
@@ -225,6 +573,7 @@ static int encode_mtt0(const uint8_t *input, size_t len,
 {
     lolz_enc_state st;
     lolz_enc_snap snap;
+    lolz_enc_msnap msnap;
     lolz_enc_evvec chunk_ev;
     lolz_enc_evvec hdr_ev;
     lolz_enc_matcher m;
@@ -248,18 +597,23 @@ static int encode_mtt0(const uint8_t *input, size_t len,
     memset(&m, 0, sizeof(m));
     memset(&st, 0, sizeof(st));
     memset(&snap, 0, sizeof(snap));
+    memset(&msnap, 0, sizeof(msnap));
 
     if (!lolz_progress(c, LOLY_STAGE_HEADER)) {
         goto done;
     }
-    if (!lolz_enc_state_init(&st, cfg->cm, cfg->dict_field, c)) {
+    if (!lolz_enc_state_init(&st, cfg->cm, cfg->dict_field, cfg->gm,
+                             cfg->dmX, cfg->dmY, c)) {
         goto done;
     }
     if (!lolz_enc_snap_init(&snap, c)) {
         goto done;
     }
     if (!lolz_enc_matcher_init(&m, input, len, st.dict_bytes,
-                               cfg->max_chain, 0, st.hist, c)) {
+                               cfg->max_chain, cfg->no_lz, st.hist, c)) {
+        goto done;
+    }
+    if (!lolz_enc_msnap_init(&msnap, &m, c)) {
         goto done;
     }
     hdr_model = (uint16_t *)malloc((size_t)LOLZ_ENC_HDR_MODEL_WORDS *
@@ -284,9 +638,9 @@ static int encode_mtt0(const uint8_t *input, size_t len,
             size_t abs_off = (size_t)(off + pos);
             m.chunk_start = abs_off;
             m.chunk_end = abs_off + (size_t)clen;
-            if (!encode_one_chunk(&rec, &st, &m, &snap, &chunk_ev, &hdr_ev,
-                                  &hs, input + abs_off, clen,
-                                  cfg->raw_fallback, c)) {
+            if (!encode_one_chunk(&rec, &st, &m, &snap, &msnap, &chunk_ev,
+                                  &hdr_ev, &hs, input + abs_off, clen, cfg,
+                                  c)) {
                 buf_free(&rec);
                 goto done;
             }
@@ -330,8 +684,7 @@ static int encode_mtt0(const uint8_t *input, size_t len,
             lolz_fail(c, LOLY_ERR_FILE, "record too large for stream");
             goto done;
         }
-        build_settings_header(hdr9, cfg->dict_field, cfg->blockbyte,
-                              cfg->cm, 0);
+        build_settings_header(hdr9, cfg, 0);
         put_le16(a16buf, (uint32_t)a16);
         put_le32(vbuf, (uint32_t)Hlen);
     }
@@ -355,6 +708,7 @@ done:
     buf_free(&all);
     lolz_enc_evvec_free(&chunk_ev);
     lolz_enc_evvec_free(&hdr_ev);
+    lolz_enc_msnap_free(&msnap);
     lolz_enc_matcher_free(&m);
     lolz_enc_snap_free(&snap);
     lolz_enc_state_free(&st);
@@ -419,6 +773,7 @@ static int encode_mtt1(const uint8_t *input, size_t len,
         const uint8_t *bdata = input + (size_t)off;
         lolz_enc_state st;
         lolz_enc_matcher m;
+        lolz_enc_msnap msnap;
         lolz_enc_hdr_state hs;
         enc_buf rec;
         uint8_t *H = NULL;
@@ -428,17 +783,25 @@ static int encode_mtt1(const uint8_t *input, size_t len,
 
         memset(&st, 0, sizeof(st));
         memset(&m, 0, sizeof(m));
+        memset(&msnap, 0, sizeof(msnap));
         buf_init(&rec);
         lolz_enc_evvec_reset(&hdr_ev);
         lolz_enc_hdr_model_init(hdr_model);
         lolz_enc_hdr_state_init(&hs, hdr_model);
 
-        if (!lolz_enc_state_init(&st, cfg->cm, cfg->dict_field, c)) {
+        if (!lolz_enc_state_init(&st, cfg->cm, cfg->dict_field, cfg->gm,
+                             cfg->dmX, cfg->dmY, c)) {
             buf_free(&rec);
             goto done;
         }
         if (!lolz_enc_matcher_init(&m, bdata, blen, st.dict_bytes,
-                                   cfg->max_chain, 0, st.hist, c)) {
+                                   cfg->max_chain, cfg->no_lz, st.hist, c)) {
+            lolz_enc_state_free(&st);
+            buf_free(&rec);
+            goto done;
+        }
+        if (!lolz_enc_msnap_init(&msnap, &m, c)) {
+            lolz_enc_matcher_free(&m);
             lolz_enc_state_free(&st);
             buf_free(&rec);
             goto done;
@@ -450,15 +813,15 @@ static int encode_mtt1(const uint8_t *input, size_t len,
                                            (size_t)cfg->chunk_max);
             m.chunk_start = pos;
             m.chunk_end = pos + (size_t)clen;
-            if (!encode_one_chunk(&rec, &st, &m, &snap, &chunk_ev, &hdr_ev,
-                                  &hs, bdata + pos, clen,
-                                  cfg->raw_fallback, c)) {
+            if (!encode_one_chunk(&rec, &st, &m, &snap, &msnap, &chunk_ev,
+                                  &hdr_ev, &hs, bdata + pos, clen, cfg, c)) {
                 chunk_ok = 0;
                 break;
             }
             pos += (size_t)clen;
         }
         if (!chunk_ok) {
+            lolz_enc_msnap_free(&msnap);
             lolz_enc_matcher_free(&m);
             lolz_enc_state_free(&st);
             buf_free(&rec);
@@ -466,11 +829,13 @@ static int encode_mtt1(const uint8_t *input, size_t len,
         }
         lolz_enc_hdr_chunk(&hdr_ev, &hs, 0x3Fu, 0u, 0u, 0u);
         if (!flush_hstream(&hdr_ev, &H, &Hlen, c)) {
+            lolz_enc_msnap_free(&msnap);
             lolz_enc_matcher_free(&m);
             lolz_enc_state_free(&st);
             buf_free(&rec);
             goto done;
         }
+        lolz_enc_msnap_free(&msnap);
         lolz_enc_matcher_free(&m);
         lolz_enc_state_free(&st);
         if (rec.failed) {
@@ -519,8 +884,7 @@ static int encode_mtt1(const uint8_t *input, size_t len,
             lolz_fail(c, LOLY_ERR_FILE, "record too large for stream");
             goto done;
         }
-        build_settings_header(hdr9, cfg->dict_field, cfg->blockbyte,
-                              cfg->cm, 1);
+        build_settings_header(hdr9, cfg, 1);
         put_le16(a16buf, (uint32_t)a16);
     }
     if (!lolz_progress(c, LOLY_STAGE_OUTPUT)) {

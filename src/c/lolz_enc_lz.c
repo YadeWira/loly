@@ -1,6 +1,7 @@
 /* lolz_enc_lz.c -- encoder-side model templates, greedy LZ parser and type-0
  * token event recording (inverse of the decoder LZ core). */
 #include "lolz_enc_lz.h"
+#include "lolz_enc_models.h"
 #include "lolz_tables.h"
 
 #include <stdlib.h>
@@ -99,12 +100,145 @@ static void build_b58(uint16_t *d)
     (void)off;
 }
 
+
+static size_t fill_models32(uint16_t *d, size_t byte_off, size_t nmodels)
+{
+    size_t w = byte_off >> 1;
+    size_t m;
+    size_t i;
+    for (m = 0; m < nmodels; m++) {
+        size_t b = w + m * 33u;
+        for (i = 0; i < 32u; i++) {
+            d[b + i] = (uint16_t)(0x400u * i);
+        }
+        d[b + 32u] = 0x8000u;
+    }
+    return byte_off + nmodels * 66u;
+}
+
+static size_t fill_tpl7(uint16_t *d, size_t byte_off, size_t count)
+{
+    size_t w = byte_off >> 1;
+    size_t m;
+    size_t i;
+    for (m = 0; m < count; m++) {
+        size_t b = w + m * 8u;
+        for (i = 0; i < 7u; i++) {
+            d[b + i] = (uint16_t)((32768u * i) / 7u);
+        }
+        d[b + 7u] = 0x8000u;
+    }
+    return byte_off + count * 16u;
+}
+
+static size_t fill_tpl9(uint16_t *d, size_t byte_off, size_t count)
+{
+    size_t w = byte_off >> 1;
+    size_t m;
+    size_t i;
+    for (m = 0; m < count; m++) {
+        size_t b = w + m * 16u;
+        for (i = 0; i < 9u; i++) {
+            d[b + i] = (uint16_t)((32768u * i) / 9u);
+        }
+        d[b + 9u] = 0x8000u;
+        for (i = 10u; i < 16u; i++) {
+            d[b + i] = 0u;
+        }
+    }
+    return byte_off + count * 32u;
+}
+
+static size_t fill_tpl2d(uint16_t *d, size_t byte_off, size_t count)
+{
+    static const uint16_t pat[8] = {
+        0u, 0x2000u, 0x4000u, 0x6000u, 0x8000u, 0u, 0u, 0u
+    };
+    size_t w = byte_off >> 1;
+    size_t m;
+    size_t i;
+    for (m = 0; m < count; m++) {
+        size_t b = w + m * 8u;
+        for (i = 0; i < 8u; i++) {
+            d[b + i] = pat[i];
+        }
+    }
+    return byte_off + count * 16u;
+}
+
+static void build_b70(uint16_t *d)
+{
+    size_t off = 0;
+    memset(d, 0, LOLZ_ENC_B70_BYTES);
+    off = fill_tpl7(d, off, 0xE0u * 2u);
+    off = fill_models8(d, off, 0xC0u * 2u);
+    off = fill_tpl7(d, off, 0x700u * 2u);
+    off = fill_models8(d, off, 0xC0u * 2u);
+    off = fill_models32(d, off, 0x20u * 2u);
+    off = fill_models8(d, off, 0x90u * 2u);
+    off = fill_models32(d, off, 0x400u * 2u);
+    off = fill_models32(d, off, 0x10u * 2u);
+    off = fill_models8(d, off, 0x90u * 2u);
+    off = fill_models32(d, off, 0x400u * 2u);
+    off = fill_models32(d, off, 0x100u * 2u);
+    off = fill_models8(d, off, 0x90u * 2u);
+    off = fill_models32(d, off, 0x400u * 2u);
+    off = fill_models32(d, off, 0x10u * 2u);
+    off = fill_models8(d, off, 0x90u * 2u);
+    off = fill_models32(d, off, 0x400u * 2u);
+    off = fill_tpl2d(d, off, 0x920u * 2u);
+    off = fill_tpl9(d, off, 0x28u * 2u);
+    off = fill_tpl9(d, off, 1u);
+    off = fill_bin16(d, off, 0x240u, 0x2000u);
+    off = fill_models16(d, off, 0x880u * 2u);
+    off = fill_bin16(d, off, 1u, 0x4000u);
+    off = fill_models16(d, off, 0x1100u * 2u);
+    off = fill_bin16(d, off, 2u, 0x4000u);
+    off = fill_models16(d, off, 0x880u * 2u);
+    off = fill_models16(d, off, 0x440u * 2u);
+    off = fill_models16(d, off, 0x1100u * 2u);
+    off = fill_models16(d, off, 0x1100u * 2u);
+    off = fill_models8(d, off, 0x4220u * 2u);
+    off = fill_models16(d, off, 0x800u * 2u);
+    (void)off;
+}
+
+static void build_b78(uint16_t *d)
+{
+    size_t off;
+    size_t i;
+    memset(d, 0, LOLZ_ENC_B78_BYTES);
+    off = 0x38u;
+    off = fill_models16(d, off, 0x800u * 2u);
+    off = fill_tpl9(d, off, 0x48u * 2u);
+    off = fill_bin16(d, off, 0x40u, 0x8000u);
+    for (i = 0; i < 2u; i++) {
+        fill_models16(d, 0x023A38u + 0x38u + i * 0x22030u, 0x800u * 2u);
+    }
+    off = 0x067AA0u;
+    off = fill_tpl9(d, off, 0x90u * 2u);
+    off = fill_bin16(d, off, 0x400u, 0x8000u);
+    for (i = 0; i < 3u; i++) {
+        fill_models16(d, 0x071EA0u + 0x38u + i * 0x22030u, 0x800u * 2u);
+    }
+    off = 0x0D7F38u;
+    off = fill_tpl9(d, off, 0x120u * 2u);
+    off = fill_models8(d, off, 0x800u * 2u);
+    for (i = 0; i < 4u; i++) {
+        fill_models16(d, 0x0EE738u + 0x38u + i * 0x22030u, 0x800u * 2u);
+    }
+    off = 0x176800u;
+    off = fill_tpl9(d, off, 0x240u * 2u);
+    off = fill_models16(d, off, 0x2000u * 2u);
+    (void)off;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Encoder state and rollback snapshots                                      */
 /* ------------------------------------------------------------------------- */
 
 int lolz_enc_state_init(lolz_enc_state *st, int cm, uint32_t dict_field,
-                        lolz_ctx *c)
+                        int gm, int dmX, int dmY, lolz_ctx *c)
 {
     uint64_t dict_bytes;
     memset(st, 0, sizeof(*st));
@@ -121,12 +255,17 @@ int lolz_enc_state_init(lolz_enc_state *st, int cm, uint32_t dict_field,
     }
     st->b50 = (uint16_t *)malloc((size_t)LOLZ_ENC_B50_BYTES);
     st->b58 = (uint16_t *)malloc((size_t)LOLZ_ENC_B58_BYTES);
-    if (st->b50 == NULL || st->b58 == NULL) {
+    st->b70 = (uint16_t *)malloc((size_t)LOLZ_ENC_B70_BYTES);
+    st->b78 = (uint16_t *)malloc((size_t)LOLZ_ENC_B78_BYTES);
+    if (st->b50 == NULL || st->b58 == NULL || st->b70 == NULL ||
+        st->b78 == NULL) {
         lolz_enc_state_free(st);
         return lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
     }
     build_b50(st->b50);
     build_b58(st->b58);
+    build_b70(st->b70);
+    build_b78(st->b78);
     memset(st->hist, 0, sizeof(st->hist));
     st->lit_state = 0;
     st->ppos = 0u;
@@ -138,6 +277,13 @@ int lolz_enc_state_init(lolz_enc_state *st, int cm, uint32_t dict_field,
     st->sh_bll = 0u;
     st->sh_blo = 0u;
     st->sh_blr = 4u;
+    st->gm = gm;
+    st->dmX = dmX;
+    st->dmY = dmY;
+    st->predictor_state[0] = st->b50[0xE5FE0u >> 1];
+    st->predictor_state[1] = st->b50[0xE5FE2u >> 1];
+    st->predictor_state[2] = st->b50[0xE5FE4u >> 1];
+    memset(st->raw_last, 0, sizeof(st->raw_last));
     return 1;
 }
 
@@ -148,8 +294,12 @@ void lolz_enc_state_free(lolz_enc_state *st)
     }
     free(st->b50);
     free(st->b58);
+    free(st->b70);
+    free(st->b78);
     st->b50 = NULL;
     st->b58 = NULL;
+    st->b70 = NULL;
+    st->b78 = NULL;
     lolz_ring_free(&st->ring);
     memset(st, 0, sizeof(*st));
 }
@@ -159,7 +309,10 @@ int lolz_enc_snap_init(lolz_enc_snap *snap, lolz_ctx *c)
     memset(snap, 0, sizeof(*snap));
     snap->b50 = (uint16_t *)malloc((size_t)LOLZ_ENC_B50_BYTES);
     snap->b58 = (uint16_t *)malloc((size_t)LOLZ_ENC_B58_BYTES);
-    if (snap->b50 == NULL || snap->b58 == NULL) {
+    snap->b70 = (uint16_t *)malloc((size_t)LOLZ_ENC_B70_BYTES);
+    snap->b78 = (uint16_t *)malloc((size_t)LOLZ_ENC_B78_BYTES);
+    if (snap->b50 == NULL || snap->b58 == NULL || snap->b70 == NULL ||
+        snap->b78 == NULL) {
         lolz_enc_snap_free(snap);
         return lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
     }
@@ -173,27 +326,50 @@ void lolz_enc_snap_free(lolz_enc_snap *snap)
     }
     free(snap->b50);
     free(snap->b58);
+    free(snap->b70);
+    free(snap->b78);
     snap->b50 = NULL;
     snap->b58 = NULL;
+    snap->b70 = NULL;
+    snap->b78 = NULL;
 }
 
 void lolz_enc_state_snapshot(const lolz_enc_state *st, lolz_enc_snap *snap)
 {
     memcpy(snap->b50, st->b50, (size_t)LOLZ_ENC_B50_BYTES);
     memcpy(snap->b58, st->b58, (size_t)LOLZ_ENC_B58_BYTES);
+    memcpy(snap->b70, st->b70, (size_t)LOLZ_ENC_B70_BYTES);
+    memcpy(snap->b78, st->b78, (size_t)LOLZ_ENC_B78_BYTES);
     memcpy(snap->hist, st->hist, sizeof(snap->hist));
     snap->lit_state = st->lit_state;
     snap->ppos = st->ppos;
     snap->abs_pos = st->abs_pos;
+    snap->ctx_mask = st->ctx_mask;
+    memcpy(snap->predictor_state, st->predictor_state,
+           sizeof(snap->predictor_state));
+    memcpy(snap->raw_last, st->raw_last, sizeof(snap->raw_last));
+}
+
+void lolz_enc_state_restore(lolz_enc_state *st, const lolz_enc_snap *snap)
+{
+    memcpy(st->b50, snap->b50, (size_t)LOLZ_ENC_B50_BYTES);
+    memcpy(st->b58, snap->b58, (size_t)LOLZ_ENC_B58_BYTES);
+    memcpy(st->b70, snap->b70, (size_t)LOLZ_ENC_B70_BYTES);
+    memcpy(st->b78, snap->b78, (size_t)LOLZ_ENC_B78_BYTES);
+    memcpy(st->hist, snap->hist, sizeof(st->hist));
+    st->lit_state = snap->lit_state;
+    st->ppos = snap->ppos;
+    st->abs_pos = snap->abs_pos;
+    st->ctx_mask = snap->ctx_mask;
+    memcpy(st->predictor_state, snap->predictor_state,
+           sizeof(st->predictor_state));
+    memcpy(st->raw_last, snap->raw_last, sizeof(st->raw_last));
 }
 
 void lolz_enc_state_rollback_raw(lolz_enc_state *st,
                                  const lolz_enc_snap *snap, uint64_t clen)
 {
-    memcpy(st->b50, snap->b50, (size_t)LOLZ_ENC_B50_BYTES);
-    memcpy(st->b58, snap->b58, (size_t)LOLZ_ENC_B58_BYTES);
-    memcpy(st->hist, snap->hist, sizeof(st->hist));
-    st->lit_state = snap->lit_state;
+    lolz_enc_state_restore(st, snap);
     /* Raw chunks do not run the token loop, but advance output position.
      * The ring already holds the raw bytes written by the attempted token
      * simulation (tokens reconstruct exactly the chunk bytes). */
@@ -259,6 +435,57 @@ void lolz_enc_matcher_free(lolz_enc_matcher *m)
     free(m->head2);
     free(m->prev3);
     memset(m, 0, sizeof(*m));
+}
+
+int lolz_enc_msnap_init(lolz_enc_msnap *snap, const lolz_enc_matcher *m,
+                        lolz_ctx *c)
+{
+    memset(snap, 0, sizeof(*snap));
+    snap->n = m->n;
+    snap->head3 = (int32_t *)malloc((size_t)LOLZ_ENC_H3_BUCKETS *
+                                    sizeof(int32_t));
+    snap->head2 = (int32_t *)malloc(65536u * sizeof(int32_t));
+    snap->prev3 = (m->n > 0u) ? (int32_t *)malloc(m->n * sizeof(int32_t))
+                              : NULL;
+    if (snap->head3 == NULL || snap->head2 == NULL ||
+        (m->n > 0u && snap->prev3 == NULL)) {
+        lolz_enc_msnap_free(snap);
+        return lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+    }
+    return 1;
+}
+
+void lolz_enc_msnap_free(lolz_enc_msnap *snap)
+{
+    if (snap == NULL) {
+        return;
+    }
+    free(snap->head3);
+    free(snap->head2);
+    free(snap->prev3);
+    memset(snap, 0, sizeof(*snap));
+}
+
+void lolz_enc_msnap_take(const lolz_enc_matcher *m, lolz_enc_msnap *snap)
+{
+    memcpy(snap->head3, m->head3,
+           (size_t)LOLZ_ENC_H3_BUCKETS * sizeof(int32_t));
+    memcpy(snap->head2, m->head2, 65536u * sizeof(int32_t));
+    if (snap->n > 0u) {
+        memcpy(snap->prev3, m->prev3, snap->n * sizeof(int32_t));
+    }
+    snap->inserted = m->inserted;
+}
+
+void lolz_enc_msnap_restore(lolz_enc_matcher *m, const lolz_enc_msnap *snap)
+{
+    memcpy(m->head3, snap->head3,
+           (size_t)LOLZ_ENC_H3_BUCKETS * sizeof(int32_t));
+    memcpy(m->head2, snap->head2, 65536u * sizeof(int32_t));
+    if (snap->n > 0u) {
+        memcpy(m->prev3, snap->prev3, snap->n * sizeof(int32_t));
+    }
+    m->inserted = snap->inserted;
 }
 
 static void matcher_insert_until(lolz_enc_matcher *m, size_t limit)
@@ -500,25 +727,28 @@ static uint64_t enc_dist_base(int slot, uint32_t *bits_out)
     return base;
 }
 
-static int dist_slot_for(uint64_t dm1, uint32_t *slot_out,
-                         lolz_enc_evvec *ev)
+static int dist_slot_value(uint64_t dm1, uint32_t *slot_out)
 {
     int slot;
-    int chosen = -1;
     uint64_t acc = 0u;
     for (slot = 0; slot < 31; slot++) {
         uint64_t width = (uint64_t)1u << lolz_code_dist_a6e7[slot];
         if (dm1 >= acc && dm1 < acc + width) {
-            chosen = slot;
-            break;
+            *slot_out = (uint32_t)slot;
+            return slot;
         }
         acc += width;
     }
+    return -1;
+}
+
+static int dist_slot_for(uint64_t dm1, uint32_t *slot_out,
+                         lolz_enc_evvec *ev)
+{
+    int chosen = dist_slot_value(dm1, slot_out);
     if (chosen < 0) {
         ev->failed = 1;
-        return -1;
     }
-    *slot_out = (uint32_t)chosen;
     return chosen;
 }
 
@@ -655,18 +885,19 @@ static void code_sym16(const lolz_enc_state *st, lolz_enc_evvec *ev,
 }
 
 static void code_literal(const lolz_enc_state *st, lolz_enc_evvec *ev,
-                         uint8_t byte, int lit_state, uint8_t last,
-                         uint32_t rep0s)
+                         uint32_t ctx, uint8_t byte, int lit_state,
+                         uint8_t last, uint32_t rep0s)
 {
     uint16_t *m58 = st->b58;
     uint32_t hi = (uint32_t)byte >> 4;
     uint32_t lo = (uint32_t)byte & 0xFu;
-    uint32_t a_off = ((uint32_t)rep0s >> st->sh_blr) * 0x22u;
-    uint32_t b_off = 0x26C80u +
+    uint32_t a_off = ctx * 0x880u +
+                     ((uint32_t)rep0s >> st->sh_blr) * 0x22u;
+    uint32_t b_off = 0x26C80u + ctx * 0x2200u +
                      (((uint32_t)last >> st->sh_blo) * 0x22u);
     uint32_t w_off = 0xC1E80u +
                      (((uint32_t)last >> st->sh_bc) * 0x920u) +
-                     (uint32_t)lit_state * 2u;
+                     ctx * 0x20u + (uint32_t)lit_state * 2u;
     uint32_t lowctx;
     uint32_t a2_off;
     uint32_t b2_off;
@@ -675,21 +906,22 @@ static void code_literal(const lolz_enc_state *st, lolz_enc_evvec *ev,
     code_sym16(st, ev, m58, a_off, b_off, w_off, TGT16_1F00, 6u, (int)hi);
     lowctx = (hi != ((uint32_t)rep0s >> 4)) ? hi
                                             : (0x10u + ((uint32_t)rep0s & 0xFu));
-    a2_off = 0xE6680u + lowctx * 0x22u;
-    b2_off = 0xF9CC0u +
+    a2_off = 0xE6680u + ctx * 0x440u + lowctx * 0x22u;
+    b2_off = 0xF9CC0u + ctx * 0x2200u +
              (((uint32_t)last >> st->sh_bll) * 0x22u);
     w2_off = 0x194EC0u +
              (((uint32_t)last >> st->sh_bc) * 0x920u) +
-             (uint32_t)lit_state * 2u;
+             ctx * 0x20u + (uint32_t)lit_state * 2u;
     code_sym16(st, ev, m58, a2_off, b2_off, w2_off, TGT16_1C00, 7u, (int)lo);
 }
 
 static void code_match_class(const lolz_enc_state *st, lolz_enc_evvec *ev,
-                             int k, int lit_state, uint8_t last,
+                             uint32_t ctx, int k, int lit_state, uint8_t last,
                              uint32_t rep0s, uint64_t rep0_dist)
 {
     uint16_t *m16 = st->b50;
-    uint32_t a_off = 0x1240u + (uint32_t)lit_state * 0x22u;
+    uint32_t a_off = 0x1240u + ctx * 0x220u +
+                     (uint32_t)lit_state * 0x22u;
     uint32_t b_off = 0xAD60u +
                      ((rep0s >> st->sh_bm) * 0x440u) +
                      bitlen64(rep0_dist) * 0x22u;
@@ -721,8 +953,9 @@ static void hist_insert17(lolz_enc_state *st, uint64_t dm1)
 }
 
 static int emit_new_match(lolz_enc_state *st, lolz_enc_evvec *ev,
-                          uint32_t length, uint64_t dm1, int lit_state,
-                          uint8_t last, uint32_t rep0s, int *newst)
+                          uint32_t ctx, uint32_t length, uint64_t dm1,
+                          int lit_state, uint8_t last, uint32_t rep0s,
+                          int *newst)
 {
     uint16_t *m16 = st->b50;
     uint64_t rep0_dist = st->hist[0];
@@ -735,11 +968,11 @@ static int emit_new_match(lolz_enc_state *st, lolz_enc_evvec *ev,
             ev->failed = 1;
             return 0;
         }
-        code_match_class(st, ev, 1, lit_state, last, rep0s, rep0_dist);
+        code_match_class(st, ev, ctx, 1, lit_state, last, rep0s, rep0_dist);
         s1 = (uint32_t)(dm1 >> 3);
         s2 = (uint32_t)(dm1 & 7u);
-        lolz_enc_ev_sym8(ev, m16, 0x1C560u, TGT8_11A0, 6u, (int)s1);
-        pos_off = 0x1CA82u +
+        lolz_enc_ev_sym8(ev, m16, 0x1C560u + ctx * 0x12u, TGT8_11A0, 6u, (int)s1);
+        pos_off = 0x1CA82u + (uint64_t)ctx * 0x120u +
                   ((lit_state > 9) ? 0x90u : 0u) +
                   (uint64_t)s1 * 0x12u;
         lolz_enc_ev_sym8(ev, m16, (uint32_t)pos_off, TGT8_2F20, 7u, (int)s2);
@@ -759,11 +992,12 @@ static int emit_new_match(lolz_enc_state *st, lolz_enc_evvec *ev,
                 ev->failed = 1;
                 return 0;
             }
-            code_match_class(st, ev, 2, lit_state, last, rep0s, rep0_dist);
+            code_match_class(st, ev, ctx, 2, lit_state, last, rep0s, rep0_dist);
             emit_dist_slot(st, ev, 0x225C2u, (int)slot, lit_state, rep0_dist);
             encode_dist_tail(ev, m16, 0x225C2u, (int)slot, dm1);
             g = (dm1 != 0u) ? (bitlen64(dm1) & ~3u) : 0u;
-            p_off = 0x21CA2u + ((lit_state == 0) ? 2u : 0u) + g;
+            p_off = 0x21CA2u + ctx * 0x20u +
+                    ((lit_state == 0) ? 2u : 0u) + g;
             bit = (int)(length - 3u);
             lolz_enc_ev_bin(ev, m16, p_off, 14u, 5u, bit);
             hist_insert17(st, dm1);
@@ -774,7 +1008,7 @@ static int emit_new_match(lolz_enc_state *st, lolz_enc_evvec *ev,
             ev->failed = 1;
             return 0;
         }
-        code_match_class(st, ev, 3, lit_state, last, rep0s, rep0_dist);
+        code_match_class(st, ev, ctx, 3, lit_state, last, rep0s, rep0_dist);
         if (slot < 15u) {
             emit_dist_slot(st, ev, 0x313E6u, (int)slot, lit_state,
                            rep0_dist);
@@ -787,7 +1021,8 @@ static int emit_new_match(lolz_enc_state *st, lolz_enc_evvec *ev,
         {
             uint32_t g = bitlen64(dm1);
             uint32_t q = (g >> 2) * 0x44u;
-            uint32_t off4 = 0x276A6u + ((lit_state == 0) ? 0x22u : 0u) + q;
+            uint32_t off4 = 0x276A6u + ctx * 0x220u +
+                            ((lit_state == 0) ? 0x22u : 0u) + q;
             uint32_t off5 = 0x311C6u + ((g >> 2) * 0x22u);
             encode_length(ev, m16, off4, off5, length - 5u);
         }
@@ -809,8 +1044,9 @@ static int rep_selector_for(uint64_t idx)
 }
 
 static int emit_rep_match(lolz_enc_state *st, lolz_enc_evvec *ev,
-                          uint32_t length, int idx, int lit_state,
-                          uint8_t last, uint32_t rep0s, int *newst)
+                          uint32_t ctx, uint32_t length, int idx,
+                          int lit_state, uint8_t last, uint32_t rep0s,
+                          int *newst)
 {
     uint16_t *m16 = st->b50;
     uint64_t rep0_dist = st->hist[0];
@@ -823,7 +1059,7 @@ static int emit_rep_match(lolz_enc_state *st, lolz_enc_evvec *ev,
             return 0;
         }
         k = 12 + idx;
-        code_match_class(st, ev, k, lit_state, last, rep0s, rep0_dist);
+        code_match_class(st, ev, ctx, k, lit_state, last, rep0s, rep0_dist);
         if (idx != 0) {
             int i;
             for (i = idx; i >= 1; i--) {
@@ -854,7 +1090,7 @@ static int emit_rep_match(lolz_enc_state *st, lolz_enc_evvec *ev,
             ev->failed = 1;
             return 0;
         }
-        code_match_class(st, ev, k, lit_state, last, rep0s, rep0_dist);
+        code_match_class(st, ev, ctx, k, lit_state, last, rep0s, rep0_dist);
         flag = (idx != 0) ? 1u : 0u;
         if (k == 10) {
             int sel = rep_selector_for((uint64_t)idx);
@@ -863,18 +1099,19 @@ static int emit_rep_match(lolz_enc_state *st, lolz_enc_evvec *ev,
                 return 0;
             }
             lolz_enc_ev_sym16(ev, m16,
-                              0x364CAu + (uint32_t)lit_state * 0x22u,
+                              0x364CAu + ctx * 0x220u +
+                                  (uint32_t)lit_state * 0x22u,
                               TGT16_1F00, 6u, sel);
         }
         {
-            uint32_t base = 0x3FFEAu + (uint32_t)lit_state * 0x24u +
-                            flag * 0x12u;
+            uint32_t base = 0x3FFEAu + ctx * 0x240u +
+                            (uint32_t)lit_state * 0x24u + flag * 0x12u;
             if (length <= 9u) {
                 lolz_enc_ev_sym8(ev, m16, base, TGT8_2F20, 7u,
                                  (int)(length - 3u));
             } else {
                 uint32_t extra = length - 10u;
-                uint32_t off4 = 0x4A42Au +
+                uint32_t off4 = 0x4A42Au + ctx * 0x2200u +
                                 (uint32_t)lit_state * 0x22u +
                                 flag * 0x220u;
                 uint32_t off5 = 0xE562Au + flag * 0x22u;
@@ -924,10 +1161,57 @@ static void ring_write_slice(lolz_enc_state *st, uint64_t cur,
     }
 }
 
-int lolz_enc_state_encode_chunk(lolz_enc_state *st, lolz_enc_matcher *m,
-                                lolz_enc_evvec *ev,
-                                const uint8_t *sdata, size_t total,
-                                lolz_ctx *c)
+static int chunk_ctx_sid(const lolz_enc_state *st, int typ, size_t rel,
+                         uint32_t *ctx_out, uint32_t *sid_out)
+{
+    uint32_t row_off;
+    uint32_t phase;
+    uint32_t ctx;
+    const uint8_t *rows = (const uint8_t *)lolz_ctx_rows_5b40;
+    if (typ == 0x3E) {
+        row_off = 0x0Fu * 16u;
+    } else if (typ < 0x24) {
+        row_off = (uint32_t)typ * 16u;
+    } else {
+        row_off = 0x24u * 16u;
+    }
+    phase = (uint32_t)((uint64_t)rel & (uint64_t)st->ctx_mask);
+    ctx = (uint32_t)rows[row_off + phase];
+    *ctx_out = ctx;
+    *sid_out = (uint32_t)lolz_ctx_state_5ac0[ctx];
+    return 1;
+}
+
+static uint32_t special_width(int sid)
+{
+    static const uint8_t widths[9] = { 2u, 6u, 4u, 4u, 8u, 1u, 2u, 3u, 4u };
+    if (sid >= 0 && sid <= 8) {
+        return (uint32_t)widths[sid];
+    }
+    return 0u;
+}
+
+static int match_len_valid(int kind, uint32_t l, uint64_t arg)
+{
+    if (kind == 1) {
+        uint32_t slot = 0u;
+        if (l == 2u) {
+            return arg < 64u;
+        }
+        if (l <= 4u) {
+            return dist_slot_value(arg, &slot) >= 0 && slot <= 15u;
+        }
+        return l <= 4196u;
+    }
+    if (l == 2u) {
+        return arg <= 3u;
+    }
+    return l >= 3u && l <= 4201u;
+}
+
+static int encode_chunk_lz(lolz_enc_state *st, lolz_enc_matcher *m,
+                           lolz_enc_evvec *ev, const uint8_t *sdata,
+                           size_t total, int typ, int match_min, lolz_ctx *c)
 {
     uint64_t dict_bytes = st->dict_bytes;
     uint64_t ppos_start = st->ppos;
@@ -938,7 +1222,11 @@ int lolz_enc_state_encode_chunk(lolz_enc_state *st, lolz_enc_matcher *m,
     int lit_state = st->lit_state;
     size_t rel = 0u;
     uint32_t next_progress = 4096u;
+    (void)match_min;
 
+    if (typ < 0x25) {
+        st->ctx_mask = (uint32_t)lolz_chunk_mask_5a98[typ];
+    }
     if (block_idx >= st->block_count) {
         block_idx = 0u;
     }
@@ -950,21 +1238,30 @@ int lolz_enc_state_encode_chunk(lolz_enc_state *st, lolz_enc_matcher *m,
         last = lolz_ring_read_u(&st->ring, cur - 1u);
     }
     while (rel < total) {
+        uint32_t ctx = 0u;
+        uint32_t sid = 99u;
         int stslot = lit_state;
-        uint32_t slot_off = (uint32_t)stslot * 4u;
-        int64_t src_idx = (int64_t)cur - (int64_t)st->hist[0] - 1;
-        uint32_t rep0s = (uint32_t)lolz_ring_read(&st->ring, src_idx);
+        uint32_t slot_off;
+        uint32_t rep0s;
         uint32_t mlen = 0u;
         uint64_t marg = 0u;
         int kind = 0;
+        int64_t src_idx;
 
+        (void)chunk_ctx_sid(st, typ, rel, &ctx, &sid);
+        slot_off = ctx * 0x40u + (uint32_t)stslot * 4u;
+        src_idx = (int64_t)cur - (int64_t)st->hist[0] - 1;
+        rep0s = (uint32_t)lolz_ring_read(&st->ring, src_idx);
         if (m != NULL) {
             kind = lolz_enc_matcher_choose(m, rel, &mlen, &marg);
         }
         if (kind == 0) {
             uint8_t byte = sdata[rel];
             lolz_enc_ev_bin(ev, st->b50, slot_off, 14u, 5u, 0);
-            code_literal(st, ev, byte, stslot, last, rep0s);
+            if (sid != 99u && sid <= 8u) {
+                lolz_enc_ev_bin(ev, st->b50, slot_off + 2u, 14u, 5u, 0);
+            }
+            code_literal(st, ev, ctx, byte, stslot, last, rep0s);
             lolz_ring_write_u(&st->ring, cur, byte);
             cur++;
             if (cur == dict_bytes) {
@@ -980,7 +1277,7 @@ int lolz_enc_state_encode_chunk(lolz_enc_state *st, lolz_enc_matcher *m,
             lolz_enc_ev_bin(ev, st->b50, slot_off, 14u, 5u, 1);
             if (kind == 1) {
                 dm1 = marg;
-                if (!emit_new_match(st, ev, length, dm1, stslot, last,
+                if (!emit_new_match(st, ev, ctx, length, dm1, stslot, last,
                                     rep0s, &newst)) {
                     return 0;
                 }
@@ -991,7 +1288,7 @@ int lolz_enc_state_encode_chunk(lolz_enc_state *st, lolz_enc_matcher *m,
                     return 0;
                 }
                 dm1 = st->hist[idx];
-                if (!emit_rep_match(st, ev, length, idx, stslot, last,
+                if (!emit_rep_match(st, ev, ctx, length, idx, stslot, last,
                                     rep0s, &newst)) {
                     return 0;
                 }
@@ -1020,4 +1317,209 @@ int lolz_enc_state_encode_chunk(lolz_enc_state *st, lolz_enc_matcher *m,
     st->ppos = cur;
     st->abs_pos += (uint64_t)total;
     return 1;
+}
+
+static int encode_chunk_special(lolz_enc_state *st, lolz_enc_matcher *m,
+                                lolz_enc_evvec *ev, const uint8_t *sdata,
+                                size_t total, int typ, uint32_t aux,
+                                int match_min, lolz_ctx *c)
+{
+    uint64_t dict_bytes = st->dict_bytes;
+    uint64_t ppos_start = st->ppos;
+    uint64_t cur = ppos_start % dict_bytes;
+    uint32_t block_idx = (uint32_t)(ppos_start >> 24);
+    uint64_t pos_start = ppos_start & 0xFFFFFFu;
+    uint32_t unit;
+    int64_t stride;
+    uint8_t last;
+    int lit_state = st->lit_state;
+    size_t rel = 0u;
+    uint32_t next_progress = 4096u;
+
+    if (typ < 0x25) {
+        st->ctx_mask = (uint32_t)lolz_chunk_mask_5a98[typ];
+    }
+    if (typ >= 1 && typ <= 4) {
+        unit = (uint32_t)typ;
+    } else if (typ == 5) {
+        unit = 2u;
+    } else if (typ == 6 || typ == 7) {
+        unit = 4u;
+    } else {
+        unit = 1u;
+    }
+    stride = -((int64_t)aux * (int64_t)unit);
+    if (block_idx >= st->block_count) {
+        block_idx = 0u;
+    }
+    if (pos_start == 0u) {
+        uint64_t idx = ((uint64_t)block_idx * 0x1000000ULL + 0xFFFFFFULL) %
+                       dict_bytes;
+        last = lolz_ring_read_u(&st->ring, idx);
+    } else {
+        last = lolz_ring_read_u(&st->ring, cur - 1u);
+    }
+    while (rel < total) {
+        uint32_t ctx = 0u;
+        uint32_t sid = 99u;
+        int stslot = lit_state;
+        uint32_t slot_off;
+        uint32_t rep0s;
+        uint32_t width;
+        uint32_t mlen = 0u;
+        uint64_t marg = 0u;
+        int kind = 0;
+        int64_t src_idx;
+        uint32_t min_len;
+
+        (void)chunk_ctx_sid(st, typ, rel, &ctx, &sid);
+        slot_off = ctx * 0x40u + (uint32_t)stslot * 4u;
+        src_idx = (int64_t)cur - (int64_t)st->hist[0] - 1;
+        rep0s = (uint32_t)lolz_ring_read(&st->ring, src_idx);
+        width = special_width((int)sid);
+        if (m != NULL) {
+            kind = lolz_enc_matcher_choose(m, rel, &mlen, &marg);
+        }
+        if (match_min >= 0) {
+            min_len = (uint32_t)match_min;
+        } else if (sid == 0u || sid == 2u || sid == 4u) {
+            min_len = (width * 4u > 8u) ? (width * 4u) : 8u;
+        } else if (sid == 1u || sid == 3u) {
+            min_len = width;
+        } else if (sid >= 5u && sid <= 8u) {
+            min_len = (width <= 1u) ? 2u : (8u * width);
+        } else {
+            min_len = 2u;
+        }
+        if (kind != 0 && mlen < min_len) {
+            kind = 0;
+        }
+        if (kind != 0 && typ >= 1 && typ <= 7) {
+            const uint8_t *rows = (const uint8_t *)lolz_ctx_rows_5b40;
+            uint32_t row_off = (uint32_t)typ * 16u;
+            uint32_t chosen = 0u;
+            int found = 0;
+            uint32_t l;
+            uint32_t start_l = (mlen < 4201u) ? mlen : 4201u;
+            if (min_len > 0u) {
+                for (l = start_l; l >= min_len; l--) {
+                    uint32_t end_phase = (uint32_t)((rel + (size_t)l) &
+                                                    (size_t)st->ctx_mask);
+                    uint32_t ec = (uint32_t)rows[row_off + end_phase];
+                    if (lolz_ctx_state_5ac0[ec] <= 8u) {
+                        int ok;
+                        if (kind == 1) {
+                            ok = match_len_valid(1, l, marg);
+                        } else {
+                            ok = match_len_valid(2, l, marg);
+                        }
+                        if (ok) {
+                            chosen = l;
+                            found = 1;
+                            break;
+                        }
+                    }
+                    if (l == 0u) {
+                        break;
+                    }
+                }
+            }
+            if (!found) {
+                kind = 0;
+            } else {
+                mlen = chosen;
+            }
+        }
+        if (kind != 0) {
+            uint32_t length = mlen;
+            uint64_t dm1;
+            int newst = 0;
+            lolz_enc_ev_bin(ev, st->b50, slot_off, 14u, 5u, 1);
+            if (kind == 1) {
+                dm1 = marg;
+                if (!emit_new_match(st, ev, ctx, length, dm1, stslot, last,
+                                    rep0s, &newst)) {
+                    return 0;
+                }
+            } else {
+                int idx = (int)marg;
+                if (idx < 0 || idx >= 22) {
+                    ev->failed = 1;
+                    return 0;
+                }
+                dm1 = st->hist[idx];
+                if (!emit_rep_match(st, ev, ctx, length, idx, stslot, last,
+                                    rep0s, &newst)) {
+                    return 0;
+                }
+            }
+            if (rel + (size_t)length > total) {
+                ev->failed = 1;
+                return 0;
+            }
+            ring_write_slice(st, cur, sdata + rel, (size_t)length);
+            cur = (cur + (uint64_t)length) % dict_bytes;
+            last = sdata[rel + (size_t)length - 1u];
+            lit_state = newst;
+            rel += (size_t)length;
+        } else if (width != 0u && rel + (size_t)width <= total) {
+            uint64_t block_pos;
+            const uint8_t *outbytes = sdata + rel;
+            lolz_enc_ev_bin(ev, st->b50, slot_off, 14u, 5u, 0);
+            lolz_enc_ev_bin(ev, st->b50, slot_off + 2u, 14u, 5u, 1);
+            block_pos = ((ppos_start & 0xFFFFFFu) + (uint64_t)rel) &
+                        0xFFFFFFu;
+            if (!lolz_enc_models_encode_special(st, ev, c, (int)sid, cur,
+                                                (uint32_t)block_pos, stride,
+                                                outbytes, width)) {
+                return 0;
+            }
+            ring_write_slice(st, cur, outbytes, (size_t)width);
+            cur = (cur + (uint64_t)width) % dict_bytes;
+            rel += (size_t)width;
+            last = outbytes[width - 1u];
+            lit_state = (int)lolz_state_data_a2a0[stslot];
+        } else {
+            uint8_t byte = sdata[rel];
+            lolz_enc_ev_bin(ev, st->b50, slot_off, 14u, 5u, 0);
+            if (sid != 99u && sid <= 8u) {
+                lolz_enc_ev_bin(ev, st->b50, slot_off + 2u, 14u, 5u, 0);
+            }
+            code_literal(st, ev, ctx, byte, stslot, last, rep0s);
+            lolz_ring_write_u(&st->ring, cur, byte);
+            cur++;
+            if (cur == dict_bytes) {
+                cur = 0u;
+            }
+            last = byte;
+            lit_state = (int)lolz_state_literal_a260[stslot];
+            rel++;
+        }
+        if (ev->failed) {
+            return 0;
+        }
+        if (rel >= (size_t)next_progress) {
+            next_progress = (uint32_t)(rel + 4096u);
+            if (!lolz_progress(c, LOLY_STAGE_ENCODE)) {
+                return 0;
+            }
+        }
+    }
+    st->lit_state = lit_state;
+    st->ppos = cur;
+    st->abs_pos += (uint64_t)total;
+    return 1;
+}
+
+int lolz_enc_state_encode_chunk(lolz_enc_state *st, lolz_enc_matcher *m,
+                                lolz_enc_evvec *ev,
+                                const uint8_t *sdata, size_t total,
+                                int typ, uint32_t aux, int match_min,
+                                lolz_ctx *c)
+{
+    if (typ >= 1 && typ <= 7) {
+        return encode_chunk_special(st, m, ev, sdata, total, typ, aux,
+                                    match_min, c);
+    }
+    return encode_chunk_lz(st, m, ev, sdata, total, typ, match_min, c);
 }

@@ -11,19 +11,25 @@ planned (§ Legacy compatibility).
 
 Status note: the **decoder** core is implemented (`loly_decode` and
 `loly_inspect` in `src/c/`), so `x`, `t`, `info` and `list` work on lolz
-v22c4b streams. The **encoder** is now a real compressing encoder (`loly_encode`
-in `src/c/`, port of `tools/ref/lolz_refenc.py`): type-0 coded chunks with
-literals + greedy LZ tokens (classes 1, 2, 3, 4..10, 12..15), cm=1 context
-mixing, decoder-identical forward model updates with backward rANS event
-encoding, rANS-encoded chunk-header `H` stream, raw type-`0x3f` fallback with
-model/history rollback, multi-chunk blocks and `mtt0`/`mtt1` framing. Level
-presets and `--dict`, `--block-size`, `--parser-paths`, `--lmode` are applied
-(see `src/c/README.md` for the exact mapping); `--threads`, `--ldmf*`,
-`--detect`, `--oh/--os`, `--fba/--fbb` are validated and accepted but have no
-effect on the current single-worker, type-0, ldmf-off encoder yet. Streams are
-readable by loly and the original decoder (validated by the encode harness).
-`selftest` checks the FreePascal safety layer and passes. Codec modules
-(`src/c/`, `src/c/README.md`) fill in behavior without changing this CLI.
+v22c4b streams. The **encoder** is a compressing encoder (`loly_encode` in
+`src/c/`, port of `tools/ref/lolz_refenc.py` and the WP20 special-model
+prototype): type-0 o1/context chunks with literals + greedy LZ tokens (classes
+1, 2, 3, 4..10, 12..15), cm context mixing, decoder-identical forward model
+updates with backward rANS event encoding, rANS-encoded chunk-header `H`
+stream, raw type-`0x3f` fallback with full model/history rollback,
+multi-chunk blocks and `mtt0`/`mtt1` framing. With `--detect=on` (the default)
+it automatically selects between type-0, o1 position contexts (12..15), raw
+graphic models (types 1..4 / states 5..8, `gm` X/Y) and DXT1/3/5 models (types
+5..7 / states 0..4, `dmX`/`dmY`) per chunk, comparing candidate payloads
+conservatively against type-0/raw; `--detect=off` disables special chunks.
+Level presets and `--dict`, `--block-size`, `--parser-paths`, `--lmode` are
+applied (see `src/c/README.md` for the exact mapping and defaults). `--threads`,
+`--ldmf*`, `--oh/--os`, `--fba/--fbb` are validated and accepted but have no
+effect on the current single-worker, ldmf-off encoder yet. Streams are readable
+by loly, the Python reference decoder and the original decoder (validated by
+the encode harness). `selftest` checks the FreePascal safety layer and passes.
+Codec modules (`src/c/`, `src/c/README.md`) fill in behavior without changing
+this CLI.
 
 ## Build and run
 

@@ -43,7 +43,7 @@ void lolz_enc_ev_push(lolz_enc_evvec *v, uint32_t start, uint32_t freq,
     if (v->failed) {
         return;
     }
-    if (freq == 0u || freq > 0x8000u || bits == 0u || bits > 31u ||
+    if (freq == 0u || freq > 0xFFFFu || bits == 0u || bits > 31u ||
         (uint64_t)start + (uint64_t)freq > (1ULL << bits)) {
         v->failed = 1;
         return;

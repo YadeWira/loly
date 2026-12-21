@@ -16,9 +16,14 @@
  *     blocks;
  *   - --parser-paths maps to the greedy matchfinder hash-chain depth
  *     (16 steps per path, capped at 1024);
- *   - --threads, --ldmf*, --detect, --oh/--os, --fba/--fbb are validated and
- *     accepted; ldmf/detection special models/multithreading are not yet
- *     applied (stream always ldmf off, type-0 chunks, single worker).
+ *   - --detect=on selects per-chunk candidate chunk types (type-0, o1
+ *     12..15, raw 1..4 / DXT 5..7 special models) and picks the smallest
+ *     coded/raw payload conservatively; --detect=off forces type-0/raw;
+ *   - --threads, --ldmf*, --oh/--os, --fba/--fbb are validated and accepted;
+ *     ldmf and multithreading are not yet applied (stream is ldmf off,
+ *     single worker).
+ *   - Internal env hooks (LOLY_ENC_FORCE_TYPE/FORCE_AUX/GM/DMX/DMY/
+ *     MATCH_MIN/NO_LZ/NO_RAW_FALLBACK/CHUNK_MAX) exist only for verification.
  * cm defaults to 1 for the CLI; the internal stream encoder also supports
  * cm=0 (exercised by the codec test harness).
  */
@@ -305,6 +310,57 @@ static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
     cfg->chunk_max = ENC_CHUNK_MAX;
     cfg->raw_fallback = 1;
     cfg->lmode = lmode;
+    cfg->detect = (options->detect == 0) ? 0 : 1;
+    cfg->gm = 2;
+    cfg->dmX = 0;
+    cfg->dmY = 0;
+    cfg->force_type = -1;
+    cfg->force_aux = -1;
+    cfg->match_min = -1;
+    cfg->no_lz = 0;
+    /* Internal verification hooks (not part of the public CLI/ABI). */
+    {
+        const char *v;
+        v = getenv("LOLY_ENC_FORCE_TYPE");
+        if (v != NULL && *v != '\0') {
+            cfg->force_type = atoi(v);
+        }
+        v = getenv("LOLY_ENC_FORCE_AUX");
+        if (v != NULL && *v != '\0') {
+            cfg->force_aux = atoi(v);
+        }
+        v = getenv("LOLY_ENC_GM");
+        if (v != NULL && *v != '\0') {
+            cfg->gm = atoi(v);
+        }
+        v = getenv("LOLY_ENC_DMX");
+        if (v != NULL && *v != '\0') {
+            cfg->dmX = atoi(v);
+        }
+        v = getenv("LOLY_ENC_DMY");
+        if (v != NULL && *v != '\0') {
+            cfg->dmY = atoi(v);
+        }
+        v = getenv("LOLY_ENC_MATCH_MIN");
+        if (v != NULL && *v != '\0') {
+            cfg->match_min = atoi(v);
+        }
+        v = getenv("LOLY_ENC_NO_LZ");
+        if (v != NULL && *v != '\0') {
+            cfg->no_lz = atoi(v);
+        }
+        v = getenv("LOLY_ENC_NO_RAW_FALLBACK");
+        if (v != NULL && *v != '\0') {
+            cfg->raw_fallback = (atoi(v) == 0) ? 1 : 0;
+        }
+        v = getenv("LOLY_ENC_CHUNK_MAX");
+        if (v != NULL && *v != '\0') {
+            int cm = atoi(v);
+            if (cm > 0) {
+                cfg->chunk_max = (uint32_t)cm;
+            }
+        }
+    }
     return 1;
 }
 

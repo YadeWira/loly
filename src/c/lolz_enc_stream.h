@@ -18,6 +18,14 @@ typedef struct lolz_enc_cfg {
     uint32_t chunk_max;   /* max uncompressed bytes per coded chunk      */
     int raw_fallback;     /* emit raw type-0x3f chunk if coded not smaller */
     int lmode;            /* 0 = mtt0 shared stream, 1 = mtt1 blocks     */
+    int detect;           /* 1 = automatic data-type selection           */
+    int gm;               /* raw model gm byte (0..5)                    */
+    int dmX;              /* DXT colour endpoint model selector (0..3)   */
+    int dmY;              /* DXT5 alpha endpoint selector (0..4)         */
+    int force_type;       /* internal test hook: -1 auto, else chunk type */
+    int force_aux;        /* internal test hook: forced aux (when >=0)   */
+    int match_min;        /* internal test hook: -1 default guard        */
+    int no_lz;            /* internal test hook: disable match tokens     */
 } lolz_enc_cfg;
 
 /*
