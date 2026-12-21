@@ -20,12 +20,13 @@ tools/bench/compare_lolz.sh --quick --no-oracle        # Wine-free smoke run
 tools/bench/compare_lolz.sh --quick                    # quick corpus + oracle
 tools/bench/compare_lolz.sh                            # full corpus + oracle
 
-# full campaign written to the WP27 scratch work dir (example):
+# full campaign (Wave 11 report, 2026-12-21) written to a scratch work dir:
 tools/bench/compare_lolz.sh \
-  --corpus full --levels 1,3,5 \
-  --work-dir /mnt/IA_LAB/agentes/loly/work/wp27/bench \
-  --json-out /mnt/IA_LAB/agentes/loly/work/wp27/bench/bench_report.json \
-  --md-out   /mnt/IA_LAB/agentes/loly/work/wp27/bench/bench_report.md
+  --corpus full --levels 1,3,5 --threads 1 \
+  --detect-off-level 3 --ldmf-off-level 3 --mt-level 3 --mt-threads 4 \
+  --work-dir /mnt/IA_LAB/agentes/loly/work/wp31/bench \
+  --json-out /mnt/IA_LAB/agentes/loly/work/wp31/bench/bench_report.json \
+  --md-out   /mnt/IA_LAB/agentes/loly/work/wp31/bench/bench_report.md
 ```
 
 The script never modifies sources, fixtures, or reference binaries.  It does
@@ -55,12 +56,34 @@ Fixture case names are `fix_<stem>` (e.g. `fix_text_64k`, `fix_dxt1_32k`).
 
 ## Encoder variants
 
-loly (`build/loly a ...`, timed with `--no-verify --no-sync`):
+loly (`build/loly a ...`, timed with `--no-verify --no-sync`).  The default
+variant set is built from the flags below and always passes an explicit
+`--threads` value to the baseline level variants so the ratio baseline stays
+deterministic on machines with many CPUs / inputs >= 2 MiB:
 
-- `--levels` (default `1,3,5`): one variant per level, `loly_l<N>` with
-  `--level=<N>`;
+- `--levels` (default `1,3,5`, `--threads` default `1`): one variant per
+  level, `loly_l<N>` with `--level=<N> --threads=<threads>` (`--threads=0`
+  selects auto);
 - detect-off variant: `loly_l<detect-off-level>_dt0` with
-  `--level=<N> --detect=off` (default level 3).
+  `--level=<N> --detect=off --threads=<threads>` (default level 3);
+- ldmf-off ablation: `loly_l<ldmf-off-level>_ldmf0` with
+  `--level=<N> --ldmf=off --threads=<threads>` (default level 3;
+  `--ldmf-off-level 0` disables it);
+- multithread variants (default `--mt-level 3 --mt-threads 4`):
+  - `loly_l<mt-level>_t<mt-threads>` with
+    `--level=<N> --threads=<T>` (`mtt0` interleaved shared-stream blocks; it
+    splits into `T` per-thread streams even for small inputs, resetting models
+    per stream, so ratios on small files can be worse);
+  - `loly_l<mt-level>_mtt1_t<mt-threads>` with
+    `--level=<N> --lmode=1 --threads=<T>` (`mtt1` independent blocks; the
+    format forces ldmf off);
+  - `--mt-threads 0` disables both.
+
+For arbitrary variants, pass repeatable `--variant NAME=ARGS` (for example
+`--variant 'loly_l4_auto=--level=4 --threads=0'`); `--variant-label
+NAME=LABEL` overrides a display label.  `--variant` replaces the automatic
+set entirely.  Config JSON records each variant's `name`, `label`, `args`
+(and `level` for built-ins).
 
 Original packer (`tools/oracle/oracle.sh pack in out [opts...]`), on the
 curated oracle subset:
@@ -88,7 +111,9 @@ Per stream:
   that; command uses `--no-verify --no-sync -q -f`, isolating codec + CLI
   work from round-trip verification and fsync;
 - loly decode wall time = best of the same run count with
-  `build/loly x --no-sync -q -f -o <tmp> <stream>`;
+  `build/loly x --no-sync -q -f -o <tmp> <stream>` (decoder is single-threaded;
+  the CLI derives `mtt0` stream count / `mtt1` block count from the stream
+  header);
 - original packer/decoder wall time = single run under Wine (includes Wine
   process startup; `oracle.sh version` is measured twice at start as a
   startup baseline and recorded in the report);
@@ -112,11 +137,16 @@ streams/inputs after reports are written).
 ## Options
 
 `--corpus {full,quick,fixtures,generated,oracle}`, `--filter REGEX`,
-`--levels LIST`, `--detect-off-level N`, `--runs N`, `--runs-large N`,
-`--large-bytes N`, `--timeout SEC`, `--work-dir DIR`, `--json-out PATH`,
-`--md-out PATH`, `--loly PATH`, `--oracle-sh PATH`, `--fixtures-dir DIR`,
-`--oracle` / `--no-oracle` (enable/disable Wine work; default enabled),
-`--no-oracle-verify`, `--clean-streams`, `--list`, `--help`.
+`--levels LIST`, `--detect-off-level N`, `--threads N` (baseline variant
+thread count, default 1, 0 = auto), `--ldmf-off-level N` (default 3, 0 =
+disable), `--mt-level N`, `--mt-threads N` (defaults 3 / 4, 0 disables the
+multithread variants), `--variant NAME=ARGS` (repeatable, overrides the
+automatic variant set), `--variant-label NAME=LABEL` (repeatable),
+`--runs N`, `--runs-large N`, `--large-bytes N`, `--timeout SEC`,
+`--work-dir DIR`, `--json-out PATH`, `--md-out PATH`, `--loly PATH`,
+`--oracle-sh PATH`, `--fixtures-dir DIR`, `--oracle` / `--no-oracle`
+(enable/disable Wine work; default enabled), `--no-oracle-verify`,
+`--clean-streams`, `--list`, `--help`.
 
 Notes:
 - `--oracle` is the enable switch (mutually exclusive with `--no-oracle`);

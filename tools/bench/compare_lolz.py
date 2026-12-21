@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Reproducible benchmark: loly encoder/decoder vs original lolz v22c4b.
 
-Compares local `build/loly` (levels, detection on/off) against the original
-Windows binaries driven under Wine through `tools/oracle/oracle.sh`:
+Compares local `build/loly` (levels, detection on/off, ldmf on/off,
+threads, mtt0/mtt1 modes, or arbitrary per-variant option sets) against the
+original Windows binaries driven under Wine through `tools/oracle/oracle.sh`:
 
   * original packer:    oracle.sh pack <in> <out> [lolz options...]
   * original decoder:   oracle.sh unpack <in.lolz> <out>
@@ -1071,6 +1072,17 @@ def render_markdown(report: dict) -> str:
         "timing."
     )
     lines.append("")
+    lines.append("loly variants (options passed to `loly a`):")
+    lines.append("")
+    for v in loly_variants:
+        lines.append(f"- `{v['name']}` ({v['label']}): `{' '.join(v['args'])}`")
+    lines.append("")
+    if oracle_variants:
+        lines.append("original packer variants (`oracle.sh pack` options):")
+        lines.append("")
+        for v in oracle_variants:
+            lines.append(f"- `{v['name']}` ({v['label']}): `{' '.join(v['opts'])}`")
+        lines.append("")
     lines.append("## Summary by encoder variant")
     lines.append("")
     rows = []
@@ -1165,6 +1177,20 @@ def render_markdown(report: dict) -> str:
     lines.append("")
     lines.append("## Per-case original packer results (oracle subset)")
     lines.append("")
+    baseline_name = None
+    if "loly_l3" in loly_names:
+        baseline_name = "loly_l3"
+    else:
+        for v in loly_variants:
+            if v.get("level") == 3:
+                baseline_name = v["name"]
+                break
+        if baseline_name is None and loly_names:
+            baseline_name = loly_names[0]
+    baseline_label = next(
+        (v["label"] for v in loly_variants if v["name"] == baseline_name),
+        baseline_name,
+    )
     rows = []
     for c in cases:
         orows = c.get("oracle", {})
@@ -1188,19 +1214,18 @@ def render_markdown(report: dict) -> str:
                 base.append(
                     fmt_ms(ou.get("unpack_ms")) if ou.get("ok") else "-"
                 )
-        # paired loly L3 vs orig default/ldmf0
-        l3 = c.get("loly", {}).get("loly_l3")
+        base_loly = c.get("loly", {}).get(baseline_name) if baseline_name else None
         od = orows.get("orig_default")
         ol = orows.get("orig_ldmf0")
-        if l3 and l3.get("ok") and od and od.get("ok") and od.get("stream_bytes"):
+        if base_loly and base_loly.get("ok") and od and od.get("ok") and od.get("stream_bytes"):
             base.append(
-                f"{l3['stream_bytes']/od['stream_bytes']:.4f}"
+                f"{base_loly['stream_bytes']/od['stream_bytes']:.4f}"
             )
         else:
             base.append("-")
-        if l3 and l3.get("ok") and ol and ol.get("ok") and ol.get("stream_bytes"):
+        if base_loly and base_loly.get("ok") and ol and ol.get("ok") and ol.get("stream_bytes"):
             base.append(
-                f"{l3['stream_bytes']/ol['stream_bytes']:.4f}"
+                f"{base_loly['stream_bytes']/ol['stream_bytes']:.4f}"
             )
         else:
             base.append("-")
@@ -1209,7 +1234,7 @@ def render_markdown(report: dict) -> str:
         ["case", "input B",
          "orig default B", "pack", "oracle dec",
          "orig ldmf0 B", "pack", "oracle dec",
-         "loly L3/default", "loly L3/ldmf0"],
+         f"{baseline_label}/default", f"{baseline_label}/ldmf0"],
         rows,
     ))
     lines.append("")
@@ -1223,7 +1248,7 @@ def render_markdown(report: dict) -> str:
             orr = c.get("oracle", {}).get(v["name"])
             if not orr:
                 continue
-            l3 = c.get("loly", {}).get("loly_l3")
+            l3 = c.get("loly", {}).get(baseline_name) if baseline_name else None
             ratio = (
                 f"{l3['stream_bytes']/orr['stream_bytes']:.4f}"
                 if l3 and l3.get("ok") and orr.get("ok")
@@ -1241,7 +1266,7 @@ def render_markdown(report: dict) -> str:
     if rows:
         lines.append(md_table(
             ["case", "variant", "stream B", "pack", "oracle dec",
-             "loly L3/orig"],
+             f"{baseline_label}/orig"],
             rows,
         ))
         lines.append("")
@@ -1280,6 +1305,38 @@ def render_markdown(report: dict) -> str:
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
+
+
+def parse_variant_spec(spec: str):
+    """Parse NAME=ARGS (shell-like option string) into a variant dict."""
+    import shlex
+    if "=" not in spec:
+        raise argparse.ArgumentTypeError(
+            f"variant must be NAME=ARGS: {spec!r}"
+        )
+    name, argstr = spec.split("=", 1)
+    name = name.strip()
+    if not name or not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+        raise argparse.ArgumentTypeError(f"invalid variant name: {name!r}")
+    try:
+        args = shlex.split(argstr)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"invalid variant args: {e}")
+    if not args:
+        raise argparse.ArgumentTypeError(f"empty variant args for {name!r}")
+    return {"name": name, "args": args}
+
+
+def parse_label_spec(spec: str):
+    if "=" not in spec:
+        raise argparse.ArgumentTypeError(
+            f"label must be NAME=LABEL: {spec!r}"
+        )
+    name, label = spec.split("=", 1)
+    name = name.strip()
+    if not name or not label.strip():
+        raise argparse.ArgumentTypeError(f"invalid variant label: {spec!r}")
+    return name.strip(), label.strip()
 
 
 def parse_levels(s: str):
@@ -1322,6 +1379,36 @@ def main(argv=None):
     ap.add_argument(
         "--detect-off-level", type=int, default=3, choices=[1, 2, 3, 4, 5],
         help="level used for the --detect=off variant",
+    )
+    ap.add_argument(
+        "--threads", type=int, default=1,
+        help="--threads value for the level/dt0/ldmf0 baseline variants "
+             "(0 = auto; default 1 keeps the deterministic single-stream "
+             "ratio baseline)",
+    )
+    ap.add_argument(
+        "--ldmf-off-level", type=int, default=3, choices=[0, 1, 2, 3, 4, 5],
+        help="level used for the --ldmf=off variant (0 disables the variant)",
+    )
+    ap.add_argument(
+        "--mt-level", type=int, default=3, choices=[1, 2, 3, 4, 5],
+        help="level used for the multithreaded mtt0/mtt1 variants",
+    )
+    ap.add_argument(
+        "--mt-threads", type=int, default=4,
+        help="thread count for the extra mtt0 and mtt1 variants "
+             "(0 disables both)",
+    )
+    ap.add_argument(
+        "--variant", action="append", type=parse_variant_spec, default=None,
+        metavar="NAME=ARGS",
+        help="explicit loly variant, repeatable; overrides --levels/"
+             "--detect-off-level/--ldmf-off-level/--mt-* when given",
+    )
+    ap.add_argument(
+        "--variant-label", action="append", type=parse_label_spec,
+        default=None, metavar="NAME=LABEL",
+        help="override the display label of a loly variant (repeatable)",
     )
     ap.add_argument(
         "--runs", type=int, default=3,
@@ -1392,30 +1479,81 @@ def main(argv=None):
         ap.error("--runs/--runs-large must be >= 1")
     if args.timeout <= 0:
         ap.error("--timeout must be > 0")
+    if args.threads < 0 or args.threads > 256:
+        ap.error("--threads must be 0..256")
+    if args.mt_threads < 0 or args.mt_threads > 256:
+        ap.error("--mt-threads must be 0..256")
     levels = args.levels
     detect_level = args.detect_off_level
-    loly_variants = []
-    for lvl in levels:
+    ldmf_off_level = args.ldmf_off_level
+    mt_level = args.mt_level
+    mt_threads = args.mt_threads
+    base_threads = args.threads
+    thread_arg = f"--threads={base_threads}"
+    thread_tag = f"t{base_threads}" if base_threads else "auto"
+    if args.variant:
+        loly_variants = [dict(v) for v in args.variant]
+        seen_names = set()
+        for v in loly_variants:
+            if v["name"] in seen_names:
+                ap.error(f"duplicate --variant name: {v['name']}")
+            seen_names.add(v["name"])
+            v.setdefault("label", f"loly {v['name']}")
+            v.setdefault("level", None)
+    else:
+        loly_variants = []
+        for lvl in levels:
+            loly_variants.append(
+                {
+                    "name": f"loly_l{lvl}",
+                    "label": f"loly L{lvl} ({thread_tag})",
+                    "args": [f"--level={lvl}", thread_arg],
+                    "level": lvl,
+                }
+            )
         loly_variants.append(
             {
-                "name": f"loly_l{lvl}",
-                "label": f"loly L{lvl}",
-                "args": [f"--level={lvl}"],
-                "level": lvl,
+                "name": f"loly_l{detect_level}_dt0",
+                "label": f"loly L{detect_level} detect-off ({thread_tag})",
+                "args": [f"--level={detect_level}", "--detect=off", thread_arg],
+                "level": detect_level,
             }
         )
-    if detect_level not in levels:
-        # Keep requested naming predictable: still emit a detect-off variant
-        # at the chosen level even if it was not in --levels.
-        pass
-    loly_variants.append(
-        {
-            "name": f"loly_l{detect_level}_dt0",
-            "label": f"loly L{detect_level} dt0",
-            "args": [f"--level={detect_level}", "--detect=off"],
-            "level": detect_level,
-        }
-    )
+        if ldmf_off_level:
+            loly_variants.append(
+                {
+                    "name": f"loly_l{ldmf_off_level}_ldmf0",
+                    "label": f"loly L{ldmf_off_level} ldmf-off ({thread_tag})",
+                    "args": [f"--level={ldmf_off_level}", "--ldmf=off",
+                             thread_arg],
+                    "level": ldmf_off_level,
+                }
+            )
+        if mt_threads:
+            loly_variants.append(
+                {
+                    "name": f"loly_l{mt_level}_t{mt_threads}",
+                    "label": f"loly L{mt_level} t{mt_threads} mtt0",
+                    "args": [f"--level={mt_level}", f"--threads={mt_threads}"],
+                    "level": mt_level,
+                }
+            )
+            loly_variants.append(
+                {
+                    "name": f"loly_l{mt_level}_mtt1_t{mt_threads}",
+                    "label": f"loly L{mt_level} mtt1 t{mt_threads}",
+                    "args": [f"--level={mt_level}", "--lmode=1",
+                             f"--threads={mt_threads}"],
+                    "level": mt_level,
+                }
+            )
+    label_overrides = dict(args.variant_label or [])
+    for v in loly_variants:
+        if v["name"] in label_overrides:
+            v["label"] = label_overrides[v["name"]]
+    unknown_labels = sorted(set(label_overrides) - {v["name"] for v in loly_variants})
+    if unknown_labels:
+        ap.error(f"--variant-label names unknown variant(s): {', '.join(unknown_labels)}")
 
     loly = Path(args.loly).resolve()
     oracle = Path(args.oracle_sh).resolve()
@@ -1451,6 +1589,10 @@ def main(argv=None):
             "filter": args.filter,
             "levels": levels,
             "detect_off_level": detect_level,
+            "ldmf_off_level": ldmf_off_level,
+            "baseline_threads": base_threads,
+            "mt_level": mt_level,
+            "mt_threads": mt_threads,
             "loly_variants": loly_variants,
             "oracle_variants": ORACLE_VARIANTS,
             "oracle_enabled": args.oracle_enabled,
