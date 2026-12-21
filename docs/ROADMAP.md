@@ -4,6 +4,27 @@ Status: ideas and work items **after** the 0.3.0 release. Nothing here is a comp
 promise; item order/scope can change with Wira's priorities. Only lolz **v22c4b** is in
 scope (older lolz versions are discarded).
 
+## Priority order (Wira, 2026-12-21: easiest first, hardest last)
+
+1. **Quick / low-risk:** container polish (`--clean-temps` stale staging cleanup,
+   per-entry and filter-step progress, filters/excludes), refresh the 35-case benchmark
+   tables for 0.3.0, small docs/CI hygiene.
+2. **Medium:** container metadata policy (timestamps/modes/symlinks), split volumes
+   (`name.lly.001`, …), stdin/stdout streaming, documented public library/API; OSREP v6/CLI
+   modes and more params, `libsrep` driver, filter benchmarks vs ldmf, real Windows SREP
+   test; reproducible/static builds and broader CI/platform coverage.
+3. **Medium-hard (codec tuning):** encoder class 0/extra literal models/exposed
+   model-context knobs, special-model price-optimal selection, detector segmentation/
+   width tuning, further ldmf/level presets; decoder memory/cache tuning and extra
+   fuzz/sanitizer campaigns.
+4. **Hard:** optional container solid/whole-container mode; multithreaded decoder and
+   SIMD/assembly hot paths beyond the 0.3.0 C fast paths; real Windows 7/10/x86 VM matrix
+   and FreeArc/unarc integration tests.
+5. **Hardest / last:** Windows CLS transfer worker (`named events/mappings`),
+   optional 32-bit `cls-lolz.dll` (`ClsMain`), and optional non-v22c4b extensions
+   (separate container/layer or future format version). Reading ytool `.ytp` remains a
+   separate project scope if ever pursued.
+
 ## Completed in 0.3.0 (2026-12-21, WP36–WP40)
 
 - **Live progress bar/details** (`--progress=auto|always|never`, `--no-progress`):
