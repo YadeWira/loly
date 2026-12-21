@@ -12,9 +12,30 @@ License: MIT (see `LICENSE`). Reference binaries are **not** part of this reposi
 
 Status: **0.1.0 (decoder milestone)**. The FreePascal CLI + C codec core can decompress
 and test lolz v22c4b streams (`loly x`, `loly t`) and inspect their headers
-(`loly info`/`list`); compression (`loly a`) and `loly bench` are not implemented yet.
-See [NEWS](NEWS), `docs/CLI.md`, `docs/PROJECT.md` and the reverse-engineering reports in
-`docs/re/`.
+(`loly info`/`list`). In the released 0.1.0, compression (`loly a`) is not implemented;
+on `main`, `loly a` writes valid raw/store streams and the compressing encoder is in
+development. See [NEWS](NEWS), the **[wiki](https://github.com/YadeWira/loly/wiki)**,
+`docs/CLI.md`, `docs/PROJECT.md` and the reverse-engineering reports in `docs/re/`.
+
+## Progress
+
+| Part | Progress |
+|---|---:|
+| **Decoding (lolz v22c4b)** | **100 %** |
+| Encoding (compression) | in progress |
+
+Decoding breakdown (all 100 %): settings header + `mtt0`/`mtt1` framing · adaptive rANS
+entropy layer · LZ core (literals, 16 match classes, `cm=0`/`cm=1`) · detection/special
+models (DXT1/3/5, raw 8/16/24/32, o1/position contexts) · `ldmf` · decode/inspect CLI.
+Verified byte-exact against the original decoder: 112/112 core fixtures, 17/17 large
+fixtures, 100/100 differential fuzz cases, 20/20 DXT probes, and 2,589 malformed mutations
+with 0 violations (ASan/UBSan clean). Known non-reproduced original defects (`-lm1..4`,
+`-rt1`) are rejected cleanly; `-dt0` streams decode exact though the original crashes.
+
+Encoding status: raw/store encoder (`loly a`, type `0x3F`) done and oracle-compatible;
+Python reference encoder (literals + greedy LZ, `cm=0`/`cm=1`, raw fallback) validated;
+C compressing encoder core, special-model detection encoding, `ldmf`, optimal parser and
+multithreading are in progress. Details: [[Progress|wiki Progress]].
 
 ```sh
 make                        # build/loly (FreePascal + C, no external libraries)
