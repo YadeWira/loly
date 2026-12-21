@@ -1,11 +1,14 @@
-# Benchmarks: loly vs original lolz v22c4b (current main, 0.3.0)
+# Benchmarks: loly vs original lolz v22c4b (0.4.0 campaign, 0.3.0 codec)
 
 Reproducible benchmark suite in `tools/bench/` and a fresh measurement
 campaign run on the shared host `pcforum` on 2026-12-21 (UTC) for current
 main at commit `9c3868e4265af3bde61eed70da4b4bdc801cbfe9` (branch
-`wp42-bench`; version `0.3.0`; includes WP38 encoder model-context/ldmf
-improvements, WP39 decoder fast paths, WP40 `.llyc` OSREP/SREP filters and
-filter progress/cancellation commits).  The entire 35-case suite including
+`wp42-bench`; version `0.3.0` pre-release version string; includes WP38
+encoder model-context/ldmf improvements, WP39 decoder fast paths, WP40
+`.llyc` OSREP/SREP filters and filter progress/cancellation commits). The
+codec (encoder/decoder/stream format) is unchanged in the 0.4.0 release, so
+these numbers apply to 0.4.0; the 0.4.0 version bump/rebuild is not a codec
+change.  The entire 35-case suite including
 the original packer/decoder under Wine was re-run with the same corpus,
 levels, variants, run counts, and commands as the historical v0.2.0
 campaign.  Filter benchmarking is separate: see [FILTERS-BENCH.md](FILTERS-BENCH.md).
@@ -130,7 +133,7 @@ streams (26 default/ldmf0 + 6 special-variant streams) decoded byte-exact
 with both `loly x` and the original decoder; all **49/49** original-decoder
 acceptance checks passed; no input was modified.
 
-## Summary: aggregate stream sizes and times (fresh current main)
+## Summary: aggregate stream sizes and times (0.4.0 campaign, measured with 0.3.0 codec)
 
 loly variants over all **35 cases / 14,315,909 input bytes**:
 

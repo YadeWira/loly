@@ -10,11 +10,15 @@ line is **not** reproduced by the modern parser; it is available through the
 native legacy compatibility layer (`loly compat ...` and `argv[0]` aliases,
 § Legacy compatibility).
 
-Status note (0.3.0): the **decoder** core is implemented (`loly_decode` and
-`loly_inspect` in `src/c/`), so `x`, `t`, `info` and `list` work on lolz
-v22c4b streams; 0.3.0 adds folder/container handling, embedded OSREP and
-optional external SREP filters inside `.llyc`, live progress, and decoder/
-encoder tuning (see `docs/CONTAINER.md`, `docs/SREP.md`, progress section
+Status note (0.4.0): the **decoder** core is implemented (`loly_decode`,
+`loly_inspect`, `loly_decode_stream`, `loly_inspect_stream` in `src/c/`), so
+`x`, `t`, `info` and `list` work on lolz v22c4b streams; 0.3.0 added
+folder/container handling (`.llyc` v1/v2), embedded OSREP v7 and optional
+external SREP filters inside `.llyc`, live progress and decoder/encoder
+tuning; 0.4.0 adds opt-in v3 container metadata, split volumes, stdin/stdout
+streaming, OSREP v6 modes, the SREP shared-library driver, entry-selection
+globs, stale staging cleanup and the public library/API (see
+`docs/CONTAINER.md`, `docs/SREP.md`, `docs/API.md`, split/streaming sections
 below). The **encoder** is a compressing encoder (`loly_encode` in
 `src/c/`, port of `tools/ref/lolz_refenc.py`, the WP20 special-model
 prototype and the WP22 optimal-parser prototype): type-0 o1/context chunks

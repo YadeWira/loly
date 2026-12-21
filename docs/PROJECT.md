@@ -26,9 +26,18 @@ Decisions (Wira, 2026-12-20):
   (raw `.lly`/`.loly`/`.lolz` unchanged), encoder ratio tuning, decoder hot-path speedups.
   Folder/directory support, progress reporting and the srep/OSREP pipeline design were
   explicitly requested/agreed with Wira on 2026-12-21.
-- Future ideas/backlog (after 0.3.0): see `docs/ROADMAP.md` (container solid mode/
-  metadata, split volumes, streaming/API, OSREP/SREP refinements, encoder/decoder tuning,
-  CLS Windows, release engineering, optional non-v22c4b extensions).
+- 0.4.0 (2026-12-21): container polish (`--clean-temps` stale staging dirs,
+  `--include`/`--exclude` globs), opt-in `.llyc` v3 metadata (`--metadata=basic|full`),
+  split volumes (`--split=SIZE`, auto `.001` part sets), stdin/stdout streaming pipes,
+  public C/Pascal library package (`docs/API.md`, `make lib`, examples), OSREP v6 modes/
+  params + progress/cancel hooks, SREP shared-library driver (`libsrep.so`/`srep.dll`),
+  refreshed 35-case benchmark campaign and new 34-case filter benchmark,
+  reproducible/static builds and a 5-job CI matrix. Raw v22c4b streams and default v2
+  containers unchanged;
+  decoder remains single-threaded and no solid container mode.
+- Future ideas/backlog (after 0.4.0): see `docs/ROADMAP.md` (solid container mode,
+  encoder/decoder tuning, CLS Windows/VM matrix, verification follow-ups, optional
+  non-v22c4b extensions).
 - File extension policy (Wira, 2026-12-21): loly's default compressed-output extension
   is **`.lly`**; **`.loly`** is also accepted as an alias/input suffix; original **`.lolz`**
   streams remain accepted for decompression/test/inspection. loly does not promise forever

@@ -1,30 +1,78 @@
 # loly roadmap / future ideas
 
-Status: ideas and work items **after** the 0.3.0 release. Nothing here is a compatibility
+Status: ideas and work items **after** the 0.4.0 release. Nothing here is a compatibility
 promise; item order/scope can change with Wira's priorities. Only lolz **v22c4b** is in
-scope (older lolz versions are discarded).
+scope (older lolz versions are discarded; reading ytool `.ytp` containers is discarded /
+not planned).
 
-## Priority order (Wira, 2026-12-21: easiest first, hardest last)
+## Priority order (easiest first, hardest last)
 
-1. **Quick / low-risk:** container polish (`--clean-temps` stale staging cleanup,
-   filters/excludes), refresh the 35-case benchmark tables for 0.3.0, small docs/CI
-   hygiene. (Filter read/hash/pass/decode/sha256 progress and prompt OSREP cancellation
-   landed on main after 0.3.0.)
-2. **Medium:** container metadata policy (timestamps/modes/symlinks), split volumes
-   (`name.lly.001`, …), stdin/stdout streaming, documented public library/API; OSREP v6/CLI
-   modes and more params, `libsrep` driver, filter benchmarks vs ldmf, real Windows SREP
-   test; reproducible/static builds and broader CI/platform coverage.
-3. **Medium-hard (codec tuning):** encoder class 0/extra literal models/exposed
+1. **Verification follow-ups (small):** runtime verification against a real
+   `libsrep.so`/`srep.dll`, filter benchmark on larger/real corpora, real Windows 10/7/x86
+   VM test runs, a first macOS CI run.
+2. **Medium-hard (codec tuning):** encoder class 0/extra literal models/exposed
    model-context knobs, special-model price-optimal selection, detector segmentation/
    width tuning, further ldmf/level presets; decoder memory/cache tuning and extra
    fuzz/sanitizer campaigns.
-4. **Hard:** optional container solid/whole-container mode; multithreaded decoder and
+3. **Hard:** optional container solid/whole-container mode; multithreaded decoder and
    SIMD/assembly hot paths beyond the 0.3.0 C fast paths; real Windows 7/10/x86 VM matrix
    and FreeArc/unarc integration tests.
-5. **Hardest / last:** Windows CLS transfer worker (`named events/mappings`),
-   optional 32-bit `cls-lolz.dll` (`ClsMain`), and optional non-v22c4b extensions
-   (separate container/layer or future format version). Reading ytool `.ytp` containers
-   is discarded / not planned.
+4. **Hardest / last:** Windows CLS transfer worker (`named events/mappings`), optional
+   32-bit `cls-lolz.dll` (`ClsMain`), and optional non-v22c4b extensions (separate
+   container/layer or future format version).
+
+## Completed in 0.4.0 (2026-12-21, WP41–WP48)
+
+- **Container polish (WP41):** `--clean-temps` removes stale `.loly-tmp-<pid>-<seq>`
+  staging directories as well as temp files (lstat/ownership/mtime/dead-PID safety; Windows
+  attribute/reparse handling); repeatable `--include=GLOB`/`--exclude=GLOB` entry selection
+  (case-sensitive full relative path, `*` crosses `/`, `?` one UTF-8 char, literal
+  otherwise; excludes prune subtrees, includes keep ancestors/matching dirs; empty
+  container valid; selection on an unfiltered raw file rejected exit 2).
+- **Benchmarks (WP42):** refreshed 35-case current-main campaign in `docs/BENCHMARKS.md`
+  (245/245 streams exact, 32/32 original decode exact, 49/49 acceptance; aggregate L3
+  24.685%, L5 24.138%, L1 25.618%; decode ~2x faster than v0.2.0; encode timing caveat);
+  new `docs/FILTERS-BENCH.md` + `tools/bench/bench_filters.py` (34 cases raw `.lly` vs
+  OSREP/SREP `.llyc`; filters help repetitive/far-repeat/raw-like generated cases, add
+  overhead on small/text/DXT/random; all roundtrips exact). Measured with the 0.3.0 codec,
+  unchanged in 0.4.0.
+- **OSREP/SREP (WP43 + unreleased 0.3.1):** embedded OSREP 0.0.23 keeps v7/`-m6` default
+  and adds v6 modes `m0..m5`/`mx` plus `minlen`/`block`/`digest`/`stride`/`chain`/
+  `threads`/`seed`/`dup`, strict validation, expected-size/max-output caps, decoder-only
+  decode and progress/cancel hooks; optional SREP shared-library driver
+  (`libsrep.so`/`.so.*`/`.dylib`/`srep.dll`, `srep_run`/`srep_version`), explicit path
+  suffix selection and library-first auto-discovery; real SREP 3.95 Windows (Wine) and
+  3.96 Linux verified, old-version warning and fake libraries verified, real `libsrep`
+  unverified; filter progress/cancellation (`read+hash`, OSREP passes, `unfilter`,
+  `sha256`, `[osrep]`/`[srep]` tags, prompt signal polling) integrated.
+- **Container metadata v3 (WP44):** opt-in `--metadata=basic|full` (default `a` stays
+  byte-identical v2); mtime+ns, rwx/sticky modes, POSIX uid/gid, hardlink groups,
+  validated relative symlinks, `user.*` xattrs; Windows subset; `x --no-metadata`; strict
+  parsing/caps/metadata SHA-256; verified extraction order, hardlink fallback, merge
+  symlink refusal; `list`/`info`/JSON exposure; decoder-only extraction.
+- **Split volumes (WP45):** `a --split=SIZE` (1 KiB..1 TiB, max 100000 parts) writes
+  contiguous `.001`... parts for raw `.lly` and `.llyc` (no base file; concatenation
+  byte-identical; staged atomic publish; no-clobber/`-f` stale higher-part cleanup);
+  automatic `.001` part-set reading with gap/ambiguity/symlink rejection, multi-part
+  container reader and streaming raw decode; decoder-only read support; stdin+split and
+  v3/filters supported; `--split` with `-o -` exit 2; legacy compat does not read splits.
+- **Streaming stdin/stdout and public library/API (WP46):** stdin `-` spooled to a
+  registered temp for `a`/`x`/`t`/`info`/`list`/`bench` with explicit output rules;
+  `-o -` raw stdout with stderr status/stats/progress and strict JSON/container/stdin
+  rejection rules; Windows binary pipes; `a -o -` verifies before emitting, `x -o -`
+  documents partial-prefix behavior; `src/c/loly.h`, `docs/API.md`, `make lib`/
+  `lib-linux-x64-decoder`, static `libloly.a`, C/Pascal examples, `tests/api_smoke.sh`
+  (19 checks), streaming `loly_decode_stream`/`loly_inspect_stream`.
+- **Reproducible/static builds and CI (WP47):** `SOURCE_DATE_EPOCH` (default 1797811200),
+  deterministic flags/FPC `-Xs`/zero PE timestamps, deterministic archives and fixed
+  `SHA256SUMS` order; `static-linux-x64`, `static-linux-x64-decoder`, `static-linux-x86`,
+  `make check_static`; `make check_repro` / `tools/release/check_repro.sh` (all 9 target
+  pairs + release packaging); 5-job CI matrix (Linux x64, Windows x64, Linux/Windows x86
+  decoder, repro-static, macOS best-effort); Windows binaries import only system DLLs.
+- **Release docs (WP48):** 0.4.0 NEWS/README/roadmap/docs/wikis; verification counts on
+  merged main: CLI 503, container 828 (Linux+Wine+decoder-only; ~800 Linux-only), srep
+  521 (516 without decoder-only), api 19, compat 277, decoder 112/112, selftest 91;
+  Wine 10 selftests 91/91 and v3/split roundtrips.
 
 ## Completed in 0.3.0 (2026-12-21, WP36–WP40)
 
@@ -64,27 +112,25 @@ scope (older lolz versions are discarded).
   archives with docs, `SHA256SUMS`; extension default `.lly` (`.loly` alias, `.lolz`
   input supported); Wine verification and CI.
 
-## After 0.3.0
+## After 0.4.0
+
+### Verification follow-ups
+
+- Runtime-test the real SREP shared-library driver (`libsrep.so` / `srep.dll`) against
+  upstream libraries; note that an in-process library call cannot be interrupted mid-call.
+- Benchmark filters on larger/real corpora (current `FILTERS-BENCH.md` is synthetic and
+  small-corpus) and re-run codec/filter benchmarks on a quiet host.
+- Run the Windows 10/7/x86 VM matrix and the macOS CI job for real; re-run the
+  Wine/Windows selftests and roundtrips beyond Wine 10.
 
 ### CLI / container features
 
-- **Container polish**: optional whole-container/solid dedup mode (currently per-entry
-  independent streams only); timestamps/modes/ownership/hardlink/xattrs and symlink
-  policy if wanted; filters/excludes; per-entry progress and incremental filter-step
-  progress; `--clean-temps` coverage for stale staging directories; mixed-filter
-  entries if useful.
-- **Split streams (volumes)**: `loly a --split=SIZE` writing `name.lly.001`, `.002`, …
-  and `x`/`t` auto-reading contiguous parts; concatenated parts are still one valid
-  v22c4b stream (original decoder can read the concatenation). No codec/format change;
-  atomic per-part writes and clean gaps/errors.
-- **Streaming stdin/stdout** and pipes for the modern CLI.
-- **Public library/API** beyond the C ABI: documented C/Pascal library package, examples;
-  later optional codec plugins/integration (FreeArc-ex / zpaq-std / 7-Zip) if wanted.
-- **Dedup pipeline refinements**: expose OSREP v6/CLI modes and more `-m6` parameters;
-  `libsrep.so`/`srep.dll` library driver (in addition to external SREP executable);
-  real Windows SREP driver runtime testing; benchmark ratio/speed vs `ldmf` on larger
-  corpora; optional seed/threads. Reading ytool `.ytp` containers is discarded / not
-  planned.
+- Optional whole-container/solid dedup mode (currently per-entry independent streams
+  only); mixed-filter entries if useful.
+- Metadata extensions beyond v3 (ACLs, special files, absolute/escaping symlink policy,
+  Windows ACL/owner preservation) if wanted.
+- Size/age/content-based entry selection beyond path globs; package-manager manifests
+  for distribution if useful.
 
 ### Encoder optimizations
 
@@ -100,8 +146,8 @@ scope (older lolz versions are discarded).
 - Multithreaded decoding (currently single-threaded) and SIMD/assembly hot-path
   acceleration beyond the 0.3.0 C fast paths; cache/memory tuning for very large
   dictionaries and thread counts.
-- More fuzz/sanitizer campaigns (decoder + encoder, container/filter parsers) and
-  long-run robustness testing.
+- More fuzz/sanitizer campaigns (decoder + encoder, container/filter/metadata/split
+  parsers) and long-run robustness testing.
 
 ### Windows / compatibility
 
@@ -110,23 +156,16 @@ scope (older lolz versions are discarded).
   `cls-lolz.dll` exporting `ClsMain`; tested on Windows 7/10/x86 VMs. Currently the
   native compat layer detects and cleanly rejects this mode.
 - Windows file-mode polish: ACL/owner preservation if needed, long-path handling,
-  Windows VM test matrix, x86/x64 alias packaging.
+  x86/x64 alias packaging, real Windows VM test matrix.
 - Broader FreeArc/unarc integration tests with real Windows tooling.
-
-### Release engineering
-
-- Reproducible/static builds for all targets; platform CI matrix (Linux/Windows, x64/x86);
-  checksums and signature/attestation options.
-- Package-manager/homebrew/apt-style manifests if useful.
 
 ### Optional extensions (non-v22c4b-compatible by design)
 
 If ever wanted, keep them in a **separate container/layer or future format version** so
 raw v22c4b stream compatibility stays intact:
 - integrity/authentication (checksums/signatures; v22c4b itself has no CRC),
-- metadata container (file names, modes, timestamps) — overlaps with the container
-  above,
-- format extensions for newer models/features beyond v22c4b.
+- format extensions for newer models/features beyond v22c4b,
+- signing/attestation options for release artifacts if needed.
 
 ## Explicitly out of scope
 

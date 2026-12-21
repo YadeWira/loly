@@ -1,23 +1,121 @@
 loly NEWS
 =========
 
-0.3.1 (main, unreleased after 0.3.0)
-------------------------------------
+0.4.0 (2026-12-21) — container metadata, split volumes, streams/API, reproducible builds, OSREP v6/SREP library, benchmarks
+---------------------------------------------------------------------------------------------------------------------------
 
-* **OSREP/filter progress and responsive cancellation**: container creation/extraction/
-  verification now reports `filter osrep read+hash NAME`, OSREP encoder passes
-  (`pass 1/3` filter, `2/3` matches, `3/3` blocks) with per-pass bytes/percent/rate/ETA,
-  `unfilter osrep` decode progress, and `unfilter osrep sha256` verification through the
-  existing `--progress` UI (stderr-only, TTY bar or plain lines, `-q`/`--json` unchanged);
-  codec stages of filtered containers carry a default `[osrep]`/`[srep]` tag in every
-  progress line/bar (also in the default TTY `auto` bar).
-  Ctrl+C/SIGINT/TERM/HUP is polled during container read/hash (64 KiB chunks) and at
-  OSREP safe points (256 KiB finder pieces, block boundaries, decode chunks) through new
-  hooks in the vendored OSREP units; cancellation exits 128+sig promptly with no output
-  and temp cleanup. External SREP shows a static filter stage line (driver exposes no
-  internal progress) and keeps killing its child on cancel.
-* Regression tests added to `tests/cli/srep_smoke.sh` (read+hash/filter/pass/unfilter/
-  sha256 progress details and prompt SIGINT cancellation); docs updated.
+Fourth release. Integrates the work merged after 0.3.0 (WP41–WP48; includes the
+unreleased 0.3.1 OSREP progress/cancellation work). Raw `.lly`/`.loly`/`.lolz`
+v22c4b streams remain unchanged; default container writing remains byte-identical
+v2 unless `--metadata=basic|full` is requested.
+
+* **Container polish (WP41)**: `--clean-temps` now removes stale
+  `.loly-tmp-<pid>-<seq>` staging directories as well as temp files (safe
+  lstat/ownership/mtime/dead-PID checks; Windows attribute/reparse-point handling
+  documented, no uid check there). Repeatable `--include=GLOB` / `--exclude=GLOB`
+  container entry selection: case-sensitive full normalized relative path, `*`
+  crosses `/`, `?` matches one UTF-8 character, all other bytes literal; excludes
+  win and prune whole subtrees, includes keep ancestor directories and matching
+  directories, excluded entries are silent; a selection that removes everything
+  writes a valid empty container; entry selection on an unfiltered regular file
+  is a usage error (exit 2). `--include`/`--exclude` are rejected with stdin `-`.
+* **Container metadata v3 (WP44)**: default `loly a` still writes byte-identical
+  v2 containers. `a --metadata=basic` writes v3 with per-file/dir mtime
+  (seconds+nanoseconds) and rwx/sticky mode bits; `a --metadata=full` adds POSIX
+  uid/gid, hardlink groups and `user.*` xattrs where supported, plus validated
+  relative symlinks (lexical containment, no escaping/absolute targets). Windows
+  stores 100ns mtime, read-only-derived mode and NTFS hardlinks, and skips
+  symlinks/owner/xattrs. `x --no-metadata` / `--metadata=none` suppresses
+  applying stored modes/times/owner/xattrs while still materializing files,
+  hardlinks and safe symlinks. Strict v3 manifest parsing with size caps and a
+  metadata SHA-256; extraction verifies content/hardlinks before applying
+  metadata, applies directory modes/mtimes deepest-first, falls back to verified
+  hardlink content copy with per-path SHA-256, and refuses merge-time symlink
+  traversal. `list`/`info`/JSON expose version, policy, features and per-entry
+  metadata; decoder-only builds extract v3 (including split) containers. Scope is
+  metadata, not ACLs/special files/absolute symlinks; 32-bit `time_t` and
+  pre-1970 restores are best-effort with warnings.
+* **Split volumes (WP45)**: `a --split=SIZE` (1 KiB..1 TiB, max 100000 parts)
+  writes contiguous `BASE.001`, `.002`, ... parts (zero-padded to at least 3
+  digits, numeric/lexicographic order) for raw `.lly` and `.llyc` output, with no
+  base file. Concatenation is byte-identical to the unsplit stream or container;
+  staged atomic publishing, no-clobber unless `-f`, and `-f` removes stale
+  higher-numbered regular parts of the same base only. Dry-run/JSON report
+  `split_size`/`split_parts` (and `parts`). `x`/`t`/`info`/`list` auto-read
+  contiguous part sets from the `.001` entry point (rejecting direct `.002`
+  entry, gaps, ambiguous/noncanonical names and symlinks), with a multi-part
+  seekable reader for containers and streaming decode for raw streams;
+  decoder-only builds read split raw streams and containers. `--split` with
+  `-o -` is rejected (exit 2); stdin plus split to a regular base works; legacy
+  `compat` commands do not read split sets; v3 metadata and filters work with
+  split containers.
+* **Streaming stdin/stdout and public API (WP46)**: input `-` is stdin for
+  `a`/`x`/`t`/`info`/`list`/`bench`, spooled to a registered private temp file
+  (system temp; swept by `--clean-temps`) before output checks; cannot be mixed
+  with file inputs/repeats. `a`/`x` with stdin require explicit `-o`/
+  `--output-dir` (default base names `stdin.lly`/`stdin.out`/`stdin`). `-o -` /
+  `--output=-` writes raw stream bytes to stdout for `a`/`x` only; human status,
+  stats, errors and progress go to stderr, `--json` with `-o -` is exit 2, and
+  `info`/`list` reject `-o` but support `info/list --json -`. Container output or
+  extraction to stdout, filters/includes/metadata options with stdin `a`, and
+  split to stdout are rejected (exit 2); container input from stdin works for
+  `t`/`info`/`list`/`x - -o DIR` via spool. `a -o -` verifies before emitting
+  (failures leave stdout empty); `x -o -` decodes directly and late errors may
+  leave a partial decoded prefix (documented). Windows binary pipes use Win32
+  handles directly; broken pipes are reported, SIGPIPE ignored. Public library
+  package: `src/c/loly.h`, `docs/API.md`, `make lib`/`lib-linux-x64`/
+  `lib-linux-x64-decoder`/`lib-decoder` static `libloly.a` (PIC; full and
+  decoder-only subset), `make examples` (C and Pascal demos), `tests/api_smoke.sh`
+  (19 checks), ABI version 2, no stream checksum.
+* **OSREP/SREP refinements (WP43 + unreleased 0.3.1)**: embedded OSREP 0.0.23
+  mode `m6`/v7 default is unchanged, plus v6 modes `m0..m5`/`mx` (suffix
+  spellings canonicalized) and params `minlen`/`block`/`digest`/`stride`/`chain`/
+  `threads`/`seed`/`dup`, strictly validated; decode uses stored metadata with
+  expected-size/max-output caps; decoder-only builds decode both formats; v6
+  loops have progress/cancel hooks. Optional SREP shared-library driver
+  (`libsrep.so`/`.so.*`/`.dylib`/`srep.dll`, exporting `srep_run`/`srep_version`);
+  explicit `--srep-path` suffix chooses library vs executable; auto-discovery
+  prefers libraries next to loly, then executables, then `PATH`; null/temp
+  handles and stderr capture with the same cleanup/size caps. Verified: real
+  SREP 3.95 Windows (`srep.exe` under Wine 10) and 3.96 Linux (`srep64`), old
+  version warning, and test-only fake `.so`/`.dll` libraries (not committed);
+  real `libsrep` remains unverified and an in-process library call cannot be
+  interrupted mid-call. Filter progress/cancellation: container `read+hash`,
+  OSREP encoder passes (`pass 1/3` filter, `2/3` matches, `3/3` blocks; `pass
+  p/1` for v6), `unfilter osrep`, `unfilter osrep sha256`, default `[osrep]`/
+  `[srep]` tags on codec progress lines; SIGINT/TERM/HUP polled during 64 KiB
+  read/hash and OSREP/v6 safe points, exiting 128+sig promptly with cleanup and
+  no output; external SREP static stage line refreshed while waiting.
+* **Reproducible/static builds and CI (WP47)**: `SOURCE_DATE_EPOCH` (default
+  `1797811200`), deterministic C flags, FPC `-Xs`, zero PE timestamps,
+  deterministic archives (`gzip -n`, sorted tar, `zip -X -D` fixed SHA256SUMS
+  order); `make static-linux-x64`, `static-linux-x64-decoder`, `static-linux-x86`
+  and `make check_static`; `make check_repro` / `tools/release/check_repro.sh`
+  and `--release` verify all 9 target pairs and packaging artifacts on the host
+  toolchain; CI runs 5 jobs (Linux x64, Windows x64, Linux/Windows x86 decoder,
+  repro-static, macOS; macOS runner is best-effort/unverified locally). Windows
+  binaries import only system DLLs. Static caveats: glibc `cthreads`/NSS warning
+  and `libsrep` `dlopen` not guaranteed in a static binary.
+* **Benchmarks (WP42)**: `docs/BENCHMARKS.md` refreshed with the current-main
+  35-case campaign (245/245 streams exact, 32/32 original streams decode exact,
+  49/49 original-decoder acceptance; aggregate L3 24.685%, L5 24.138%, L1
+  25.618%; decode ~2x faster than v0.2.0; encode timings subject to host-load
+  caveat). New `docs/FILTERS-BENCH.md` and `tools/bench/bench_filters.py`
+  (34 cases, raw `.lly` vs OSREP/SREP `.llyc`): filters help repetitive near/tiled
+  and far-repeat/raw-like generated cases, add overhead on small fixtures/text/
+  DXT/random, and all 238 case-variant roundtrips were byte-exact. Both campaigns
+  were measured with the 0.3.0 codec, unchanged in 0.4.0.
+* **Verification on merged main**: CLI smoke 503, container smoke 828 (Linux +
+  Wine + decoder-only; ~800 Linux-only), srep smoke 521 (516 without the
+  decoder-only binary; real SREP skipped in the merge suite), api smoke 19,
+  compat 277, decoder 112/112, selftest 91; all six targets built; Wine 10
+  selftests 91/91 and v3 full/split roundtrips; real SREP 3.95/3.96 verified
+  separately in WP43; static/repro verified in WP47; macOS CI not run locally.
+* **Known limits**: no solid/whole-container mode; per-entry independent streams;
+  decoder still single-threaded; Windows verified under Wine 10, not a native
+  Windows VM; real `libsrep` API not runtime-verified; in-process library SREP
+  call not interruptible mid-call; macOS CI best-effort; older lolz versions and
+  `.ytp` containers remain out of scope.
 
 0.3.0 (2026-12-21) — folders, filters, live progress and codec tuning
 ---------------------------------------------------------------------

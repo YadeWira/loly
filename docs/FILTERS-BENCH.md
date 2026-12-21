@@ -3,7 +3,10 @@
 Reproducible benchmark `tools/bench/bench_filters.py` (stdlib-only, Python
 3) comparing the current `loly` encoder without a filter (raw `.lly`) with
 the `.llyc` container filter pipeline (embedded OSREP 0.0.23 and external
-SREP 3.96).  It measures resulting stored bytes/ratio, encode wall time
+SREP 3.96). The campaign was measured with the 0.3.0 codec, which is
+unchanged in 0.4.0; the 0.4.0 additions (OSREP v6 modes, SREP shared-library
+driver, metadata/split) were not part of this measurement and the benchmark
+was not re-run for 0.4.0.  It measures resulting stored bytes/ratio, encode wall time
 (filter + lolz encode), decode wall time (lolz decode + inverse filter +
 publish), `loly t` verification time, and byte-exact round-trip of every
 case.  Full design and CLI rules for filters are in [SREP.md](SREP.md);
@@ -369,9 +372,10 @@ Parameter observations:
   memory, encodes into an output buffer, decodes in memory; `--threads=1`
   was used and `--threads` parallelizes only the inner loly stream stages.
   No solid/multi-file dedup; each file is an independent single-entry
-  container for regular-file inputs; no v6 OSREP streams exposed.  Memory
-  scales with file size (48 MiB tested; larger inputs need proportionally
-  more RAM).
+  container for regular-file inputs; at measurement time (0.3.0 codec) no v6
+  OSREP streams were exposed — 0.4.0 adds v6 `m0..m5`/`mx` modes with the same
+  unchanged codec.  Memory scales with file size (48 MiB tested; larger
+  inputs need proportionally more RAM).
 - **SREP external driver:** one external process per entry encode/decode
   (isolated temp dir, no shell), driver needed at decode too
   (`--srep-path`); version 3.96 used (newer than recommended 3.94; older

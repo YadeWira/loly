@@ -53,7 +53,7 @@ macOS host build (Homebrew; CI job `macos` in `.github/workflows/ci.yml`):
 
 - `brew install fpc gcc` on a macOS runner with Xcode command-line tools;
   `make` builds the host release binary and `./build/loly selftest` runs the
-  same 80 self-checks.  The workflow uses `macos-latest` (an Apple Silicon
+  same 91 self-checks.  The workflow uses `macos-latest` (an Apple Silicon
   runner at the time of writing): this depends on a Homebrew FPC bottle for
   the runner architecture and a matching host target.  The macOS job has not
   been executed in this Linux verification environment; only the host
@@ -614,7 +614,54 @@ to OS glue:
   `lolz_mono_us()` (`clock_gettime` on POSIX / `QueryPerformanceCounter` on
   Windows).  Full builds and their thread/mutex implementation are unchanged.
 
-## Verification: WP47 builds, static, reproducibility, CI (2026-12-21)
+## Verification: 0.4.0 (2026-12-21, merged main)
+
+Environment: host x86_64 Linux (Debian 13), FPC 3.2.2, GCC 14.2, mingw-w64 12.0,
+GNU ld/binutils, local i386 toolchain, Wine 10 (`WINEDEBUG=-all`) for the Windows
+binaries; macOS CI not executed locally.
+
+- **Targets built**: all six normal targets (`linux-x64` full, `windows-x64` full,
+  `linux-x64-decoder`, `windows-x64-decoder`, `linux-x86`, `windows-x86`) and the
+  three static Linux targets (`static-linux-x64` full, `static-linux-x64-decoder`,
+  `static-linux-x86`); decoder-only targets include split-volume reading, v3 metadata
+  extraction and embedded OSREP v7/v6 decode, and refuse encoding (`a`/`bench`/compat
+  pack).
+- **Linux test suites (merged main)**: CLI smoke **503**, container smoke **828**
+  (Linux + Wine + decoder-only; ~800 without the Windows/Wine container checks),
+  srep smoke **521** (516 without the decoder-only binary; real external SREP
+  skipped in the merge suite), api smoke **19**, compat
+  **277**, decoder differential **112/112**, selftest **91**. Container smoke includes
+  v1/v2/v3 metadata, entry-selection globs, split volumes (raw + container + decoder-
+  only), stdin/stdout streams and malformed/symlink/hardlink safety cases.
+- **Windows under Wine 10**: `windows-x64/loly.exe`, `windows-x64-decoder/loly.exe`
+  and `windows-x86/loly.exe` pass `selftest` **91/91** each; v3 `basic`/`full` and
+  split-container roundtrips verified (Linux/Windows interop as documented in the WP44
+  and WP45 sections); Windows x64/x86 binaries import only system DLLs
+  (`kernel32`, `msvcrt`, `oleaut32`, `user32`); PE timestamps are zero. Real Windows
+  VM (7/10/x86) runs remain unperformed; verification is under Wine 10 on Linux.
+- **Static/reproducible builds**: `make check_static` and `make check_repro` /
+  `tools/release/check_repro.sh --all --release` PASS across all **9 target pairs**
+  and release packaging artifacts on the host toolchain (`SOURCE_DATE_EPOCH` default
+  `1797811200`); static binaries are non-PIE ELF executables; see the WP47 section
+  below for hashes and caveats (static glibc `dlopen`/NSS warning; optional
+  `libsrep.so` loading not guaranteed in static binaries).
+- **CI (`.github/workflows/ci.yml`)**: 5 jobs — `linux-x64`, `windows-x64`,
+  `linux-windows-x86-decoder`, `repro-static`, `macos`. The workflow was syntax-
+  checked locally; GitHub runner execution (notably the macOS Homebrew FPC job) is
+  best-effort and unverified locally.
+- **OSREP/SREP verification**: real external SREP executable roundtrips verified
+  separately in WP43 — Windows `srep.exe` SREP 3.95 under Wine 10 with
+  `windows-x64/loly.exe` and Linux SREP 3.96 (`srep64`, **541 checks**); SREP 3.93a
+  warns and passes. Test-only fake `libfakesrep.so`/`libfakesrep.dll` verified shared-
+  library loading/params/error cleanup; real upstream `libsrep.so`/`srep.dll` runtime
+  remains unverified, and an in-process library call cannot be interrupted mid-call.
+  Embedded OSREP v6 modes/params and v7 default verified in WP43; decoder-only builds
+  decode both.
+- **Benchmarks (measured with 0.3.0 codec, unchanged in 0.4.0)**: 35-case campaign
+  (245/245 exact, 32/32 original decode, 49/49 acceptance) and 34-case filter
+  benchmark; see `docs/BENCHMARKS.md` and `docs/FILTERS-BENCH.md`.
+
+## Verification: WP47 builds, static, reproducibility, CI (2026-12-21, pre-release worktree)
 
 Environment: isolated worktree `/tmp/loly-wp47` (branch `wp47-builds-ci`,
 base `e52ba0f`), host x86_64 Linux (Debian 13), FPC 3.2.2
@@ -665,10 +712,12 @@ toolchain at `/mnt/IA_LAB/agentes/loly/toolchain/i386`.
   `linux-x64-decoder`, `windows-x64-decoder`, `linux-x86`, `windows-x86`,
   `static-linux-x64`, `static-linux-x64-decoder`, `static-linux-x86`).
 - **Release smoke (scratch only)**: `tools/release/make_release.sh
-  --no-build --dist /tmp/loly-wp47-release-smoke` (version 0.3.0) produced all
-  six binaries, both archives and `SHA256SUMS`; `sha256sum -c SHA256SUMS`
-  passed for all 8 entries; `/tmp/loly-wp47/dist` was untouched (no release
-  assets created in the repository).  `--no-build` with `--dist` works from
+  --no-build --dist /tmp/loly-wp47-release-smoke` (pre-release version string
+  0.3.0 in that worktree; the 0.4.0 release uses the same staging script with
+  the version bumped at release time) produced all six binaries, both archives
+  and `SHA256SUMS`; `sha256sum -c SHA256SUMS` passed for all 8 entries;
+  `/tmp/loly-wp47/dist` was untouched (no release assets created in the
+  repository).  `--no-build` with `--dist` works from
   two different absolute paths.
 - **CI workflow syntax**: `.github/workflows/ci.yml` parsed successfully with
   PyYAML (`jobs`: `linux-x64`, `windows-x64`, `linux-windows-x86-decoder`,
@@ -688,7 +737,7 @@ toolchain at `/mnt/IA_LAB/agentes/loly/toolchain/i386`.
 | `build/static-linux-x64-decoder/loly` | 2,211,224 | `3cdabbceb286b4a03b0ec3dc6e10fb855cd0f38c3b10c4b0c0797e512df7ffde` |
 | `build/static-linux-x86/loly` | 2,157,456 | `a807e429600b4c6d8ec55052b0e908c673b61e3d09d33ce45a64df745cd1cb8e` |
 
-## Verification: 0.3.0 (2026-12-21, Wine 10)
+## Verification: 0.3.0 (2026-12-21, Wine 10; historical)
 
 Environment: host x86_64 Linux (Debian 13), local i386 toolchain for x86 targets,
 Wine 10 (`WINEDEBUG=-all`) for the Windows binaries, vendored OSREP 0.0.23 under
@@ -742,7 +791,7 @@ Binaries grew versus 0.2.0 because embedded OSREP 0.0.23, container/SHA-256/filt
 code and progress UI are linked into every target (decoder-only builds include OSREP
 decode so filtered containers can be extracted without an encoder).
 
-## Verification: WP43 refinements (2026-12-21, Wine 10)
+## Verification: WP43 refinements (2026-12-21, Wine 10; 0.4.0 wave, pre-release)
 
 Environment: host x86_64 Linux (Debian 13), Wine 10 (`WINEDEBUG=-all`,
 isolated `WINEPREFIX=/tmp/loly-wp43-wine`), local i386 toolchain; vendored
@@ -788,7 +837,7 @@ OSREP 0.0.23 plus its v6 encoder/decoder/dedup units under `contrib/osrep/`.
   `make windows-x86` build cleanly. `build/loly selftest` and
   `build/linux-x64-decoder/loly selftest` -> **67 checks passed, 0 failed**.
 
-## Verification: WP44 container metadata (2026-12-21, Wine 10)
+## Verification: WP44 container metadata (2026-12-21, Wine 10; 0.4.0 wave, pre-release)
 
 Environment: host x86_64 Linux (Debian 13), local i386 toolchain,
 isolated `WINEPREFIX` under `/tmp`, Wine 10 (`WINEDEBUG=-all`).

@@ -1,7 +1,8 @@
 # Optional dedup filters: embedded OSREP and external SREP (WP40)
 
 Status: implementation in the `.llyc` container layer (container version 2,
-0.3.0 release). Raw `.lly`, `.loly` and `.lolz` streams stay unchanged pure
+added in 0.3.0; 0.4.0 adds OSREP v6 modes/params, progress/cancel hooks, the
+SREP shared-library driver and filter progress/cancellation). Raw `.lly`, `.loly` and `.lolz` streams stay unchanged pure
 lolz v22c4b; filters run only inside a `.llyc` container pipeline:
 
 ```
@@ -266,7 +267,7 @@ reported as an error (exit 1) and no output is created.
   published. Driver stderr is captured and the last ~512 characters are
   included in the error message.
 
-## Progress and cancellation (post-0.3.0 main)
+## Progress and cancellation (0.3.1 work integrated in 0.4.0)
 
 - Container creation/extraction/verification reports `filter osrep read+hash`,
   the three OSREP encoder passes (`pass 1/3` filter, `pass 2/3` matches,
@@ -303,8 +304,9 @@ reported as an error (exit 1) and no output is created.
   with the same loly encoder options/threads the container output is
   deterministic (tested by `tests/cli/srep_smoke.sh`). SREP output
   determinism follows the SREP driver/version.
-- Ratio sanity on the small committed fixtures (current 0.3.0 measurements;
-  see [FILTERS-BENCH.md](FILTERS-BENCH.md) for all 28): OSREP adds its `.osr`
+- Ratio sanity on the small committed fixtures (measured with the 0.3.0
+  codec, unchanged in 0.4.0; see [FILTERS-BENCH.md](FILTERS-BENCH.md) for all
+  34 cases / 28 fixtures): OSREP adds its `.osr`
   stream overhead plus container metadata, so on already highly-compressible
   data the filtered container can be larger than an unfiltered `.lly` (e.g.
   `text_16k.bin` fixture: raw L3 4,775 B vs OSREP default 5,189 B / SREP
@@ -323,7 +325,7 @@ reported as an error (exit 1) and no output is created.
 containers on the 28 committed fixture inputs plus 6 deterministic generated
 large cases (48 MiB far repeats, 16 MiB near repeats, 2 MiB text, 8 MiB DXT1-
 like, 8 MiB raw32-like, 8 MiB random; 95,056,261 input bytes total, 7.33 min).
-Summary (2026-12-21, loly 0.3.0, OSREP 0.0.23, SREP 3.96): filters shrank
+Summary (2026-12-21, measured with loly 0.3.0 codec — unchanged in 0.4.0 — OSREP 0.0.23, SREP 3.96): filters shrank
 `gen_near_rep_16m` by ~67% (5,499 B raw L3 -> 1,782-1,859 B), tiled
 `gen_raw_8m` by ~54-61% (2,745 B -> 1,079-1,266 B), and `gen_rep_far_48m`
 (far repeats) by ~4.5-5.3% (277,611 B -> 262,764-265,221 B, raw L1 275,530 B),
@@ -345,7 +347,9 @@ are in [FILTERS-BENCH.md](FILTERS-BENCH.md).
 ## Tests
 
 - `tests/cli/srep_smoke.sh` runs in `make check` without external SREP
-  (**500 checks**): OSREP roundtrips (empty/text/binary/repetitive, m6 params
+  (**500 checks**; **521** on merged 0.4.0 main when the decoder-only binary
+  and library tests are present, **516** without the decoder-only binary, with
+  real external SREP skipped): OSREP roundtrips (empty/text/binary/repetitive, m6 params
   syntax/canonical/determinism, every v6 mode `m0..m5`/`mx`, `mode=m6` =
   default, v6 extra params `stride`/`chain`/`threads`/`seed`/`dup`, params
   syntax/canonical/order/aliases, v6 stream vs metadata mode mismatch

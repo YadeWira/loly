@@ -7,32 +7,35 @@ ProFrager (Krinkels.org, 2016–2018; last public build 2018-12-30), written in
 The original Windows binaries still exist, but their author apparently abandoned the
 project (not confirmed with certainty). `loly` keeps lolz streams **readable and
 writable** on current systems with an independent implementation, and adds a modern CLI,
-a safe legacy-compatibility layer, folders/containers and other tools.
+a safe legacy-compatibility layer, folders/containers, split volumes, streams, filters and
+a public C/Pascal library.
 
 📖 **[Documentation is in the wiki](https://github.com/YadeWira/loly/wiki)** — status,
 format notes, benchmarks, compatibility and roadmap.
 
-> **Status: 0.3.0 — work in progress, not finished or guaranteed stable.**
+> **Status: 0.4.0 — work in progress, not finished or guaranteed stable.**
 > Raw `.lly`/`.loly`/`.lolz` v22c4b streams stay unchanged; loly writes `.lly` by default
 > (`.loly` alias) and still reads original `.lolz` streams. Use at your own risk;
 > keep backups and test on copies.
 
 ## Download
 
-Prebuilt binaries are on the [Releases](https://github.com/YadeWira/loly/releases/tag/v0.3.0)
+Prebuilt binaries are on the [Releases](https://github.com/YadeWira/loly/releases/tag/v0.4.0)
 page (same sources for all targets):
 
 | Platform | Full (encode + decode) | Decoder only (decode + inspect) |
 |---|---|---|
-| Linux x86_64 | `loly-0.3.0-linux-x86_64` | `loly-0.3.0-linux-x86_64-decoder` |
-| Windows x86_64 | `loly-0.3.0-windows-x86_64.exe` | `loly-0.3.0-windows-x86_64-decoder.exe` |
-| Linux x86 (32-bit) | — | `loly-0.3.0-linux-x86-decoder` |
-| Windows x86 (32-bit) | — | `loly-0.3.0-windows-x86-decoder.exe` |
+| Linux x86_64 | `loly-0.4.0-linux-x86_64` | `loly-0.4.0-linux-x86_64-decoder` |
+| Windows x86_64 | `loly-0.4.0-windows-x86_64.exe` | `loly-0.4.0-windows-x86_64-decoder.exe` |
+| Linux x86 (32-bit) | — | `loly-0.4.0-linux-x86-decoder` |
+| Windows x86 (32-bit) | — | `loly-0.4.0-windows-x86-decoder.exe` |
 
-Also on the release: `loly-0.3.0-linux.tar.gz`, `loly-0.3.0-windows.zip` (binaries + docs +
-OSREP license) and `SHA256SUMS`. Decoder-only builds also extract `.llyc` containers,
-including embedded OSREP; they cleanly refuse encoding. On Linux, `chmod +x` the binary
-if needed.
+Also on the release: `loly-0.4.0-linux.tar.gz`, `loly-0.4.0-windows.zip` (binaries + docs +
+OSREP license) and `SHA256SUMS`. Decoder-only builds also extract `.llyc` containers
+(v1/v2/v3), read split volumes and decode embedded OSREP v7/v6; they cleanly refuse
+encoding. On Linux, `chmod +x` the binary if needed. Static Linux builds are available
+from source (`make static-linux-x64`, `make static-linux-x64-decoder`,
+`make static-linux-x86`).
 
 ## Use
 
@@ -41,32 +44,67 @@ loly a data.bin                    # raw v22c4b stream -> data.bin.lly
 loly x data.bin.lly                # decompress; also strips .loly/.lolz
 loly t archive.lolz                # verify without writing
 loly info archive.lolz             # stream header/parameters
-loly a folder                      # folder tree -> folder.llyc container
+loly a folder                      # folder tree -> folder.llyc v2 container
+loly a --metadata=full folder      # v3 container: mtimes/modes/owner/hardlinks/symlinks/xattrs
 loly x -o restored folder.llyc     # extract (verified paths/sizes/SHA-256)
-loly list folder.llyc              # container entries + filter metadata
-loly a --osrep data.bin            # single-entry .llyc with embedded OSREP 0.0.23
-loly a --srep='-m3 -l64' --srep-path=./srep64 folder
-loly a --progress=always -o out.lly dir
+loly a --include='*.log' --exclude='tmp/*' folder   # container entry selection
+loly a --split=100M big.bin        # split raw stream -> big.bin.lly.001, .002, ...
+loly x big.bin.lly.001 -o big.bin  # auto-read contiguous parts from .001
+loly a --osrep data.bin            # single-entry .llyc with embedded OSREP 0.0.23 (v7/-m6)
+loly a --osrep=mode=m3,minlen=8,block=64K,digest=on folder  # OSREP v6 mode
+loly a --srep='-m3 -l64' --srep-path=./srep64 folder        # SREP executable
+loly a --srep --srep-path=/opt/srep/libsrep.so folder       # SREP shared library
+cat input.bin | loly a --level=1 - -o - > stream.lly        # stdin/stdout pipes
+loly x - -o - < stream.lly > output.bin
 ```
 
-- **Folders / `.llyc` containers (0.3.0):** relative UTF-8 paths, empty directories,
-  per-entry independent v22c4b streams, manifest sizes/SHA-256/manifest hash, safe-path
-  validation, symlink/special-file skip warnings, atomic staging extraction, merge/`-f`,
-  dry-run, JSON/stats/max-output/threads. See [`docs/CONTAINER.md`](docs/CONTAINER.md).
+- **Folders / `.llyc` containers (0.3.0, v3 metadata and split in 0.4.0):** relative UTF-8
+  paths, empty directories, per-entry independent v22c4b streams, manifest
+  sizes/SHA-256/manifest hash, safe-path validation, symlink/special-file skip warnings,
+  atomic staging extraction, merge/`-f`, dry-run, JSON/stats/max-output/threads.
+  `--metadata=basic|full` writes opt-in **v3** containers (mtime+ns, rwx/sticky bits,
+  POSIX uid/gid, hardlinks, validated relative symlinks, `user.*` xattrs; Windows
+  subset); `x --no-metadata`/`--metadata=none` suppresses applying metadata.
+  `--clean-temps` removes stale `.loly-tmp-<pid>-<seq>` files and staging directories.
+  See [`docs/CONTAINER.md`](docs/CONTAINER.md).
+- **Split volumes (0.4.0):** `a --split=SIZE` (1 KiB..1 TiB, max 100000 parts) writes
+  contiguous `BASE.001`, `.002`, ... parts for raw `.lly` and `.llyc` output (no base
+  file; concatenation byte-identical to unsplit output, still valid v22c4b/container).
+  `x`/`t`/`info`/`list` auto-read part sets from `.001` (gaps/ambiguous names/symlinks
+  rejected; decoder-only builds read split input too).
+- **Streaming stdin/stdout (0.4.0):** `-` is stdin (spooled to a registered temp) for
+  `a`/`x`/`t`/`info`/`list`/`bench`; `-o -` writes raw stream bytes to stdout for `a`/`x`
+  with status/stats/progress on stderr (`--json` with `-o -` is exit 2; `x -o -` may leave
+  a partial decoded prefix on late errors; `a -o -` verifies before emitting). Container
+  output/extraction to stdout and filters/includes/metadata with stdin `a` are rejected
+  (exit 2); container input from stdin works via spool for `t`/`info`/`list`/`x - -o DIR`.
 - **Dedup filters inside containers only:** embedded MIT **OSREP 0.0.23** (`--osrep[=PARAMS]`,
-  v7/`-m6`, in-process, full and decoder-only builds) and optional external **SREP**
-  (`--srep[=PARAMS]`, `--srep-path`; driver not bundled, 3.94+ recommended). Raw streams
-  never contain filters. See [`docs/SREP.md`](docs/SREP.md).
-- **Live progress (0.3.0, extended on main):** `--progress=auto|always|never` /
-  `--no-progress`; TTY ASCII bar or plain periodic lines on redirected stderr (`a`, `x`,
+  v7/`-m6` default plus v6 `m0..m5`/`mx`, in-process, full and decoder-only builds) and
+  optional external **SREP** executable or shared library (`libsrep.so`/`srep.dll`,
+  `srep_run`/`srep_version`) via `--srep[=PARAMS]`, `--srep-path` (driver not bundled,
+  3.94+ recommended). Raw streams never contain filters. See [`docs/SREP.md`](docs/SREP.md).
+- **Live progress and cancellation (0.3.0, extended in 0.4.0):** `--progress=auto|always|never`
+  / `--no-progress`; TTY ASCII bar or plain periodic lines on redirected stderr (`a`, `x`,
   `t`, `bench`), never mixed into `--json` stdout. Filtered containers add
-  `filter osrep read+hash`, OSREP `pass 1/3..3/3`, `unfilter osrep` and `unfilter osrep
-  sha256` stages (codec stages are tagged `[osrep]`/`[srep]` by default); Ctrl+C is
-  polled during read/hash and at OSREP safe points and exits 128+sig promptly with clean
-  temp removal.
+  `filter osrep read+hash`, OSREP `pass 1/3..3/3` (and `p/1` for v6), `unfilter osrep` and
+  `unfilter osrep sha256` stages (codec stages tagged `[osrep]`/`[srep]` by default);
+  Ctrl+C/SIGINT/TERM/HUP is polled during read/hash and at OSREP/v6 safe points and exits
+  128+sig promptly with clean temp removal. External SREP shows a refreshed static stage
+  line.
+- **Public library/API (0.4.0):** `src/c/loly.h`, [`docs/API.md`](docs/API.md); static
+  `libloly.a` via `make lib`/`lib-linux-x64` (full) or `make lib-linux-x64-decoder`
+  (decoder-only), C/Pascal demos via `make examples`, ABI version 2, plus sequential
+  `loly_decode_stream`/`loly_inspect_stream` for split/streamed raw input. CLI containers
+  and filters are a CLI layer, not part of the C API; raw streams have no checksum.
+- **Reproducible/static builds (0.4.0):** `SOURCE_DATE_EPOCH` (default `1797811200`),
+  deterministic C/FPC flags, zero PE timestamps, deterministic archives/`SHA256SUMS`;
+  `make static-linux-x64`, `static-linux-x64-decoder`, `static-linux-x86`,
+  `make check_static`; `make check_repro` / `tools/release/check_repro.sh` (all 9 target
+  pairs + `--release` packaging).
 - **Legacy compatibility:** `loly compat pack|unpack ...` and `argv[0]` aliases
   (`lolz_x64.exe`, `cls-lolz_x64.exe`, `cls-lolz_x86.exe`) accept the original option
-  grammar, `CLS.ini` and `arc.ini`/FreeArc command forms. See [`docs/compat.md`](docs/compat.md).
+  grammar, `CLS.ini` and `arc.ini`/FreeArc command forms (legacy commands do not read
+  split sets). See [`docs/compat.md`](docs/compat.md).
 - **Formats and safety:** content-based detection (extension only affects default output
   naming, except writing raw `.lly` vs container `.llyc`); no overwrite without `-f`;
   atomic writes; `--max-output`; clean errors on malformed input; original decoder
@@ -79,9 +117,14 @@ Full CLI reference and examples: [`docs/CLI.md`](docs/CLI.md).
 ```sh
 make                               # Linux x64 full -> build/loly
 make debug                         # debug build with FPC range/overflow/stack checks
-make check                         # CLI + container + srep smoke suites
+make check                         # CLI + container + srep + API smoke suites
+make lib                           # static C library -> build/lib-linux-x64/libloly.a
+make examples                      # C/Pascal API demos
 make windows-x64                   # Windows x64 full -> build/windows-x64/loly.exe
 make linux-x86 windows-x86 linux-x64-decoder windows-x64-decoder  # decoder-only
+make static-linux-x64 static-linux-x64-decoder static-linux-x86   # static Linux builds
+make check_static                  # static build verification
+make check_repro                   # reproducible-build check (two paths)
 tools/release/make_release.sh      # stage six binaries, archives, SHA256SUMS in dist/
 tests/run_diff.sh -- tests/decoders/loly.sh   # 112 decoder fixtures vs oracle outputs
 ```
@@ -96,29 +139,34 @@ units + mingw-w64; x86 decoder-only builds need the local i386 toolchain helper
 | Part | State |
 |---|---|
 | Decoder (lolz v22c4b) | **100 %** — 112/112 core fixtures, 17/17 large, 100/100 differential fuzz, 20/20 DXT probes, 2,589 mutations 0 violations; ASan/UBSan clean |
-| Encoder (lolz v22c4b) | **Valid streams**, not byte-identical to lolz; greedy/lazy/optimal parsing, levels 1–5, detection/DXT/raw/o1 models, ldmf, `mtt0`/`mtt1` multithreading; 0.3.0 corpus ratio **0.18524** (quick oracle 0.70851), 0 regressions |
-| Decoder speed (0.3.0) | Hot paths rANS/LZ/ring/output, guarded SSE2 + scalar fallback; byte-identical, ~2.3×–4.4× faster large-stream decode in host measurements |
-| Folders / container / filters | `.llyc` v2 (v1 readable), folder support, embedded OSREP + external SREP; **206** CLI + **279** container + **296** srep checks (337 with local SREP 3.93a), selftest 67 |
-| Compatibility / platforms | Native compat **277/277**; six targets build; Windows verified under Wine 10 (selftests 67/67, container/OSREP roundtrips); CI green |
+| Encoder (lolz v22c4b) | **Valid streams**, not byte-identical to lolz; greedy/lazy/optimal parsing, levels 1–5, detection/DXT/raw/o1 models, ldmf, `mtt0`/`mtt1` multithreading; 0.3.0 corpus ratio **0.18524** (quick oracle 0.70851), 0 regressions; codec unchanged in 0.4.0 |
+| Decoder speed (0.3.0) | Hot paths rANS/LZ/ring/output, guarded SSE2 + scalar fallback; byte-identical, ~2.3×–4.4× faster large-stream decode in host measurements (~2× faster than v0.2.0 in the refreshed 35-case campaign) |
+| Containers / filters / streams | `.llyc` v1/v2/v3, split volumes, stdin/stdout pipes, embedded OSREP v7/v6, SREP executable + shared-library driver, public C/Pascal API; **503** CLI + **828** container (Linux+Wine+decoder-only; ~800 Linux-only) + **521** srep (516 without decoder-only) + **19** API checks, selftest **91** |
+| Compatibility / platforms | Native compat **277/277**; **112/112** decoder fixtures; six build targets + three static Linux builds; repro check PASS (9 target pairs + packaging); Wine 10 selftests **91/91** and v3/split roundtrips; CI 5 jobs (Linux x64, Windows x64, Linux/Windows x86 decoder, repro-static, macOS best-effort); real SREP 3.95 Windows (Wine) / 3.96 Linux verified separately |
+| Benchmarks | `docs/BENCHMARKS.md` refreshed current-main 35-case campaign (245/245 exact, 32/32 original decode, 49/49 acceptance; aggregate L3 24.685%, L5 24.138%, L1 25.618%); `docs/FILTERS-BENCH.md` 34-case raw vs filtered comparison; both measured with 0.3.0 codec (unchanged in 0.4.0) |
 
-Known 0.3.0 limits: containers are per-entry (no solid mode/timestamps/modes/symlinks/split
-volumes yet); OSREP exposes only `-m6`/v7; SREP is external-executable only (no
-`libsrep.so`/`.dll`, no real Windows SREP runtime test yet; external SREP has no internal
-progress; decoder is still single-threaded; older lolz versions (`v21a7`, `v22b8o`, …)
-are out of scope.
+Known 0.4.0 limits: no solid/whole-container mode (per-entry independent streams); decoder
+still single-threaded; Windows verified under Wine 10, not a native Windows VM; real
+`libsrep.so`/`srep.dll` API not runtime-verified (test-only fake libraries loaded; real
+SREP executable verified); in-process library SREP call cannot be interrupted mid-call;
+macOS CI is best-effort and unverified locally; older lolz versions (`v21a7`, `v22b8o`, …)
+and `.ytp` containers are out of scope.
 
 ## Documentation
 
 | Document | Contents |
 |---|---|
 | [Wiki](https://github.com/YadeWira/loly/wiki) | Progress, format, using loly, container/filters, testing, benchmarks, compatibility, roadmap |
-| [`docs/CLI.md`](docs/CLI.md) | Modern CLI specification: commands, switches, outputs, JSON, exit codes |
-| [`docs/CONTAINER.md`](docs/CONTAINER.md) | `.llyc` v1/v2 format, safety rules, limits |
-| [`docs/SREP.md`](docs/SREP.md) | OSREP embedded / SREP external dedup pipeline |
-| [`docs/PLATFORMS.md`](docs/PLATFORMS.md) | Build targets, toolchains, Wine verification, limits |
+| [`docs/CLI.md`](docs/CLI.md) | Modern CLI specification: commands, switches, streams, split, outputs, JSON, exit codes |
+| [`docs/CONTAINER.md`](docs/CONTAINER.md) | `.llyc` v1/v2/v3 format, metadata, split volumes, safety rules, limits |
+| [`docs/SREP.md`](docs/SREP.md) | OSREP embedded (v7/v6) / SREP executable+library dedup pipeline |
+| [`docs/API.md`](docs/API.md) | Public C/Pascal library API, streaming inspector/decoder, examples, limits |
+| [`docs/PLATFORMS.md`](docs/PLATFORMS.md) | Build targets, static/repro builds, CI matrix, Wine verification, limits |
+| [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) | Current 35-case benchmark campaign (measured with 0.3.0 codec) and methodology |
+| [`docs/FILTERS-BENCH.md`](docs/FILTERS-BENCH.md) | Raw `.lly` vs OSREP/SREP `.llyc` 34-case filter benchmark |
 | [`docs/compat.md`](docs/compat.md) | Legacy CLI, `CLS.ini`/FreeArc mapping, CLS protocol status |
-| [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) | Benchmark methodology and v0.2.0 tables |
-| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Future work after 0.3.0 |
+| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Completed 0.4.0 items and future work after 0.4.0 |
+| [`docs/PROJECT.md`](docs/PROJECT.md) | Project context, decisions and policy |
 | [`docs/re/`](docs/re/) | Reverse-engineering reports and format notes |
 | [`NEWS`](NEWS) | Release history |
 

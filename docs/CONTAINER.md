@@ -1,7 +1,8 @@
 # loly container (`.llyc`), folder support and dedup filters
 
-Status: container versions 1–3 (0.3.0 release WP37 + WP40; WP44 adds the
-opt-in version 3 metadata policy). This is a separate, versioned container
+Status: container versions 1–3 (0.3.0 release WP37 + WP40; 0.4.0 adds WP41
+entry-selection globs/stale-staging cleanup, WP44 opt-in version 3 metadata
+policy and WP45 split volumes). This is a separate, versioned container
 format for multiple files and directories with an optional per-container
 dedup filter layer and optional metadata; it does **not** change the raw
 lolz v22c4b stream format or the existing `.lly` / `.loly` / `.lolz`

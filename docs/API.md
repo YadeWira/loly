@@ -29,10 +29,12 @@ build matrix in `docs/PLATFORMS.md`.
   `loly_dec.h`). The FreePascal mirror is `LOLY_ABI_VERSION = 2` in
   `src/fpc/loly_capi.pas`.
 - **Codec version string**: `loly_codec_version()` returns a static string
-  (`"0.3.0"` for this tree); `loly_codec_capabilities()` returns a bitmask of
+  (`"0.4.0"` for this tree); `loly_codec_capabilities()` returns a bitmask of
   `LOLY_CAP_DECODE | LOLY_CAP_ENCODE | LOLY_CAP_INSPECT` (`7` in the full
   library, `5` in decoder-only builds). Stream format version is 22 (lolz
-  v22c4b).
+  v22c4b). The C API covers raw v22c4b streams only; `.llyc` containers
+  (v1/v2/v3 metadata, split volumes) and OSREP/SREP filters are CLI-layer
+  features documented in `docs/CONTAINER.md` and `docs/SREP.md`.
 - **Designated stable API**:
   - C: the types, constants and functions declared in `src/c/loly_dec.h`
     (included by `src/c/loly.h`), built into `libloly.a`.
@@ -250,10 +252,12 @@ loly_status_t loly_decode_stream(loly_stream_read_fn read_fn,
 ```
 
 Sequential-input counterpart of `loly_decode` for raw v22c4b streams (used by
-the CLI for split volumes). It consumes bytes only through `read_fn` in one
-pass, never requires seekability, and does not load the whole stream into
-memory (per-record/per-chunk buffers only; still bounded by the format's
-record/header sizes and `max_output`). Output, verification, error, stats,
+the CLI for split volumes: the caller chains contiguous `.001`, `.002`, ...
+part files inside `read_fn`; container v2/v3 and split-container reading is a
+CLI-layer feature, `docs/CONTAINER.md`). It consumes bytes only through
+`read_fn` in one pass, never requires seekability, and does not load the whole
+stream into memory (per-record/per-chunk buffers only; still bounded by the
+format's record/header sizes and `max_output`). Output, verification, error, stats,
 progress and cancellation semantics are identical to `loly_decode`: same
 `loly_sink_t`/`loly_dec_options_t` option validation and `LOLY_DEC_F_TEST_ONLY`
 behavior, same `max_output` cap, and the same `LOLY_ERR_FILE` for malformed/
@@ -526,9 +530,9 @@ end;
   `LOLY_DEC_F_TEST_ONLY`, malformed-input and missing-sink error contracts.
   Built by `make examples` (`build/examples/loly_c_api_demo`).
 - `examples/loly_pascal_demo.pas` — the same roundtrip through `loly_capi`.
-- `tests/api_smoke.sh` (run by `make check`) verifies the archive contents
-  (full vs decoder-only), runs and recompiles the C example with strict
-  warnings, compiles/runs a decoder-only C probe against
+- `tests/api_smoke.sh` (run by `make check`, **19 checks** in 0.4.0) verifies
+  the archive contents (full vs decoder-only), runs and recompiles the C
+  example with strict warnings, compiles/runs a decoder-only C probe against
   `lib-linux-x64-decoder/libloly.a`, and compiles/runs the Pascal example
   against the public units and C objects. It reports a check count like the
   CLI smoke scripts.
