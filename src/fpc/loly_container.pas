@@ -107,6 +107,13 @@ type
 
 function IsContainerMagic(const header: string): Boolean;
 function ValidateContainerPath(const name: string; out errMsg: string): Boolean;
+{ Container entry-selection globs (--include/--exclude): case-sensitive,
+  full normalized relative paths with '/' separators.  '*' matches any
+  sequence of characters including '/', '?' matches one UTF-8 character,
+  every other byte is literal.  ValidateGlobPattern rejects an empty pattern
+  or one containing NUL. }
+function ValidateGlobPattern(const pattern: string; out errMsg: string): Boolean;
+function GlobMatch(const pattern, path: string): Boolean;
 function ReadExactAtFd(fd: cint; offset, len: QWord; out data: string;
   out errMsg: string): Boolean;
 function ReadContainerAtFd(fd: cint; fileSize: QWord; out cont: TContainer;
@@ -243,6 +250,87 @@ begin
     end;
   end;
   Result := True;
+end;
+
+function ValidateGlobPattern(const pattern: string; out errMsg: string): Boolean;
+var
+  i: Integer;
+begin
+  Result := False;
+  errMsg := '';
+  if pattern = '' then
+  begin
+    errMsg := 'empty glob pattern';
+    Exit;
+  end;
+  for i := 1 to Length(pattern) do
+    if pattern[i] = #0 then
+    begin
+      errMsg := 'glob pattern contains NUL';
+      Exit;
+    end;
+  Result := True;
+end;
+
+function Utf8NextPos(const s: string; pos: SizeInt): SizeInt;
+var
+  b: Byte;
+  n: SizeInt;
+begin
+  if (pos < 1) or (pos > Length(s)) then Exit(Length(s) + 1);
+  b := Ord(s[pos]);
+  if b < $80 then
+    n := 1
+  else if (b and $E0) = $C0 then
+    n := 2
+  else if (b and $F0) = $E0 then
+    n := 3
+  else if (b and $F8) = $F0 then
+    n := 4
+  else
+    n := 1;
+  Result := pos + n;
+  if Result > Length(s) + 1 then Result := Length(s) + 1;
+end;
+
+function GlobMatch(const pattern, path: string): Boolean;
+var
+  pi, si, starP, starS: SizeInt;
+begin
+  pi := 1;
+  si := 1;
+  starP := 0;
+  starS := 0;
+  while si <= Length(path) do
+  begin
+    if (pi <= Length(pattern)) and (pattern[pi] = '?') then
+    begin
+      Inc(pi);
+      si := Utf8NextPos(path, si);
+    end
+    else if (pi <= Length(pattern)) and (pattern[pi] <> '*') and
+            (pattern[pi] = path[si]) then
+    begin
+      Inc(pi);
+      Inc(si);
+    end
+    else if (pi <= Length(pattern)) and (pattern[pi] = '*') then
+    begin
+      starP := pi;
+      Inc(pi);
+      starS := si;
+    end
+    else if starP <> 0 then
+    begin
+      pi := starP + 1;
+      starS := Utf8NextPos(path, starS);
+      si := starS;
+    end
+    else
+      Exit(False);
+  end;
+  while (pi <= Length(pattern)) and (pattern[pi] = '*') do Inc(pi);
+  Result := pi > Length(pattern);
 end;
 
 function ReadExactAtFd(fd: cint; offset, len: QWord; out data: string;

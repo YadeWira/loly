@@ -691,6 +691,226 @@ done
 expect_dir "$WORK/v1-tree-extract/empty-dir" "x converted v1 empty dir"
 expect_no_temps "$WORK" "x converted v1 tree"
 
+
+# --- container entry selection (--include/--exclude) -----------------------
+SEL="$WORK/select"
+mkdir -p "$SEL/tree/sub/deep" "$SEL/tree/docs" "$SEL/tree/empty-keep" \
+         "$SEL/tree/empty-drop"
+printf 'keep\n' > "$SEL/tree/keep.txt"
+printf 'log\n' > "$SEL/tree/skip.log"
+printf 'a\n' > "$SEL/tree/sub/a.txt"
+printf 'tmp\n' > "$SEL/tree/sub/b.tmp"
+printf 'c\n' > "$SEL/tree/sub/deep/c.log"
+printf 'd\n' > "$SEL/tree/sub/deep/d.txt"
+printf 'doc\n' > "$SEL/tree/docs/readme.md"
+printf 'raw\n' > "$SEL/raw.txt"
+
+# include: only matching files; ancestor directories kept; * crosses '/'
+in_dir "$SEL" a -o inc-txt.llyc --include='*.txt' tree
+expect_rc 0 "include *.txt"
+expect_stdout_has "(container: 5 entries)" "include *.txt entry count"
+expect_stdout_has "0 warning(s)" "include *.txt no warnings"
+run list "$SEL/inc-txt.llyc"
+expect_rc 0 "list include *.txt"
+expect_stdout_has "5 entries (3 files, 2 directories)" "include *.txt counts"
+expect_stdout_has "  d  sub/" "include ancestor dir sub"
+expect_stdout_has "  d  sub/deep/" "include ancestor dir sub/deep"
+expect_stdout_has "keep.txt" "include root match"
+expect_stdout_has "sub/a.txt" "include nested match"
+expect_stdout_has "sub/deep/d.txt" "include star crosses slash"
+expect_stdout_lacks "skip.log" "include drops *.log"
+expect_stdout_lacks "b.tmp" "include drops *.tmp"
+expect_stdout_lacks "docs" "include drops non-matching dir"
+expect_stdout_lacks "empty-keep" "include drops non-matching empty dir"
+run x -q -o "$SEL/inc-out" "$SEL/inc-txt.llyc"
+expect_rc 0 "extract include selection"
+expect_file_content "$SEL/inc-out/keep.txt" "keep" "include extracted content"
+expect_dir "$SEL/inc-out/sub/deep" "include extracted ancestor dir"
+expect_absent "$SEL/inc-out/skip.log" "include skipped file absent"
+expect_absent "$SEL/inc-out/docs" "include skipped dir absent"
+expect_no_temps "$SEL" "include extraction"
+
+# multiple includes are OR; space-separated option value and '?' wildcard
+in_dir "$SEL" a -q -o multi-inc.llyc --include 'docs/*' --include 'sub/?.tmp' tree
+expect_rc 0 "multiple include OR"
+run list --json "$SEL/multi-inc.llyc"
+expect_rc 0 "list multiple include json"
+json_check "$OUT" "list multiple include json"
+expect_stdout_has '"entry_count":4' "multiple include entry count"
+expect_stdout_has '"file_count":2' "multiple include file count"
+expect_stdout_has '"dir_count":2' "multiple include dir count"
+expect_stdout_has '"path":"docs/readme.md"' "multiple include docs file"
+expect_stdout_has '"path":"sub/b.tmp"' "multiple include ? wildcard"
+expect_stdout_lacks "sub/deep" "multiple include drops non-matching subtree"
+expect_stdout_lacks "empty-keep" "multiple include drops empty dir"
+
+# exclude wins over include and prunes the excluded directory subtree
+in_dir "$SEL" a -q -o prune.llyc --include='sub/*' --exclude='sub/deep' tree
+expect_rc 0 "exclude wins and prunes dir"
+run list "$SEL/prune.llyc"
+expect_rc 0 "list exclude prune"
+expect_stdout_has "3 entries (2 files, 1 directories)" "exclude prune counts"
+expect_stdout_has "sub/a.txt" "exclude keeps unpruned file"
+expect_stdout_has "sub/b.tmp" "exclude keeps unpruned tmp"
+expect_stdout_lacks "sub/deep" "exclude pruned dir entry"
+expect_stdout_lacks "c.log" "exclude pruned subtree file"
+expect_stdout_lacks "d.txt" "exclude pruned subtree file 2"
+
+# exclude only: all non-excluded entries (including empty dirs) stay
+in_dir "$SEL" a -q -o ex-log.llyc --exclude='*.log' tree
+expect_rc 0 "exclude only"
+run list "$SEL/ex-log.llyc"
+expect_rc 0 "list exclude only"
+expect_stdout_has "10 entries (5 files, 5 directories)" "exclude only counts"
+expect_stdout_lacks "skip.log" "exclude only drops root log"
+expect_stdout_lacks "c.log" "exclude only drops nested log"
+expect_stdout_has "  d  empty-drop/" "exclude only keeps empty dir"
+
+# include matching an empty directory preserves it
+in_dir "$SEL" a -q -o empty-match.llyc --include='empty-keep' tree
+expect_rc 0 "include matching empty dir"
+run list "$SEL/empty-match.llyc"
+expect_rc 0 "list include empty dir"
+expect_stdout_has "1 entries (0 files, 1 directories)" "include empty dir counts"
+expect_stdout_has "  d  empty-keep/" "include empty dir entry"
+expect_stdout_lacks "empty-drop" "include empty dir drops other"
+expect_stdout_lacks "keep.txt" "include empty dir drops files"
+
+# include matching a non-empty directory keeps the dir but not its file
+in_dir "$SEL" a -q -o docs-dir.llyc --include='docs' tree
+expect_rc 0 "include matching non-empty dir"
+run list "$SEL/docs-dir.llyc"
+expect_rc 0 "list include dir only"
+expect_stdout_has "1 entries (0 files, 1 directories)" "include dir only counts"
+expect_stdout_has "  d  docs/" "include dir only entry"
+expect_stdout_lacks "readme.md" "include dir only drops file"
+
+# exclude '*' / include with no match -> valid empty container
+in_dir "$SEL" a -q -o ex-all.llyc --exclude='*' tree
+expect_rc 0 "exclude everything"
+run list "$SEL/ex-all.llyc"
+expect_rc 0 "list exclude everything"
+expect_stdout_has "0 entries (0 files, 0 directories)" "exclude everything empty"
+in_dir "$SEL" a -q -o no-match.llyc --include='*.nomatch' tree
+expect_rc 0 "include no match"
+run list "$SEL/no-match.llyc"
+expect_rc 0 "list include no match"
+expect_stdout_has "0 entries (0 files, 0 directories)" "include no match empty"
+run t "$SEL/no-match.llyc"
+expect_rc 0 "t empty selection container"
+expect_stdout_has "no-match.llyc: OK  0 B decoded  (container: 0 entries)" "t empty selection output"
+run x -o "$SEL/no-match-out" "$SEL/no-match.llyc"
+expect_rc 0 "x empty selection container"
+expect_dir "$SEL/no-match-out" "x empty selection creates dir"
+expect_absent "$SEL/no-match-out/keep.txt" "x empty selection has no files"
+expect_no_temps "$SEL" "empty selection extraction"
+
+# dry-run reports selected counts and creates no output
+in_dir "$SEL" a -n --json -o dry-sel.llyc --include='*.txt' tree
+expect_rc 0 "dry-run include"
+json_check "$OUT" "dry-run include json"
+expect_stdout_has '"entry_count":5' "dry-run include entries"
+expect_stdout_has '"file_count":3' "dry-run include files"
+expect_stdout_has '"dir_count":2' "dry-run include dirs"
+expect_absent "$SEL/dry-sel.llyc" "dry-run include no output"
+
+# filtered regular file -> single-entry container, selection applies to entry
+in_dir "$SEL" a -q --osrep --include='raw.txt' -o single-match.llyc raw.txt
+expect_rc 0 "filtered single include match"
+run list "$SEL/single-match.llyc"
+expect_rc 0 "list filtered single include"
+expect_stdout_has "1 entries (1 files, 0 directories), filter osrep" "single include counts"
+expect_stdout_has "raw.txt" "single include entry"
+run t "$SEL/single-match.llyc"
+expect_rc 0 "t filtered single include"
+in_dir "$SEL" a -q --osrep --exclude='raw.txt' -o single-empty.llyc raw.txt
+expect_rc 0 "filtered single exclude empty"
+run list "$SEL/single-empty.llyc"
+expect_rc 0 "list filtered single empty"
+expect_stdout_has "0 entries (0 files, 0 directories), filter osrep" "single exclude empty counts"
+run t "$SEL/single-empty.llyc"
+expect_rc 0 "t filtered single empty"
+
+# unfiltered regular file with include/exclude is a usage error, no output
+in_dir "$SEL" a --include='*.txt' -o rawbad.lly raw.txt
+expect_rc 2 "selection raw input rejected"
+expect_stderr_has "--include/--exclude" "selection raw input message"
+expect_absent "$SEL/rawbad.lly" "selection raw input no output"
+in_dir "$SEL" a --exclude='*.log' -o rawbad2.lly raw.txt
+expect_rc 2 "selection raw input exclude rejected"
+expect_absent "$SEL/rawbad2.lly" "selection raw input exclude no output"
+mkdir "$SEL/mixedout"
+in_dir "$SEL" a --include='*.txt' -o mixedout tree raw.txt
+expect_rc 2 "selection mixed dir+raw rejected"
+expect_stdout_empty "selection mixed no success output"
+if [ -z "$(ls -A "$SEL/mixedout")" ]; then ok; else fail "selection mixed wrote output"; fi
+expect_no_temps "$SEL" "selection raw rejection"
+
+# option validation: empty/missing glob and non-a commands are usage errors
+in_dir "$SEL" a --include= -o emptyglob.lly tree
+expect_rc 2 "empty include glob rejected"
+expect_stderr_has "--include: empty glob pattern" "empty include glob message"
+expect_absent "$SEL/emptyglob.lly" "empty include glob no output"
+in_dir "$SEL" a --exclude= -o emptyglob2.lly tree
+expect_rc 2 "empty exclude glob rejected"
+expect_stderr_has "--exclude: empty glob pattern" "empty exclude glob message"
+run a --include
+expect_rc 2 "missing include value rejected"
+expect_stderr_has "needs a value" "missing include value message"
+run x --include='*.txt' "$SEL/no-match.llyc"
+expect_rc 2 "include on x rejected"
+expect_stderr_has "--include/--exclude are for a" "include on x message"
+run t --exclude='*.log' "$SEL/no-match.llyc"
+expect_rc 2 "exclude on t rejected"
+run list --include='*.txt' "$SEL/no-match.llyc"
+expect_rc 2 "include on list rejected"
+run info --exclude='*' "$SEL/no-match.llyc"
+expect_rc 2 "exclude on info rejected"
+
+# --- clean-temps: stale staging directories ---------------------------------
+CS="$WORK/cleanstaging"
+mkdir -p "$CS" "$CS/outside-target"
+printf 'data\n' > "$CS/in.txt"
+printf 'precious\n' > "$CS/outside-target/keep.txt"
+mkdir -p "$CS/.loly-tmp-999999-0/sub"
+printf 'old staging file\n' > "$CS/.loly-tmp-999999-0/sub/f"
+ln -s "$CS/outside-target" "$CS/.loly-tmp-999999-0/link-out"
+touch -d '2 hours ago' "$CS/.loly-tmp-999999-0"
+ln -s "$CS/outside-target" "$CS/.loly-tmp-999999-1"
+touch -h -d '2 hours ago' "$CS/.loly-tmp-999999-1"
+mkdir "$CS/.loly-tmp-999999-2"
+printf 'young staging\n' > "$CS/.loly-tmp-999999-2/f"
+mkdir "$CS/.loly-tmp-$$-3"
+printf 'live staging\n' > "$CS/.loly-tmp-$$-3/f"
+touch -d '2 hours ago' "$CS/.loly-tmp-$$-3"
+mkdir "$CS/.loly-tmp-999999"
+touch -d '2 hours ago' "$CS/.loly-tmp-999999"
+printf 'old temp\n' > "$CS/.loly-tmp-999999-4"
+touch -d '2 hours ago' "$CS/.loly-tmp-999999-4"
+mkdir "$CS/keepdir"
+touch -d '2 hours ago' "$CS/keepdir"
+
+in_dir "$CS" a -n --clean-temps --json in.txt
+expect_rc 0 "clean-temps staging json"
+json_check "$OUT" "clean-temps staging json"
+expect_stdout_has '"temps_removed":2' "clean-temps staging counts dir and file"
+expect_absent "$CS/.loly-tmp-999999-0" "clean-temps stale staging dir removed"
+expect_absent "$CS/.loly-tmp-999999-4" "clean-temps stale temp file still removed"
+expect_exists "$CS/.loly-tmp-999999-1" "clean-temps symlink staging dir kept"
+expect_exists "$CS/.loly-tmp-999999-2" "clean-temps young staging dir kept"
+expect_exists "$CS/.loly-tmp-$$-3" "clean-temps live pid staging dir kept"
+expect_exists "$CS/.loly-tmp-999999" "clean-temps malformed staging dir kept"
+expect_file_content "$CS/outside-target/keep.txt" "precious" "clean-temps did not follow dir symlink"
+expect_dir "$CS/keepdir" "clean-temps unrelated dir kept"
+
+mkdir "$CS/.loly-tmp-999999-5"
+printf 'stale2\n' > "$CS/.loly-tmp-999999-5/f"
+touch -d '2 hours ago' "$CS/.loly-tmp-999999-5"
+in_dir "$CS" a -n --clean-temps in.txt
+expect_rc 0 "clean-temps staging human"
+expect_stderr_has "removed 1 stale" "clean-temps staging human report"
+expect_absent "$CS/.loly-tmp-999999-5" "clean-temps second stale staging dir removed"
+
 # --- final report ---------------------------------------------------------
 if [ "$FAILS" -ne 0 ]; then
 

@@ -1658,7 +1658,7 @@ var
   currentOffset, totalInput, totalSize: QWord;
   manifestSha: TSha256Digest;
   files, dirs, i: Integer;
-  seenNames: TStringList;
+  seenNames, neededDirs: TStringList;
   filterInfo: TFilterInfo;
   filterActive, singleFile: Boolean;
   srepResolved, srepVersion, singleRel, singleLname, errTmp: string;
@@ -1671,6 +1671,26 @@ var
       SetLength(entries, entryCount + 16);
     entries[entryCount] := e;
     Inc(entryCount);
+  end;
+
+  function MatchesInclude(const rel: string): Boolean;
+  var
+    k: Integer;
+  begin
+    Result := False;
+    for k := 0 to opts.IncludeCount - 1 do
+      if GlobMatch(opts.Includes[k], rel) then
+        Exit(True);
+  end;
+
+  function IsExcluded(const rel: string): Boolean;
+  var
+    k: Integer;
+  begin
+    Result := False;
+    for k := 0 to opts.ExcludeCount - 1 do
+      if GlobMatch(opts.Excludes[k], rel) then
+        Exit(True);
   end;
 
   procedure EncodeOne(const rel, fullPath: string);
@@ -1810,6 +1830,58 @@ var
     end;
   end;
 
+  { Pre-scan for --include: mark every directory whose subtree contains at
+    least one included regular file (excluding excluded subtrees/files), so
+    those ancestor directories are emitted even when no include pattern
+    matches their own path.  Matching directories are kept directly by Walk;
+    include lists never match symlinks/special files. }
+  function ScanNeeded(const relDir: string): Boolean;
+  var
+    fullDir, rel, err2: string;
+    des: TDirEntries;
+    i: Integer;
+    de: TDirEntry;
+    childHas: Boolean;
+  begin
+    Result := False;
+    if (failMsg <> '') or StopRequested then Exit;
+    if relDir = '' then
+      fullDir := input
+    else
+      fullDir := JoinPath(input, relDir);
+    if not ListDirectory(fullDir, des, err2) then
+    begin
+      failMsg := 'cannot read directory "' + fullDir + '": ' + err2;
+      Exit;
+    end;
+    for i := 0 to Length(des) - 1 do
+    begin
+      if (failMsg <> '') or StopRequested then Exit;
+      de := des[i];
+      if relDir = '' then
+        rel := de.Name
+      else
+        rel := relDir + '/' + de.Name;
+      if IsExcluded(rel) then Continue;
+      if de.IsDir then
+      begin
+        childHas := ScanNeeded(rel);
+        if (failMsg <> '') or StopRequested then Exit;
+        if childHas then
+        begin
+          if neededDirs.IndexOf(rel) < 0 then
+            neededDirs.Add(rel);
+          Result := True;
+        end;
+      end
+      else if de.IsRegular then
+      begin
+        if MatchesInclude(rel) then
+          Result := True;
+      end;
+    end;
+  end;
+
   procedure Walk(const relDir: string);
   var
     fullDir, rel, err2, lname: string;
@@ -1817,6 +1889,7 @@ var
     i, idx: Integer;
     de: TDirEntry;
     e: TContainerEntry;
+    keepDir: Boolean;
   begin
     if (failMsg <> '') or StopRequested then Exit;
     if relDir = '' then
@@ -1838,6 +1911,7 @@ var
         rel := de.Name
       else
         rel := relDir + '/' + de.Name;
+      if IsExcluded(rel) then Continue;
       if de.IsSymlink then
       begin
         WarnFile(input, 'skipping symlink "' + rel + '"');
@@ -1850,37 +1924,56 @@ var
         Inc(state.Counts.Warnings);
         Continue;
       end;
-      if not ValidateContainerPath(rel, err2) then
-      begin
-        failMsg := 'cannot store path "' + rel + '": ' + err2;
-        Exit;
-      end;
-      lname := LowerCase(rel);
-      if seenNames.Find(lname, idx) then
-      begin
-        failMsg := 'duplicate or case-colliding path "' + rel + '"';
-        Exit;
-      end;
-      seenNames.Add(lname);
       if de.IsDir then
       begin
-        e.Kind := CONTAINER_KIND_DIR;
-        e.Name := rel;
-        e.Size := 0;
-        e.StoredOffset := 0;
-        e.StoredSize := 0;
-        e.Method := CONTAINER_METHOD_NONE;
-        e.Flags := 0;
-        FillChar(e.Sha256, SizeOf(e.Sha256), 0);
-        e.FilterKind := FILTER_NONE;
-        e.FilterParams := '';
-        e.FilterVersion := '';
-        AddEntry(e);
+        keepDir := (opts.IncludeCount = 0) or MatchesInclude(rel) or
+          (neededDirs.IndexOf(rel) >= 0);
+        if keepDir then
+        begin
+          if not ValidateContainerPath(rel, err2) then
+          begin
+            failMsg := 'cannot store path "' + rel + '": ' + err2;
+            Exit;
+          end;
+          lname := LowerCase(rel);
+          if seenNames.Find(lname, idx) then
+          begin
+            failMsg := 'duplicate or case-colliding path "' + rel + '"';
+            Exit;
+          end;
+          seenNames.Add(lname);
+          e.Kind := CONTAINER_KIND_DIR;
+          e.Name := rel;
+          e.Size := 0;
+          e.StoredOffset := 0;
+          e.StoredSize := 0;
+          e.Method := CONTAINER_METHOD_NONE;
+          e.Flags := 0;
+          FillChar(e.Sha256, SizeOf(e.Sha256), 0);
+          e.FilterKind := FILTER_NONE;
+          e.FilterParams := '';
+          e.FilterVersion := '';
+          AddEntry(e);
+        end;
         Walk(rel);
         Continue;
       end;
       if de.IsRegular then
       begin
+        if (opts.IncludeCount > 0) and not MatchesInclude(rel) then
+          Continue;
+        if not ValidateContainerPath(rel, err2) then
+        begin
+          failMsg := 'cannot store path "' + rel + '": ' + err2;
+          Exit;
+        end;
+        lname := LowerCase(rel);
+        if seenNames.Find(lname, idx) then
+        begin
+          failMsg := 'duplicate or case-colliding path "' + rel + '"';
+          Exit;
+        end;
+        seenNames.Add(lname);
         EncodeOne(rel, JoinPath(input, rel));
         Continue;
       end;
@@ -1937,6 +2030,8 @@ begin
   seenNames := TStringList.Create;
   seenNames.Sorted := True;
   seenNames.CaseSensitive := True;
+  neededDirs := TStringList.Create;
+  neededDirs.Sorted := False;
   entries := nil;
   entryCount := 0;
   filterSeq := 0;
@@ -1944,6 +2039,16 @@ begin
   totalInput := 0;
   failMsg := '';
   try
+    if (not singleFile) and (opts.IncludeCount > 0) then
+    begin
+      ScanNeeded('');
+      if failMsg <> '' then
+      begin
+        res.ErrorMsg := failMsg;
+        Exit;
+      end;
+      if StopRequested then HaltIfStopped;
+    end;
     BuildContainerHeader(headerData);
     if not opts.DryRun then
     begin
@@ -1962,19 +2067,23 @@ begin
     if singleFile then
     begin
       singleRel := BaseNameOf(TrimTrailingSeparators(input));
-      if not ValidateContainerPath(singleRel, errTmp) then
+      if (not IsExcluded(singleRel)) and
+         ((opts.IncludeCount = 0) or MatchesInclude(singleRel)) then
       begin
-        failMsg := 'cannot store path "' + singleRel + '": ' + errTmp;
-      end
-      else
-      begin
-        singleLname := LowerCase(singleRel);
-        if seenNames.Find(singleLname, idxSingle) then
-          failMsg := 'duplicate or case-colliding path "' + singleRel + '"'
+        if not ValidateContainerPath(singleRel, errTmp) then
+        begin
+          failMsg := 'cannot store path "' + singleRel + '": ' + errTmp;
+        end
         else
         begin
-          seenNames.Add(singleLname);
-          EncodeOne(singleRel, input);
+          singleLname := LowerCase(singleRel);
+          if seenNames.Find(singleLname, idxSingle) then
+            failMsg := 'duplicate or case-colliding path "' + singleRel + '"'
+          else
+          begin
+            seenNames.Add(singleLname);
+            EncodeOne(singleRel, input);
+          end;
         end;
       end;
     end
@@ -2080,6 +2189,7 @@ begin
   finally
     if a.Active then
       AtomicAbort(a);
+    neededDirs.Free;
     seenNames.Free;
   end;
 end;
@@ -3362,6 +3472,7 @@ var
   p: PAnsiChar;
   tmpPid, tmpSeq: QWord;
   errTmp: string;
+  optTmp: TOptions;
 
   procedure Check(const name: string; cond: Boolean; const detail: string);
   begin
@@ -3594,6 +3705,32 @@ begin
     (not ValidateContainerPath('a:b', errTmp)), 'colon');
   Check('container path rejects empty component',
     (not ValidateContainerPath('a//b', errTmp)), 'a//b');
+
+  Check('glob pattern validates', ValidateGlobPattern('*.txt', errTmp), errTmp);
+  Check('glob pattern rejects empty', not ValidateGlobPattern('', errTmp), '');
+  Check('glob pattern rejects NUL', not ValidateGlobPattern('a'#0'b', errTmp), 'aNULb');
+  Check('glob star matches basename', GlobMatch('*.txt', 'keep.txt'), 'keep.txt');
+  Check('glob star crosses slash', GlobMatch('*.txt', 'sub/deep/a.txt'), 'sub/deep/a.txt');
+  Check('glob pattern matches full path', GlobMatch('sub/*.tmp', 'sub/deep/a.tmp'), 'sub/deep/a.tmp');
+  Check('glob is case-sensitive', not GlobMatch('*.txt', 'KEEP.TXT'), 'KEEP.TXT');
+  Check('glob ? matches one char', GlobMatch('?.txt', 'a.txt') and
+    not GlobMatch('?.txt', 'ab.txt'), '?.txt');
+  Check('glob ? matches one UTF-8 char', GlobMatch('a?c', 'a' + #$C3 + #$A9 + 'c'), 'aec');
+  Check('glob literal chars only', GlobMatch('[a].b', '[a].b') and
+    not GlobMatch('[a].b', 'a.b'), '[a].b');
+  Check('glob star matches empty sequence', GlobMatch('a*b', 'ab') and
+    GlobMatch('*', '') and GlobMatch('', ''), 'empty');
+
+  InitOptions(optTmp);
+  Check('option defaults no entry filters',
+    (optTmp.IncludeCount = 0) and (optTmp.ExcludeCount = 0), 'counts');
+  AddInclude(optTmp, '*.txt');
+  AddInclude(optTmp, 'docs/*');
+  AddExclude(optTmp, '*.log');
+  Check('option include/exclude append',
+    (optTmp.IncludeCount = 2) and (optTmp.Includes[0] = '*.txt') and
+    (optTmp.Includes[1] = 'docs/*') and (optTmp.ExcludeCount = 1) and
+    (optTmp.Excludes[0] = '*.log'), 'entry lists');
 
   Check('name a plain', AOutputName('file') = 'file.lly', AOutputName('file'));
   Check('name a path', AOutputName('dir/file.bin') = 'file.bin.lly', AOutputName('dir/file.bin'));

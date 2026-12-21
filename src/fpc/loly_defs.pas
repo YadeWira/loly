@@ -127,11 +127,19 @@ type
     FilterSet: Boolean;     { --osrep or --srep was given explicitly }
     SrepPath: string;       { --srep-path=PATH (optional) }
     SrepPathGiven: Boolean;
+
+    { Container entry selection (a: repeatable --include/--exclude globs). }
+    Includes: array of string;
+    IncludeCount: Integer;
+    Excludes: array of string;
+    ExcludeCount: Integer;
   end;
 
 function CommandName(c: TCommand): string;
 procedure InitOptions(out o: TOptions);
 procedure AddInput(var o: TOptions; const s: string);
+procedure AddInclude(var o: TOptions; const s: string);
+procedure AddExclude(var o: TOptions; const s: string);
 
 implementation
 
@@ -182,6 +190,10 @@ begin
   o.FilterSet := False;
   o.SrepPath := '';
   o.SrepPathGiven := False;
+  o.Includes := nil;
+  o.IncludeCount := 0;
+  o.Excludes := nil;
+  o.ExcludeCount := 0;
 end;
 
 procedure AddInput(var o: TOptions; const s: string);
@@ -193,6 +205,28 @@ begin
     SetLength(o.Inputs, n + 8);
   o.Inputs[n] := s;
   o.InputCount := n + 1;
+end;
+
+procedure AddInclude(var o: TOptions; const s: string);
+var
+  n: Integer;
+begin
+  n := o.IncludeCount;
+  if n >= Length(o.Includes) then
+    SetLength(o.Includes, n + 8);
+  o.Includes[n] := s;
+  o.IncludeCount := n + 1;
+end;
+
+procedure AddExclude(var o: TOptions; const s: string);
+var
+  n: Integer;
+begin
+  n := o.ExcludeCount;
+  if n >= Length(o.Excludes) then
+    SetLength(o.Excludes, n + 8);
+  o.Excludes[n] := s;
+  o.ExcludeCount := n + 1;
 end;
 
 end.

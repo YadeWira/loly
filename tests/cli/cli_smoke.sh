@@ -157,6 +157,8 @@ expect_stdout_has "--max-output=SIZE" "--help"
 expect_stdout_has "--level=N" "--help"
 expect_stdout_has "--progress=MODE" "--help"
 expect_stdout_has "--no-progress" "--help"
+expect_stdout_has "--include=GLOB" "--help"
+expect_stdout_has "--exclude=GLOB" "--help"
 
 run -h
 expect_rc 0 "-h"
@@ -579,6 +581,23 @@ expect_rc 1 "info json error"
 json_check "$OUT" "info json error"
 expect_stdout_has '"error":"' "info json error message"
 expect_stdout_has '"file":"'"$WORK/missing.lolz"'"' "info json error file"
+
+
+# --- container entry selection option validation --------------------------
+SELV="$WORK/selval"
+mkdir "$SELV"
+printf 'x\n' > "$SELV/f.txt"
+run a --include='*.txt' -o "$SELV/bad.lly" "$SELV/f.txt"
+expect_rc 2 "selection on raw file is usage error"
+expect_stderr_has "--include/--exclude" "selection raw file message"
+expect_absent "$SELV/bad.lly" "selection raw file no output"
+run a --exclude= -o "$SELV/bad2.lly" "$SELV/f.txt"
+expect_rc 2 "empty exclude is usage error"
+expect_stderr_has "empty glob pattern" "empty exclude message"
+expect_absent "$SELV/bad2.lly" "empty exclude no output"
+run x --include='*.txt' "$SELV/f.txt"
+expect_rc 2 "selection on x is usage error"
+expect_stderr_has "--include/--exclude are for a" "selection on x message"
 
 # --- final report ---------------------------------------------------------
 if [ "$FAILS" -ne 0 ]; then

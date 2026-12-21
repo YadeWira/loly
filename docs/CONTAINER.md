@@ -285,10 +285,12 @@ validation before publishing).
   multiple inputs `-o` must name a directory (same rule as raw mode).
 - Directories and regular files are walked in deterministic byte-order sorted
   leaf-name order; every directory (including empty ones) becomes a directory
-  entry and every regular file becomes a single independent stream entry. All
-  regular file entries of a container use the selected filter (or `none`).
+  entry and every regular file becomes a single independent stream entry
+  (before optional `--include`/`--exclude` entry selection below). All regular
+  file entries of a container use the selected filter (or `none`).
 - Symlinks and special files are skipped with a warning (they are not
-  followed).
+  followed). An exclude pattern matching their relative path drops them
+  silently instead.
 - Default max output of `a` does not apply to container entries; `--threads`
   and all encoder options are passed to each per-entry encode call.
 - The container is written to the normal `.loly-tmp-<pid>-<seq>` temporary in
@@ -310,6 +312,41 @@ validation before publishing).
   file error (exit 1) with no output, no silent fallback to `none`, and
   temporary directories are removed. Discovered SREP versions older than 3.94
   (e.g. 3.93a) emit a warning (recommended 3.94+).
+
+#### Entry selection (`--include=GLOB`, `--exclude=GLOB`)
+
+Container creation (`a`) accepts repeatable `--include=GLOB` and
+`--exclude=GLOB` options (`--include=GLOB` or `--include GLOB` forms; the glob
+must be non-empty). Globs are case-sensitive, use the same normalized relative
+`/` paths as manifest entries (no leading `/`), and support only:
+
+- `*`: any sequence of characters, including `/` (so `*.log` matches both
+  `a.log` and `sub/a.log`, and `sub/*` matches arbitrary depth under `sub`);
+- `?`: exactly one character (UTF-8 code point);
+- every other byte is literal (no character classes, brace alternation or
+  escape sequences).
+
+Multiple include patterns are OR-ed; multiple exclude patterns are OR-ed; an
+exclude always wins over an include. A directory matching an exclude pattern
+is pruned with its entire subtree (excluded directories are not even
+descended). Excluded files/directories are removed silently (no warning and no
+warning count); symlinks and special files are not matched by include globs
+and keep their usual warning unless dropped by an exclude pattern.
+
+With an include list, only matching regular files are stored. Directories are
+stored when at least one included regular file lies below them (ancestors) or
+when the directory's own relative path matches an include pattern (so an empty
+matching directory is preserved). Without an include list, all non-excluded
+directories are stored as usual, including empty ones. Selection applies to
+container input entries only: filtered regular-file inputs are single-entry
+containers whose entry is the input basename, and include/exclude apply to that
+name. Using `--include`/`--exclude` with an unfiltered regular-file input
+(which would otherwise be written as a raw `.lly` stream) is a usage error
+(exit 2) with no output. If selection removes every entry, a valid empty
+container (0 entries) is produced; `t`/`x`/`list`/`info` handle it normally
+(`x` creates the destination directory). Both options are valid only for `a`;
+using them with `x`, `t`, `info`, `list`, `bench` or `selftest` is a usage error
+(exit 2).
 
 ### Extraction (`loly x`)
 
@@ -411,11 +448,16 @@ embedded (e.g. corrupt stream) or external SREP driver are file errors
   directory (`.loly-srep-<pid>-<seq>` under `TMPDIR`/`TEMP`), registered for
   signal cleanup and removed on success/failure/cancellation.
 - Staging directories are registered for signal cleanup. `--clean-temps`
-  intentionally still removes only stale regular `.loly-tmp-<pid>-<seq>` files
-  (not directories), so a `SIGKILL` during extraction may leave a hidden
-  `.loly-tmp-*` directory that can be removed manually. Scribbling temp SREP
-  dirs from a hard `SIGKILL` can likewise leave `.loly-srep-*`; normal exits,
-  errors and SIGINT/SIGTERM/SIGHUP clean them.
+  removes stale `.loly-tmp-<pid>-<seq>` entries in the target output
+  directories: both regular temporary files and real staging directories
+  (name pattern exact, lstat-not-symlink/reparse, current euid on Unix, mtime
+  older than one hour and not future, pid dead and not current/own run).
+  Stale staging directories are removed recursively with `RemoveTreeQuiet`
+  (nested symlinks are unlinked, never followed); other names are left
+  untouched, and Windows applies the same checks without a uid check (see
+  `docs/PLATFORMS.md`). Scribbling temp SREP dirs from a hard `SIGKILL` can
+  still leave `.loly-srep-*`; normal exits, errors and SIGINT/SIGTERM/SIGHUP
+  clean them.
 - Wine round-trip check: Windows x64 `loly.exe` can create/list/test/extract a
   container (including OSREP-filtered containers); see
   `tests/cli/container_smoke.sh` and `tests/cli/srep_smoke.sh` for the Linux
@@ -428,9 +470,11 @@ embedded (e.g. corrupt stream) or external SREP driver are file errors
   single-threaded and memory-to-memory; filtered entries are read into memory
   (original + filter output) rather than streamed. SREP is one external
   process per entry and also stages the file in memory/temp.
-- No solid mode, compression excludes, split volumes, timestamps/modes, or
-  streaming stdin/stdout yet. Mixed filters within one container and v6
-  OSREP streams are not supported (v2 enforces one filter per container).
+- Entry selection (`--include`/`--exclude`) is per-entry path globbing only;
+  no size/age/content-based excludes, no solid mode, split volumes,
+  timestamps/modes, or streaming stdin/stdout yet. Mixed filters within one
+  container and v6 OSREP streams are not supported (v2 enforces one filter per
+  container).
 - A future format version may add entry metadata/solid blocks; v2 readers
   reject unknown flags/kinds/methods/filter ids and metadata mismatches rather
   than guessing. Version 1 containers remain supported for reading.

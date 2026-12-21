@@ -101,12 +101,12 @@ loly --help, -h                help text
 - No arguments prints the help text to stdout and exits 2 (family usage
   error). `--help`/`-h` and `--version`/`-V` exit 0.
 - `a` accepts existing regular files and directories; regular files become raw
-  streams (or single-entry containers when a dedup filter is selected) and
-  directories become `.llyc` containers. `x`, `t`, `info` and `list` take
-  regular files (raw streams or containers, detected by content magic, not by
-  extension). Special files as inputs are file errors (exit 1); symlinks and
-  special files inside a directory being added are skipped with a warning.
-  There is no stdin/stdout mode yet.
+  streams (or single-entry containers when a dedup filter or entry selection
+  is applied) and directories become `.llyc` containers. `x`, `t`, `info` and
+  `list` take regular files (raw streams or containers, detected by content
+  magic, not by extension). Special files as inputs are file errors (exit 1);
+  symlinks and special files inside a directory being added are skipped with a
+  warning. There is no stdin/stdout mode yet.
 
 ## Names and outputs
 
@@ -115,10 +115,13 @@ loly --help, -h                help text
   `-o`/`--output-dir` says otherwise). `.lly` is loly's own default extension;
   the encoder emits a v22c4b raw stream.
   - a directory `DIR` -> `DIR.llyc` (a v2 container with relative paths and
-    empty directories);
+    empty directories), including with `--include`/`--exclude` entry
+    selection;
   - with `--osrep` or `--srep`, a regular `NAME` -> `NAME.llyc` single-entry
     container with the filter applied (unfiltered regular files stay raw
-    `.lly`).
+    `.lly`); `--include`/`--exclude` apply to that single entry name. Entry
+    selection on an unfiltered regular file is a usage error (exit 2) with no
+    output.
 - **Decompress (`x`)**: for raw streams strips a case-insensitive `.lly`,
   `.loly` or `.lolz` suffix from the base name -> `NAME` (only when the
   basename is longer than the suffix; `.lolz` remains accepted for original
@@ -179,12 +182,26 @@ modern CLI (they belong to the legacy compatibility layer).
 | `--osrep[=PARAMS]`, `--osrep:PARAMS` | a | embedded OSREP 0.0.23 filter for container entries; PARAMS is comma `key=value` (`minlen`/`l`, `align`/`a`, `block`/`blocksize`/`b`, `digest`/`hash`); defaults `minlen=512,align=16,block=8M,digest=off`; mutually exclusive with `--srep` |
 | `--srep[=PARAMS]`, `--srep:PARAMS` | a | external SREP driver filter for container entries; PARAMS is whitespace-separated SREP switches from an allowlist (default `-m3`); needs the driver at run time (3.94+ recommended; 3.93a warns) and at decode time |
 | `--srep-path=PATH` | a, x, t | explicit SREP executable (else `srep64`/`srep(.exe)` next to loly, then `PATH`); relative paths become absolute; invalid/missing path is an error |
+| `--include=GLOB` | a | repeatable container entry selection: keep only regular files matching at least one include glob; ancestor directories of included files and directories whose own path matches are kept |
+| `--exclude=GLOB` | a | repeatable container entry selection: drop matching entries silently; a matching directory prunes its whole subtree; excludes win over includes |
+
+Entry-selection globs are case-sensitive and match the full normalized relative
+path with `/` separators (no leading `/`): `*` matches any sequence of
+characters including `/`, `?` matches one character (UTF-8 aware), and every
+other byte is literal (no character classes or escapes). `--include=GLOB` /
+`--exclude=GLOB` require a non-empty pattern, are valid only for `a` (usage
+error exit 2 on other commands), and append within their own list; multiple
+includes are OR-ed, multiple excludes are OR-ed, and an exclude always wins
+over an include. They are only meaningful for containers: an unfiltered
+regular-file input (which would otherwise become a raw `.lly`) is rejected as
+a usage error (exit 2) with no output; directories and filtered regular-file
+inputs (single-entry containers) apply selection to entry relative paths.
 
 Validation is strict: unknown commands/options, a value out of range, a
 missing value, an option used with the wrong command, or a malformed size is
 a usage error (exit 2), never silently ignored. Duplicate options use the
 last value, except `--fba` and `--fbb` which clear each other (legacy
-behavior; last one wins).
+behavior; last one wins), and repeatable `--include`/`--exclude` which append.
 
 ### Folders, containers and dedup filters
 
@@ -215,11 +232,23 @@ behavior; last one wins).
   original size and SHA-256 before publishing; a missing/failing driver is a
   clean error (exit 1) with no automatic fallback; decoding a SREP container
   needs the SREP driver. `list`/`info` and JSON expose filter metadata.
+- **Entry selection** (`a` only): `--include=GLOB` and `--exclude=GLOB`
+  (repeatable) filter what a container stores. Excluded files/directories are
+  dropped silently (no warning count) and an excluded directory prunes its
+  subtree; excluded symlinks/special files are also silent, while non-excluded
+  symlinks/special files keep their usual warning. With an include list only
+  matching regular files are stored; a directory is kept when it is an
+  ancestor of at least one included file or its own path matches an include
+  pattern (so an empty directory matching a pattern is preserved). Include
+  patterns match the full relative path, so `*.log` also matches nested paths.
+  If selection removes everything, a valid empty container (0 entries) is
+  written. Symlinks and special files are never matched as included files.
 - Containers support `-o`/`--output-dir`, `-f`, `-n/--dry-run`, `--json`,
   `--stats`, `-q`, `--max-output` (on `x`/`t`, limits original bytes),
-  `--threads` and encoder options; `--clean-temps` covers stale temp files, not
-  stale staging directories. No solid/whole-container dedup mode or split
-  volumes yet. Progress includes container `read+hash`, OSREP encoder passes
+  `--threads`, encoder options, `--include`/`--exclude` entry selection and
+  `--clean-temps` (stale temp files and stale `.loly-tmp-<pid>-<seq>`
+  staging directories). No solid/whole-container dedup mode or split volumes
+  yet. Progress includes container `read+hash`, OSREP encoder passes
   (`pass 1/3` filter, `2/3` matches, `3/3` blocks), `unfilter osrep` and
   `sha256` verification; external SREP exposes no internal progress; Ctrl+C is
   polled during read/hash and at OSREP safe points.
@@ -339,12 +368,21 @@ Parser/option mapping:
   `.loly-tmp-<pid>-<seq>`, which is never published and can be removed with
   `--clean-temps`.
 - **`--clean-temps`**: runs before processing for `a`/`x` (also with `-n`) in
-  the output directories this run would write to. It removes only regular
-  files (lstat, never symlinks/directories) named exactly
-  `.loly-tmp-<digits>-<digits>`, owned by the current effective uid, older
-  than one hour, and whose pid is no longer alive (`kill(pid, 0)` reports
-  `ESRCH`); it never removes a live pid's temporary or its own pid. Removed
-  count is reported unless quiet/JSON (`temps_removed` in JSON summary).
+  the output directories this run would write to. It removes only stale loly
+  temporaries named exactly `.loly-tmp-<digits>-<digits>`: regular temporary
+  files (unlinked) and real staging directories left by `x` (removed
+  recursively without following symlinks/reparse points via
+  `RemoveTreeQuiet`). The entry is checked with lstat (never a symlink), must
+  be owned by the current effective uid, older than one hour and not
+  future-dated, and its pid must be a valid, non-current, no longer alive
+  process (`kill(pid, 0)` reports `ESRCH`); it never removes a live/current
+  pid's temporary, its own run's entries, or any directory not matching the
+  exact name pattern. Directory contents are removed as part of the tree
+  removal; symlink entries inside a stale staging tree are unlinked, never
+  followed. Stale files and staging directories share the removed count
+  (reported unless quiet/JSON; `temps_removed` in JSON summary). Windows uses
+  the same name/age/pid rules with `FindFirstFileW`, rejects reparse points,
+  and has no uid check (see docs/PLATFORMS.md).
 - **Verification**:
   - `a` (unless `--no-verify` or `--dry-run`): after encoding to the temp
     file, the CLI decodes that temp file with `loly_decode` to a comparison
@@ -484,6 +522,8 @@ loly a -o out.llyc folder              # custom container path
 loly x folder.llyc                     # extract to folder/ (no clobber without -f)
 loly list folder.llyc                  # entries (path/size/filter/sha256 in --json)
 loly t folder.llyc                     # verify every stream, size and SHA-256
+loly a --include='*.txt' --exclude='drafts/*' dir  # filtered container entries
+loly a --include='*.txt' --osrep data.bin         # filter + select single entry
 loly a --osrep data.bin                # single-entry container with embedded OSREP
 loly a --srep --srep-path=./srep64 dir # external SREP driver on every entry
 loly x --srep-path=./srep64 dir.llyc   # decode needs the same SREP driver

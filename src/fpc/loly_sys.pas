@@ -106,9 +106,11 @@ function AtomicCommit(var a: TAtomicOut; force, noSync: Boolean;
 procedure AtomicAbort(var a: TAtomicOut);
 
 { --clean-temps: delete stale loly temporaries in one directory.  Only names
-  matching .loly-tmp-<pid>-<seq>, only regular files (lstat, no links), only
-  owned by this euid (Unix), only older than one hour, and never a live
-  process.  Windows has no uid check and rejects reparse points. }
+  matching .loly-tmp-<pid>-<seq>, only regular files or real staging
+  directories (lstat, never links/reparse points; directories are removed
+  recursively without following links), only owned by this euid (Unix), only
+  older than one hour and not future-dated, and never a live/current pid/own
+  run.  Windows has no uid check and rejects reparse points. }
 function CleanOldTempsInDir(const dir: string; var removed: Integer): Boolean;
 function ParseLolyTempName(const name: string; out pid, seq: QWord): Boolean;
 
@@ -1005,6 +1007,9 @@ begin
   if EntryIsSymlinkNoFollow(path) then
   begin
     RemoveFileQuiet(path);
+    { On Windows a directory symlink/reparse point needs RemoveDirectory. }
+    if EntryIsSymlinkNoFollow(path) then
+      RemoveDirQuiet(path);
     Result := not EntryIsSymlinkNoFollow(path);
     Exit;
   end;
@@ -1690,7 +1695,7 @@ var
   st: Stat;
   pid, seq: QWord;
   nowT, nowSec: TTime;
-  alive: Boolean;
+  alive, isDir: Boolean;
 begin
   removed := 0;
   Result := True;
@@ -1703,7 +1708,8 @@ begin
       if not ParseLolyTempName(name, pid, seq) then Continue;
       full := JoinPath(dir, name);
       if fpLStat(PChar(full), st) <> 0 then Continue;
-      if not fpS_ISREG(st.st_mode) then Continue;
+      isDir := fpS_ISDIR(st.st_mode);
+      if (not fpS_ISREG(st.st_mode)) and (not isDir) then Continue;
       if st.st_uid <> fpGetEuid then Continue;
       nowSec := fpTime(nowT);
       if (nowSec >= st.st_mtime) and (nowSec - st.st_mtime < TEMP_MAX_AGE_SECONDS) then Continue;
@@ -1712,7 +1718,11 @@ begin
       if pid = QWord(fpGetPid) then Continue;
       alive := PidAlive(Int64(pid));
       if alive then Continue;
-      if fpUnlink(PChar(full)) = 0 then Inc(removed);
+      if isDir then
+      begin
+        if RemoveTreeQuiet(full) then Inc(removed);
+      end
+      else if fpUnlink(PChar(full)) = 0 then Inc(removed);
     until FindNext(sr) <> 0;
   finally
     FindClose(sr);
@@ -1730,6 +1740,8 @@ var
   pid, seq: QWord;
   nowFt: TFileTime;
   mtimeSec, nowSec: QWord;
+  attrs: DWORD;
+  isDir: Boolean;
 begin
   removed := 0;
   Result := True;
@@ -1742,9 +1754,10 @@ begin
     repeat
       name := WideZToUtf8(PWideChar(@wfd.cFileName[0]));
       if not ParseLolyTempName(name, pid, seq) then Continue;
-      if (wfd.dwFileAttributes and
-          (FILE_ATTRIBUTE_DIRECTORY or FILE_ATTRIBUTE_REPARSE_POINT or
-           FILE_ATTRIBUTE_DEVICE)) <> 0 then Continue;
+      attrs := wfd.dwFileAttributes;
+      if (attrs and
+          (FILE_ATTRIBUTE_REPARSE_POINT or FILE_ATTRIBUTE_DEVICE)) <> 0 then Continue;
+      isDir := (attrs and FILE_ATTRIBUTE_DIRECTORY) <> 0;
       full := JoinPath(dir, name);
       GetSystemTimeAsFileTime(nowFt);
       nowSec := FileTimeToUnixSec(nowFt);
@@ -1754,7 +1767,11 @@ begin
       if nowSec < mtimeSec then Continue; { future mtime: leave it alone }
       if pid = QWord(GetCurrentProcessId) then Continue;
       if WinFileAlive(pid) then Continue;
-      if DeleteFileW(PWideChar(PathW(full))) then Inc(removed);
+      if isDir then
+      begin
+        if RemoveTreeQuiet(full) then Inc(removed);
+      end
+      else if DeleteFileW(PWideChar(PathW(full))) then Inc(removed);
     until not FindNextFileW(hFind, wfd);
   finally
     FindClose(hFind);

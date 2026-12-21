@@ -9,7 +9,8 @@ unit loly_cli;
 interface
 
 uses
-  SysUtils, ctypes, loly_defs, loly_util, loly_capi, loly_filter;
+  SysUtils, ctypes, loly_defs, loly_util, loly_capi, loly_filter,
+  loly_sys, loly_container;
 
 procedure PrintHelp(code: Integer);
 procedure PrintVersion;
@@ -105,6 +106,13 @@ begin
   WriteLn('  filtered regular FILE -> FILE.llyc (single-entry container); DIR -> DIR.llyc');
   WriteLn('  --osrep and --srep are exclusive (exit 2); SREP 3.94+ recommended (3.93a warns);');
   WriteLn('  decoding a filtered container needs the embedded OSREP or the SREP driver.');
+  WriteLn;
+  WriteLn('container entry selection (a; only entries in .llyc containers):');
+  WriteLn('  --include=GLOB         keep only matching entries (repeatable; OR within list)');
+  WriteLn('  --exclude=GLOB         drop matching entries/directories and subtrees (repeatable)');
+  WriteLn('                         globs: case-sensitive full relative /-paths; * = any chars');
+  WriteLn('                         (may cross /), ? = one char, other bytes literal; exclude wins');
+  WriteLn('                         unfiltered regular FILE inputs are refused (exit 2)');
   WriteLn;
   WriteLn('bench option:');
   WriteLn('  -r N, --runs=N         measured runs, 1..', MAX_BENCH_RUNS, ' (default 3; best used)');
@@ -359,6 +367,18 @@ begin
     else if a = '--no-verify' then opts.NoVerify := True
     else if a = '--no-sync' then opts.NoSync := True
     else if a = '--clean-temps' then opts.CleanTemps := True
+    else if MatchValue('--include', v) then
+    begin
+      if not ValidateGlobPattern(v, errTmp) then
+        UsageError('--include: ' + errTmp);
+      AddInclude(opts, v);
+    end
+    else if MatchValue('--exclude', v) then
+    begin
+      if not ValidateGlobPattern(v, errTmp) then
+        UsageError('--exclude: ' + errTmp);
+      AddExclude(opts, v);
+    end
 
     else if a = '-o' then
     begin
@@ -569,11 +589,21 @@ begin
     UsageError('encoder parameter options are for a');
   if opts.FilterSet and (opts.Command <> cmdAdd) then
     UsageError('filter options --osrep/--srep are for a');
+  if ((opts.IncludeCount > 0) or (opts.ExcludeCount > 0)) and
+     (opts.Command <> cmdAdd) then
+    UsageError('entry selection options --include/--exclude are for a');
   if osrepGiven and srepGiven then
     UsageError('--osrep and --srep are mutually exclusive');
   if opts.SrepPathGiven and
      not (opts.Command in [cmdAdd, cmdExtract, cmdTest]) then
     UsageError('--srep-path is for a, x and t');
+  if (opts.Command = cmdAdd) and
+     ((opts.IncludeCount > 0) or (opts.ExcludeCount > 0)) and
+     (opts.Filter.Kind = FILTER_NONE) then
+    for i := 0 to opts.InputCount - 1 do
+      if EntryIsRegularFollowing(opts.Inputs[i]) then
+        UsageError('--include/--exclude need a directory or filtered file input, not raw file "' +
+          opts.Inputs[i] + '"');
 
   if opts.Codec.OS_ >= 0 then
   begin

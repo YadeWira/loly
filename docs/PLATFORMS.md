@@ -250,13 +250,19 @@ and on the Win32 decoder-only build.
   durability as far as Win32 exposes it).
 - **Stale temp cleanup (`--clean-temps`)**: enumerates `.loly-tmp-*` with
   `FindFirstFileW`/`FindNextFileW`, accepts only names matching
-  `.loly-tmp-<digits>-<digits>`, rejects directories, reparse points
+  `.loly-tmp-<digits>-<digits>` that are regular files or real directories
+  (staging directories left by extraction), rejects reparse points
   (symlinks/junctions) and device entries, requires mtime older than one hour
   and not in the future, skips the current pid, and checks liveness with
   `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `GetExitCodeProcess`
-  (`STILL_ACTIVE`); `ERROR_ACCESS_DENIED` is treated as alive.  Windows has no
-  effective-uid check: any matching stale file the user may delete in that
-  directory is removed.
+  (`STILL_ACTIVE`); `ERROR_ACCESS_DENIED` is treated as alive. Regular stale
+  files are deleted with `DeleteFileW`; stale staging directories are removed
+  recursively with the shared `RemoveTreeQuiet` (nested reparse points are
+  unlinked, never followed; contents of a matching stale directory are removed
+  with it).  Windows has no effective-uid check: any matching stale file or
+  staging directory the user may delete in that directory is removed (also
+  listed as a limitation below).  Unix applies the same name/mtime/pid rules
+  plus `lstat`-based no-symlink and effective-uid ownership checks.
 - **Signals / stop**: `InstallSignalHandlers` installs a
   `SetConsoleCtrlHandler` routine: `CTRL_C_EVENT` maps to signal 2 (exit
   130), `CTRL_BREAK_EVENT`, `CTRL_CLOSE_EVENT`, `CTRL_LOGOFF_EVENT` and
@@ -508,9 +514,11 @@ Linux was the Windows runtime under test.
 - Replacing a read-only destination with `-f` may require write permission
   (`MoveFileExW`), unlike Unix `rename`; file modes/ACLs/owner are not
   carried onto the new output; symlink/reparse handling is best-effort.
-- `--clean-temps` has no uid/owner check on Windows and can only use PID
-  liveness (PID reuse is theoretically possible, though the one-hour age and
-  name pattern limit it).
+- `--clean-temps` has no uid/owner check on Windows (for regular temp files
+  and stale `.loly-tmp-<pid>-<seq>` staging directories alike) and can only
+  use PID liveness (PID reuse is theoretically possible, though the one-hour
+  age and name pattern limit it). Reparse points/junctions are rejected at the
+  staging-directory entry and unlinked rather than followed inside its tree.
 - C `LOLY_IN_PATH` input opens with ANSI `fopen()` on Windows; the CLI uses
   `LOLY_IN_FD` with the UTF-8/ANSI-wide path policy above.
 - Non-UTF-8 path bytes use the system ANSI code page; UTF-8 names round-trip
