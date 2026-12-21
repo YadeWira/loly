@@ -73,8 +73,9 @@ begin
   WriteLn('  loly x [options] C.llyc  extract to C/ (or -o DIR); detect containers by content magic');
   WriteLn('  loly list C.llyc       list container entries;  loly info C.llyc  summary');
   WriteLn('  loly t C.llyc          verify every entry stream, size and SHA-256, write nothing');
-  WriteLn('  symlinks/special files are skipped with a warning; paths are validated against');
-  WriteLn('  traversal/absolute/backslash/duplicates on both creation and extraction.');
+  WriteLn('  symlinks/special files are skipped with a warning (default); safe relative symlinks');
+  WriteLn('  are stored by --metadata=full; paths are validated against traversal/absolute/');
+  WriteLn('  backslash/duplicates on both creation and extraction.');
   WriteLn;
   WriteLn('decoder options (x, t):');
   WriteLn('  --max-output=SIZE      cap decoded output (K/M/G binary; default 256M; 0 = no limit)');
@@ -122,6 +123,15 @@ begin
   WriteLn('                         globs: case-sensitive full relative /-paths; * = any chars');
   WriteLn('                         (may cross /), ? = one char, other bytes literal; exclude wins');
   WriteLn('                         unfiltered regular FILE inputs are refused (exit 2)');
+  WriteLn;
+  WriteLn('container metadata policy (a/x; .llyc only; opt-in; default none writes v2):');
+  WriteLn('  --metadata=MODE        none (default; v2 container, no metadata); basic (v3: mtime');
+  WriteLn('                         seconds+ns and rwx bits for files/dirs); full (v3: basic +');
+  WriteLn('                         POSIX uid/gid, hardlink identity, safe relative symlinks and');
+  WriteLn('                         user.* xattrs where supported; Windows stores mtime, mode');
+  WriteLn('                         and NTFS hardlink identity)');
+  WriteLn('  --no-metadata          alias for --metadata=none; on x also suppresses restoring');
+  WriteLn('                         stored modes/times/owner/xattrs (entries still extracted)');
   WriteLn;
   WriteLn('bench option:');
   WriteLn('  -r N, --runs=N         measured runs, 1..', MAX_BENCH_RUNS, ' (default 3; best used)');
@@ -399,6 +409,24 @@ begin
         UsageError('--exclude: ' + errTmp);
       AddExclude(opts, v);
     end
+    else if MatchValue('--metadata', v) then
+    begin
+      lv := LowerCase(v);
+      if lv = 'none' then
+        opts.MetadataMode := METADATA_NONE
+      else if lv = 'basic' then
+        opts.MetadataMode := METADATA_BASIC
+      else if lv = 'full' then
+        opts.MetadataMode := METADATA_FULL
+      else
+        UsageError('--metadata: none, basic or full, not "' + v + '"');
+      opts.MetadataGiven := True;
+    end
+    else if a = '--no-metadata' then
+    begin
+      opts.MetadataMode := METADATA_NONE;
+      opts.MetadataGiven := True;
+    end
 
     else if a = '-o' then
     begin
@@ -619,6 +647,19 @@ begin
   if opts.SrepPathGiven and
      not (opts.Command in [cmdAdd, cmdExtract, cmdTest]) then
     UsageError('--srep-path is for a, x and t');
+  if opts.MetadataGiven then
+  begin
+    if not (opts.Command in [cmdAdd, cmdExtract]) then
+      UsageError('--metadata/--no-metadata are for a and x');
+    if (opts.Command = cmdExtract) and (opts.MetadataMode <> METADATA_NONE) then
+      UsageError('--metadata=basic|full is for a; x accepts --metadata=none/--no-metadata');
+  end;
+  if (opts.Command = cmdAdd) and (opts.MetadataMode <> METADATA_NONE) then
+    for i := 0 to opts.InputCount - 1 do
+      if EntryIsRegularFollowing(opts.Inputs[i]) and
+         (opts.Filter.Kind = FILTER_NONE) then
+        UsageError('--metadata needs a directory or filtered file input, not raw file "' +
+          opts.Inputs[i] + '"');
   if (opts.Command = cmdAdd) and
      ((opts.IncludeCount > 0) or (opts.ExcludeCount > 0)) and
      (opts.Filter.Kind = FILTER_NONE) then
@@ -658,6 +699,9 @@ begin
        (opts.FilterSet or (opts.Filter.Kind <> FILTER_NONE) or
         (opts.IncludeCount > 0) or (opts.ExcludeCount > 0)) then
       UsageError('stdin input "-" cannot be used with container filters or --include/--exclude');
+    if (opts.Command = cmdAdd) and opts.MetadataGiven and
+       (opts.MetadataMode <> METADATA_NONE) then
+      UsageError('--metadata=basic|full needs a directory or filtered file input, not stdin "-"');
   end;
   if opts.OutputGiven and (opts.OutputArg = '-') then
   begin

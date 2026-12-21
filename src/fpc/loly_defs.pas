@@ -67,6 +67,25 @@ const
   FILTER_MAX_PARAMS_LEN = 4096;
   FILTER_MAX_VERSION_LEN = 256;
 
+  { Optional .llyc container metadata policy (WP44, docs/CONTAINER.md). }
+  METADATA_NONE = 0;    { default: container version 2, no metadata }
+  METADATA_BASIC = 1;   { version 3: mtime + permission bits }
+  METADATA_FULL = 2;    { version 3: basic + owner/hardlinks/symlinks/xattrs }
+  METADATA_FEATURE_MTIME = 1;
+  METADATA_FEATURE_MODE = 2;
+  METADATA_FEATURE_OWNER = 4;
+  METADATA_FEATURE_HARDLINK = 8;
+  METADATA_FEATURE_SYMLINK = 16;
+  METADATA_FEATURE_XATTR = 32;
+  METADATA_ALL_FEATURES = 63;
+  METADATA_MAX_XATTR_NAME = 255;
+  METADATA_MAX_XATTR_VALUE = 65536;
+  METADATA_MAX_XATTR_COUNT = 64;
+  METADATA_MAX_BLOB = 262144;
+  METADATA_MAX_SYMLINK_TARGET = 4096;
+  METADATA_MIN_MTIME_SEC = -62135596800;   { 0001-01-01 }
+  METADATA_MAX_MTIME_SEC = 253402300799;   { 9999-12-31 }
+
   IO_CHUNK_SIZE = 65536;
 
 type
@@ -144,6 +163,10 @@ type
     IncludeCount: Integer;
     Excludes: array of string;
     ExcludeCount: Integer;
+
+    { Container metadata policy (a: --metadata=none|basic|full; x: none). }
+    MetadataMode: LongWord;
+    MetadataGiven: Boolean;
   end;
 
 function CommandName(c: TCommand): string;
@@ -205,6 +228,8 @@ begin
   o.IncludeCount := 0;
   o.Excludes := nil;
   o.ExcludeCount := 0;
+  o.MetadataMode := METADATA_NONE;
+  o.MetadataGiven := False;
 end;
 
 procedure AddInput(var o: TOptions; const s: string);

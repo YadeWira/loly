@@ -13,7 +13,7 @@ if [ ! -x "$BIN" ]; then
 fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/loly-wp37-container.XXXXXX")" || exit 1
-trap 'rm -rf "$WORK"' EXIT
+trap 'find "$WORK" -type d -exec chmod u+rwx {} + 2>/dev/null; rm -rf "$WORK"' EXIT
 
 OUT="$WORK/stdout"
 ERR="$WORK/stderr"
@@ -1098,6 +1098,638 @@ expect_rc 0 "t split empty container"
 run x -q -o "$SCE/extracted" "$SCE/empty.llyc.001"
 expect_rc 0 "x split empty container"
 expect_dir "$SCE/extracted" "x split empty container dir"
+# --- container metadata policy (v3: --metadata=basic|full; WP44) ----------
+py_assert() {
+  local label="$1" code="$2"; shift 2
+  if python3 -I -c "$code" "$@" >/dev/null 2>&1; then ok; else fail "$label"; fi
+}
+
+META="$WORK/meta"
+mkdir -p "$META/tree/sub/deep" "$META/tree/empty" "$META/tree/ro-dir"
+printf 'file body\n' > "$META/tree/file.txt"
+printf '#!/bin/sh\n' > "$META/tree/run.sh"
+printf 'ro\n' > "$META/tree/ro-dir/ro.txt"
+chmod 640 "$META/tree/file.txt"
+chmod 751 "$META/tree/run.sh"
+chmod 600 "$META/tree/ro-dir/ro.txt"
+chmod 750 "$META/tree/empty"
+chmod 705 "$META/tree/sub"
+chmod 700 "$META/tree/sub/deep"
+chmod 555 "$META/tree/ro-dir"
+ln "$META/tree/file.txt" "$META/tree/hard.txt"
+ln -s file.txt "$META/tree/link.txt"
+ln -s ../file.txt "$META/tree/sub/uplink.txt"
+ln -s ../../outside "$META/tree/escape"
+ln -s /etc/passwd "$META/tree/abs-escape"
+touch -d '2020-01-02 03:04:05.123456789' "$META/tree/file.txt"
+touch -d '2020-02-03 04:05:06.234567891' "$META/tree/run.sh"
+touch -d '2020-03-04 05:06:07.345678912' "$META/tree/ro-dir/ro.txt"
+touch -d '2021-02-03 04:05:06.987654321' "$META/tree/empty"
+touch -d '2021-03-04 05:06:07.111111111' "$META/tree/sub"
+touch -d '2021-04-05 06:07:08.222222222' "$META/tree/sub/deep"
+touch -d '2021-05-06 07:08:09.333333333' "$META/tree/ro-dir"
+FILE_MTIME_NS=$(python3 -I -c 'import os,sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$META/tree/file.txt")
+RUN_MTIME_NS=$(python3 -I -c 'import os,sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$META/tree/run.sh")
+EMPTY_MTIME_NS=$(python3 -I -c 'import os,sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$META/tree/empty")
+RODIR_MTIME_NS=$(python3 -I -c 'import os,sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$META/tree/ro-dir")
+ROFILE_MTIME_NS=$(python3 -I -c 'import os,sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$META/tree/ro-dir/ro.txt")
+META_UID=$(id -u)
+META_GID=$(id -g)
+META_TOTAL=$(find "$META/tree" -type f -printf '%s\n' | awk '{s+=$1} END {print s+0}')
+
+XATTR_OK=0
+if python3 -I - "$META/tree/file.txt" "$META/tree/sub" <<'PY' >/dev/null 2>&1
+import os, sys
+os.setxattr(sys.argv[1], b'user.test', b'value\x00bin')
+os.setxattr(sys.argv[2], b'user.dir', b'dv')
+assert os.getxattr(sys.argv[1], b'user.test') == b'value\x00bin'
+assert os.getxattr(sys.argv[2], b'user.dir') == b'dv'
+PY
+then XATTR_OK=1; fi
+
+# default creation remains v2 and --metadata=none is byte-identical to default
+in_dir "$META" a -q -o def-meta.llyc tree
+expect_rc 0 "meta default a"
+in_dir "$META" a -q --metadata=none -o none-meta.llyc tree
+expect_rc 0 "meta none a"
+if cmp -s "$META/def-meta.llyc" "$META/none-meta.llyc"; then ok; else fail "--metadata=none differs from default v2"; fi
+run info --json "$META/def-meta.llyc"
+expect_rc 0 "meta default info json"
+expect_stdout_has '"container_version":2' "meta default stays v2"
+expect_stdout_has '"metadata_policy":"none"' "meta default policy none"
+
+# basic: mtime seconds+nanoseconds and rwx bits for files and directories
+in_dir "$META" a -o basic.llyc --metadata=basic tree
+expect_rc 0 "meta basic a"
+expect_stdout_has "(container: 8 entries)" "meta basic entry count"
+expect_stdout_has "4 warning(s)" "meta basic symlink warnings"
+expect_stderr_has 'skipping symlink "link.txt"' "meta basic skips symlinks"
+expect_no_temps "$META" "meta basic a"
+run info "$META/basic.llyc"
+expect_rc 0 "meta basic info"
+expect_stdout_has "format: loly container (version 3)" "meta basic version 3"
+expect_stdout_has "metadata: basic" "meta basic policy line"
+expect_stdout_has "metadata_features: mtime, mode" "meta basic features line"
+run list --json "$META/basic.llyc"
+expect_rc 0 "meta basic list json"
+json_check "$OUT" "meta basic list json valid"
+expect_stdout_has '"container_version":3' "meta basic json version"
+expect_stdout_has '"metadata_policy":"basic"' "meta basic json policy"
+expect_stdout_has '"metadata_features":["mtime","mode"]' "meta basic json features"
+expect_stdout_has '"mode":"0751"' "meta basic json executable mode"
+expect_stdout_has '"mtime_sec":' "meta basic json mtime sec"
+expect_stdout_has '"mtime_nsec":' "meta basic json mtime nsec"
+run t "$META/basic.llyc"
+expect_rc 0 "meta basic t"
+in_dir "$META" x -q -o basic-out basic.llyc
+expect_rc 0 "meta basic x"
+expect_no_temps "$META" "meta basic x"
+expect_file_content "$META/basic-out/file.txt" "file body" "meta basic file content"
+expect_file_content "$META/basic-out/ro-dir/ro.txt" "ro" "meta basic read-only dir child"
+expect_dir "$META/basic-out/empty" "meta basic empty dir"
+expect_dir "$META/basic-out/sub/deep" "meta basic nested dir"
+expect_absent "$META/basic-out/link.txt" "meta basic no symlink entry"
+expect_absent "$META/basic-out/escape" "meta basic no unsafe symlink"
+py_assert "meta basic file mode" 'import os,stat,sys; assert "%o" % stat.S_IMODE(os.stat(sys.argv[1]).st_mode) == sys.argv[2]' "$META/basic-out/file.txt" "640"
+py_assert "meta basic executable bit" 'import os,stat,sys; assert "%o" % stat.S_IMODE(os.stat(sys.argv[1]).st_mode) == sys.argv[2]' "$META/basic-out/run.sh" "751"
+py_assert "meta basic read-only file mode" 'import os,stat,sys; assert "%o" % stat.S_IMODE(os.stat(sys.argv[1]).st_mode) == sys.argv[2]' "$META/basic-out/ro-dir/ro.txt" "600"
+py_assert "meta basic empty dir mode" 'import os,stat,sys; assert "%o" % stat.S_IMODE(os.stat(sys.argv[1]).st_mode) == sys.argv[2]' "$META/basic-out/empty" "750"
+py_assert "meta basic sub dir mode" 'import os,stat,sys; assert "%o" % stat.S_IMODE(os.stat(sys.argv[1]).st_mode) == sys.argv[2]' "$META/basic-out/sub" "705"
+py_assert "meta basic deep dir mode" 'import os,stat,sys; assert "%o" % stat.S_IMODE(os.stat(sys.argv[1]).st_mode) == sys.argv[2]' "$META/basic-out/sub/deep" "700"
+py_assert "meta basic read-only dir mode" 'import os,stat,sys; assert "%o" % stat.S_IMODE(os.stat(sys.argv[1]).st_mode) == sys.argv[2]' "$META/basic-out/ro-dir" "555"
+py_assert "meta basic file mtime ns" 'import os,sys; assert os.stat(sys.argv[1]).st_mtime_ns == int(sys.argv[2])' "$META/basic-out/file.txt" "$FILE_MTIME_NS"
+py_assert "meta basic exec mtime ns" 'import os,sys; assert os.stat(sys.argv[1]).st_mtime_ns == int(sys.argv[2])' "$META/basic-out/run.sh" "$RUN_MTIME_NS"
+py_assert "meta basic empty dir mtime ns" 'import os,sys; assert os.stat(sys.argv[1]).st_mtime_ns == int(sys.argv[2])' "$META/basic-out/empty" "$EMPTY_MTIME_NS"
+py_assert "meta basic ro-dir mtime ns" 'import os,sys; assert os.stat(sys.argv[1]).st_mtime_ns == int(sys.argv[2])' "$META/basic-out/ro-dir" "$RODIR_MTIME_NS"
+py_assert "meta basic ro-file mtime ns" 'import os,sys; assert os.stat(sys.argv[1]).st_mtime_ns == int(sys.argv[2])' "$META/basic-out/ro-dir/ro.txt" "$ROFILE_MTIME_NS"
+py_assert "meta basic hardlink independent" 'import os,sys; a=os.stat(sys.argv[1]); b=os.stat(sys.argv[2]); assert a.st_ino != b.st_ino and a.st_nlink == 1' "$META/basic-out/file.txt" "$META/basic-out/hard.txt"
+
+# --no-metadata / --metadata=none on x suppresses applying modes/times
+in_dir "$META" x -q --no-metadata -o basic-nometa basic.llyc
+expect_rc 0 "meta x --no-metadata"
+expect_file_content "$META/basic-nometa/file.txt" "file body" "meta x --no-metadata content"
+py_assert "meta x --no-metadata suppresses mode/time" 'import os,stat,sys; s=os.stat(sys.argv[1]); assert "%o" % stat.S_IMODE(s.st_mode) != sys.argv[2] and s.st_mtime_ns != int(sys.argv[3])' "$META/basic-nometa/file.txt" "640" "$FILE_MTIME_NS"
+in_dir "$META" x -q --metadata=none -o basic-nometa2 basic.llyc
+expect_rc 0 "meta x --metadata=none"
+py_assert "meta x --metadata=none suppresses mode/time" 'import os,stat,sys; s=os.stat(sys.argv[1]); assert "%o" % stat.S_IMODE(s.st_mode) != sys.argv[2] and s.st_mtime_ns != int(sys.argv[3])' "$META/basic-nometa2/run.sh" "751" "$RUN_MTIME_NS"
+expect_no_temps "$META" "meta x --no-metadata"
+
+# full: owner uid/gid, hardlink identity, safe symlinks, xattrs where supported
+in_dir "$META" a -o full.llyc --metadata=full tree
+expect_rc 0 "meta full a"
+expect_stdout_has "(container: 10 entries)" "meta full entry count"
+expect_stdout_has "2 warning(s)" "meta full unsafe symlink warning count"
+expect_stderr_has 'skipping symlink "escape": symlink target escapes container root' "meta full unsafe escape warning"
+expect_stderr_has 'skipping symlink "abs-escape": symlink target is absolute' "meta full unsafe absolute warning"
+expect_no_temps "$META" "meta full a"
+run info "$META/full.llyc"
+expect_rc 0 "meta full info"
+expect_stdout_has "format: loly container (version 3)" "meta full version 3"
+expect_stdout_has "entries: 10 (3 files, 4 directories, 2 symlinks, 1 hardlinks)" "meta full info entry breakdown"
+expect_stdout_has "metadata: full" "meta full policy line"
+expect_stdout_has "metadata_features: mtime, mode, owner, hardlink, symlink, xattr" "meta full features line"
+expect_stdout_has "original_size: $META_TOTAL B" "meta full original size includes hardlink path"
+run list "$META/full.llyc"
+expect_rc 0 "meta full list"
+expect_stdout_has "l  link.txt -> file.txt" "meta full list symlink"
+expect_stdout_has "h  " "meta full list hardlink"
+expect_stdout_has "hardlink_group 1" "meta full list hardlink group"
+expect_stdout_has "uid $META_UID, gid $META_GID" "meta full list owner ids"
+run list --json "$META/full.llyc"
+expect_rc 0 "meta full list json"
+json_check "$OUT" "meta full list json valid"
+expect_stdout_has '"container_version":3' "meta full json version"
+expect_stdout_has '"metadata_policy":"full"' "meta full json policy"
+expect_stdout_has '"symlink_count":2' "meta full json symlink count"
+expect_stdout_has '"hardlink_count":1' "meta full json hardlink count"
+expect_stdout_has '"kind":"symlink"' "meta full json symlink kind"
+expect_stdout_has '"kind":"hardlink"' "meta full json hardlink kind"
+expect_stdout_has '"symlink_target":"file.txt"' "meta full json symlink target"
+expect_stdout_has '"hardlink_group":1' "meta full json hardlink group"
+expect_stdout_has '"uid":'"$META_UID" "meta full json uid"
+expect_stdout_has '"gid":'"$META_GID" "meta full json gid"
+if [ "$XATTR_OK" -eq 1 ]; then
+  expect_stdout_has '"xattrs":["user.test"]' "meta full json xattr names"
+fi
+run t "$META/full.llyc"
+expect_rc 0 "meta full t"
+run t --max-output=$((META_TOTAL - 1)) "$META/full.llyc"
+expect_rc 1 "meta full max-output counts hardlink paths"
+expect_stderr_has "--max-output exceeded" "meta full max-output message"
+run t --max-output="$META_TOTAL" "$META/full.llyc"
+expect_rc 0 "meta full max-output exact total"
+in_dir "$META" x -q -o full-out full.llyc
+expect_rc 0 "meta full x"
+expect_no_temps "$META" "meta full x"
+expect_file_content "$META/full-out/file.txt" "file body" "meta full file content"
+expect_file_content "$META/full-out/hard.txt" "file body" "meta full hardlink content"
+expect_file_content "$META/full-out/ro-dir/ro.txt" "ro" "meta full read-only child"
+expect_absent "$META/full-out/escape" "meta full unsafe symlink absent"
+expect_absent "$META/full-out/abs-escape" "meta full absolute symlink absent"
+py_assert "meta full symlink readlink" 'import os,sys; assert os.path.islink(sys.argv[1]) and os.readlink(sys.argv[1]) == sys.argv[2]' "$META/full-out/link.txt" "file.txt"
+py_assert "meta full nested symlink readlink" 'import os,sys; assert os.path.islink(sys.argv[1]) and os.readlink(sys.argv[1]) == sys.argv[2]' "$META/full-out/sub/uplink.txt" "../file.txt"
+py_assert "meta full hardlink inode/link count" 'import os,sys; a=os.stat(sys.argv[1]); b=os.stat(sys.argv[2]); assert a.st_ino == b.st_ino and a.st_nlink == 2 and b.st_nlink == 2' "$META/full-out/file.txt" "$META/full-out/hard.txt"
+py_assert "meta full file mode" 'import os,stat,sys; assert "%o" % stat.S_IMODE(os.stat(sys.argv[1]).st_mode) == sys.argv[2]' "$META/full-out/file.txt" "640"
+py_assert "meta full exec mode" 'import os,stat,sys; assert "%o" % stat.S_IMODE(os.stat(sys.argv[1]).st_mode) == sys.argv[2]' "$META/full-out/run.sh" "751"
+py_assert "meta full ro-dir mode" 'import os,stat,sys; assert "%o" % stat.S_IMODE(os.stat(sys.argv[1]).st_mode) == sys.argv[2]' "$META/full-out/ro-dir" "555"
+py_assert "meta full empty dir mtime ns" 'import os,sys; assert os.stat(sys.argv[1]).st_mtime_ns == int(sys.argv[2])' "$META/full-out/empty" "$EMPTY_MTIME_NS"
+py_assert "meta full file mtime ns" 'import os,sys; assert os.stat(sys.argv[1]).st_mtime_ns == int(sys.argv[2])' "$META/full-out/file.txt" "$FILE_MTIME_NS"
+py_assert "meta full owner uid/gid" 'import os,sys; s=os.stat(sys.argv[1]); assert s.st_uid == int(sys.argv[2]) and s.st_gid == int(sys.argv[3])' "$META/full-out/file.txt" "$META_UID" "$META_GID"
+if [ "$XATTR_OK" -eq 1 ]; then
+  py_assert "meta full file xattr roundtrip" 'import os,sys; assert os.getxattr(sys.argv[1], b"user.test") == b"value\x00bin"' "$META/full-out/file.txt"
+  py_assert "meta full dir xattr roundtrip" 'import os,sys; assert os.getxattr(sys.argv[1], b"user.dir") == b"dv"' "$META/full-out/sub"
+fi
+
+# x --no-metadata on full: entries still materialized, metadata not applied
+in_dir "$META" x -q --no-metadata -o full-nometa full.llyc
+expect_rc 0 "meta full x --no-metadata"
+py_assert "meta full --no-metadata keeps hardlink/symlink" 'import os,sys; a=os.stat(sys.argv[1]); b=os.stat(sys.argv[2]); assert a.st_ino == b.st_ino and os.readlink(sys.argv[3]) == os.readlink(sys.argv[4])' "$META/full-nometa/file.txt" "$META/full-nometa/hard.txt" "$META/full-nometa/link.txt" "$META/full-out/link.txt"
+py_assert "meta full --no-metadata suppresses mode/time/xattr" 'import os,stat,sys; s=os.stat(sys.argv[1]); assert "%o" % stat.S_IMODE(s.st_mode) != sys.argv[2] and s.st_mtime_ns != int(sys.argv[3])' "$META/full-nometa/file.txt" "640" "$FILE_MTIME_NS"
+if [ "$XATTR_OK" -eq 1 ]; then
+  py_assert "meta full --no-metadata suppresses xattr" 'import os,sys; assert "user.test" not in os.listxattr(sys.argv[1])' "$META/full-nometa/file.txt"
+fi
+expect_no_temps "$META" "meta full x --no-metadata"
+
+# filter + metadata full combination
+in_dir "$META" a -q --metadata=full --osrep -o full-osrep.llyc tree
+expect_rc 0 "meta full osrep a"
+run t "$META/full-osrep.llyc"
+expect_rc 0 "meta full osrep t"
+in_dir "$META" x -q -o full-osrep-out full-osrep.llyc
+expect_rc 0 "meta full osrep x"
+expect_file_content "$META/full-osrep-out/file.txt" "file body" "meta full osrep content"
+py_assert "meta full osrep hardlink+mode" 'import os,stat,sys; a=os.stat(sys.argv[1]); b=os.stat(sys.argv[2]); assert a.st_ino == b.st_ino and "%o" % stat.S_IMODE(a.st_mode) == sys.argv[3]' "$META/full-osrep-out/file.txt" "$META/full-osrep-out/hard.txt" "640"
+expect_no_temps "$META" "meta full osrep"
+
+# extraction -f merge into existing directory with v3 metadata
+mkdir -p "$META/merge-out/sub"
+printf 'old\n' > "$META/merge-out/file.txt"
+printf 'extra\n' > "$META/merge-out/extra.txt"
+in_dir "$META" x -f -o merge-out full.llyc
+expect_rc 0 "meta v3 merge force"
+expect_file_content "$META/merge-out/file.txt" "file body" "meta v3 merge replaces file"
+expect_file_content "$META/merge-out/extra.txt" "extra" "meta v3 merge keeps extra"
+expect_no_temps "$META" "meta v3 merge force"
+py_assert "meta v3 merge metadata/hardlink/symlink" 'import os,stat,sys; a=os.stat(sys.argv[1]); b=os.stat(sys.argv[2]); assert a.st_ino == b.st_ino and a.st_nlink == 2 and "%o" % stat.S_IMODE(a.st_mode) == "640" and a.st_mtime_ns == int(sys.argv[3]) and os.readlink(sys.argv[4]) == "file.txt"' "$META/merge-out/file.txt" "$META/merge-out/hard.txt" "$FILE_MTIME_NS" "$META/merge-out/link.txt"
+py_assert "meta v3 merge dir metadata" 'import os,stat,sys; s=os.stat(sys.argv[1]); assert "%o" % stat.S_IMODE(s.st_mode) == "555" and s.st_mtime_ns == int(sys.argv[2])' "$META/merge-out/ro-dir" "$RODIR_MTIME_NS"
+# existing destination conflict: symlink entry cannot replace a directory
+mkdir -p "$META/conflict-out/link.txt"
+in_dir "$META" x -f -o conflict-out full.llyc
+expect_rc 1 "meta v3 symlink cannot replace dir"
+expect_stderr_has "cannot replace directory with file" "meta v3 symlink/dir conflict message"
+expect_dir "$META/conflict-out/link.txt" "meta v3 conflict dir preserved"
+expect_no_temps "$META" "meta v3 conflict"
+# merge refuses a symlink target that would traverse an existing dest symlink
+mkdir -p "$META/symsrc" "$META/evil-out"
+printf 'keep\n' > "$META/symsrc/keep.txt"
+ln -s missing/file.txt "$META/symsrc/s"
+in_dir "$META" a -q --metadata=full -o symonly.llyc symsrc
+expect_rc 0 "meta symonly a"
+printf 'outside precious\n' > "$META/outside.txt"
+ln -s "$META/outside.txt" "$META/evil-out/missing"
+in_dir "$META" x -f -o evil-out symonly.llyc
+expect_rc 1 "meta v3 merge symlink target through dest symlink refused"
+expect_stderr_has "destination symlink target contains a symlink" "meta v3 merge symlink target message"
+expect_file_content "$META/outside.txt" "outside precious" "meta v3 merge did not follow/alter outside target"
+expect_absent "$META/evil-out/s" "meta v3 merge refused no partial symlink"
+expect_no_temps "$META" "meta v3 merge target refusal"
+
+# decoder-only build extracts/verifies v3 safely (metadata or --no-metadata)
+DECBIN="${LOLY_TEST_DECODER_BIN:-$ROOT/build/linux-x64-decoder/loly}"
+if [ -x "$DECBIN" ]; then
+  "$DECBIN" t "$META/full.llyc" >"$OUT" 2>"$ERR"; RC=$?
+  expect_rc 0 "meta v3 decoder-only t"
+  "$DECBIN" x -q -o "$META/dec-out" "$META/full.llyc" >"$OUT" 2>"$ERR"; RC=$?
+  expect_rc 0 "meta v3 decoder-only x"
+  py_assert "meta v3 decoder-only metadata/hardlink/symlink" 'import os,stat,sys; a=os.stat(sys.argv[1]); b=os.stat(sys.argv[2]); assert a.st_ino == b.st_ino and a.st_nlink == 2 and "%o" % stat.S_IMODE(a.st_mode) == "640" and a.st_mtime_ns == int(sys.argv[3]) and os.readlink(sys.argv[4]) == "file.txt"' "$META/dec-out/file.txt" "$META/dec-out/hard.txt" "$FILE_MTIME_NS" "$META/dec-out/link.txt"
+  "$DECBIN" x -q --no-metadata -o "$META/dec-nometa" "$META/full.llyc" >"$OUT" 2>"$ERR"; RC=$?
+  expect_rc 0 "meta v3 decoder-only x --no-metadata"
+  py_assert "meta v3 decoder-only --no-metadata suppresses meta" 'import os,stat,sys; s=os.stat(sys.argv[1]); assert "%o" % stat.S_IMODE(s.st_mode) != "640" and s.st_mtime_ns != int(sys.argv[2])' "$META/dec-nometa/file.txt" "$FILE_MTIME_NS"
+  expect_no_temps "$META" "meta v3 decoder-only"
+fi
+
+# malformed / truncated v3 metadata and path traversal attempts via metadata
+cat > "$WORK/mutate3.py" <<'PY'
+import hashlib, struct, sys
+base, out, mode = sys.argv[1], sys.argv[2], sys.argv[3]
+b = bytearray(open(base, 'rb').read())
+t = len(b) - 80
+assert b[t:t+8] == b'LLYCEOF3', b[t:t+8]
+assert struct.unpack_from('<I', b, 8)[0] == 3
+mo, ms, ts, ec = struct.unpack_from('<QQQQ', b, t+8)
+man = bytearray(b[mo:mo+ms])
+assert struct.unpack_from('<I', man, 0)[0] == 3
+n = struct.unpack_from('<I', man, 4)[0]
+assert struct.unpack_from('<I', man, 88)[0] == 0
+assert struct.unpack_from('<I', man, 92)[0] == 0
+fid, plen, vlen, res2 = struct.unpack_from('<IIII', man, 64)
+assert res2 == 0
+policy, feat = struct.unpack_from('<II', man, 80)
+pos = 96
+gparams = bytes(man[pos:pos+plen]); pos += plen
+gver = bytes(man[pos:pos+vlen]); pos += vlen
+entries = []
+for _ in range(n):
+    fixed = bytearray(man[pos:pos+124]); pos += 124
+    nlen = struct.unpack_from('<I', fixed, 4)[0]
+    epl, evl = struct.unpack_from('<II', fixed, 76)
+    ml, tl = struct.unpack_from('<II', fixed, 112)
+    name = bytes(man[pos:pos+nlen]); pos += nlen
+    ep = bytes(man[pos:pos+epl]); pos += epl
+    ev = bytes(man[pos:pos+evl]); pos += evl
+    meta = bytearray(man[pos:pos+ml]); pos += ml
+    tgt = bytes(man[pos:pos+tl]); pos += tl
+    entries.append([fixed, name, ep, ev, meta, tgt])
+assert pos == len(man)
+
+def first_kind(k):
+    for e in entries:
+        if struct.unpack_from('<I', e[0], 0)[0] == k:
+            return e
+    raise SystemExit('no entry kind %d' % k)
+
+if mode == 'nsec':
+    e = first_kind(0)
+    struct.pack_into('<I', e[0], 104, 1000000000)
+elif mode == 'mode':
+    e = first_kind(0)
+    struct.pack_into('<I', e[0], 84, 0o7777)
+elif mode == 'xattrname':
+    found = False
+    for e in entries:
+        if e[4]:
+            nl, vl = struct.unpack_from('<II', e[4], 0)
+            e[4][8:8+min(5, nl)] = b'secur'[:min(5, nl)]
+            found = True
+            break
+    if not found:
+        raise SystemExit('no xattrs in fixture')
+elif mode in ('target_escape', 'target_abs'):
+    e = first_kind(2)
+    tgt = b'../../escape' if mode == 'target_escape' else b'/etc/passwd'
+    struct.pack_into('<I', e[0], 116, len(tgt))
+    e[0][40:72] = hashlib.sha256(tgt).digest()
+    e[5] = tgt
+elif mode == 'feature_clear_symlink':
+    feat &= ~16
+elif mode == 'features_incomplete':
+    feat = 2
+elif mode == 'features_unknown':
+    feat = 0x43
+elif mode == 'policy_bad':
+    policy = 9
+elif mode == 'link_bad':
+    e = first_kind(3)
+    struct.pack_into('<I', e[0], 108, 99)
+elif mode == 'link_zero':
+    e = first_kind(3)
+    struct.pack_into('<I', e[0], 108, 0)
+elif mode == 'link_size':
+    e = first_kind(3)
+    struct.pack_into('<Q', e[0], 8, struct.unpack_from('<Q', e[0], 8)[0] + 1)
+elif mode == 'meta_too_large':
+    e = first_kind(0)
+    struct.pack_into('<I', e[0], 112, 262145)
+elif mode == 'meta_truncated':
+    e = first_kind(0)
+    struct.pack_into('<I', e[0], 112, 200000)
+elif mode == 'under_symlink':
+    e = first_kind(0)
+    nn = b'link.txt/' + e[1]
+    struct.pack_into('<I', e[0], 4, len(nn))
+    e[1] = nn
+elif mode == 'link_under_symlink':
+    e = first_kind(3)
+    nn = b'link.txt/' + e[1]
+    struct.pack_into('<I', e[0], 4, len(nn))
+    e[1] = nn
+elif mode == 'reserved':
+    e = first_kind(0)
+    struct.pack_into('<I', e[0], 120, 1)
+elif mode == 'kind_unknown':
+    e = first_kind(0)
+    struct.pack_into('<I', e[0], 0, 9)
+else:
+    raise SystemExit('unknown mode')
+
+hdr = bytearray(man[:96])
+struct.pack_into('<I', hdr, 80, policy)
+struct.pack_into('<I', hdr, 84, feat)
+newman = bytearray(hdr) + gparams + gver
+for fixed, name, ep, ev, meta, tgt in entries:
+    newman += fixed + name + ep + ev + meta + tgt
+newsha = hashlib.sha256(newman).digest()
+total = mo + len(newman) + 80
+trailer = b'LLYCEOF3' + struct.pack('<QQQQ', mo, len(newman), total, n)
+trailer += newsha + struct.pack('<Q', 0)
+open(out, 'wb').write(bytes(b[:mo]) + bytes(newman) + trailer)
+PY
+
+for spec in \
+  "nsec:invalid metadata timestamp" \
+  "mode:invalid file mode in metadata" \
+  "target_escape:unsafe symlink target: symlink target escapes container root" \
+  "target_abs:unsafe symlink target: symlink target is absolute" \
+  "feature_clear_symlink:symlink entry without symlink metadata feature" \
+  "features_incomplete:incomplete metadata features" \
+  "features_unknown:unsupported metadata features" \
+  "policy_bad:unsupported metadata policy 9" \
+  "link_bad:hardlink group 99 has no base file" \
+  "link_zero:hardlink entry without link group" \
+  "link_size:hardlink size or hash mismatch" \
+  "meta_too_large:extended attribute metadata is too large" \
+  "meta_truncated:truncated entry metadata" \
+  "under_symlink:used as a directory" \
+  "link_under_symlink:used as a directory" \
+  "reserved:nonzero entry reserved field" \
+  "kind_unknown:unknown entry kind 9"; do
+  label="${spec%%:*}"
+  needle="${spec#*:}"
+  python3 -I "$WORK/mutate3.py" "$META/full.llyc" "$META/bad3-$label.llyc" "$label" || fail "mutate3 $label"
+  run t "$META/bad3-$label.llyc"
+  expect_rc 1 "t malformed v3 $label"
+  expect_stderr_has "$needle" "t malformed v3 $label message"
+  expect_stderr_has "ERROR:" "t malformed v3 $label error prefix"
+  run x -o "$META/bad3-$label-out" "$META/bad3-$label.llyc"
+  expect_rc 1 "x malformed v3 $label"
+  expect_absent "$META/bad3-$label-out" "x malformed v3 $label no output"
+done
+if [ "$XATTR_OK" -eq 1 ]; then
+  python3 -I "$WORK/mutate3.py" "$META/full.llyc" "$META/bad3-xattrname.llyc" xattrname || fail "mutate3 xattrname"
+  run t "$META/bad3-xattrname.llyc"
+  expect_rc 1 "t malformed v3 xattrname"
+  expect_stderr_has "only user.* allowed" "t malformed v3 xattrname message"
+  run x -o "$META/bad3-xattrname-out" "$META/bad3-xattrname.llyc"
+  expect_rc 1 "x malformed v3 xattrname"
+  expect_absent "$META/bad3-xattrname-out" "x malformed v3 xattrname no output"
+fi
+# list/info also reject the crafted unsafe symlink target and truncated files
+run list "$META/bad3-target_escape.llyc"
+expect_rc 1 "list malformed v3 target"
+run info "$META/bad3-nsec.llyc"
+expect_rc 1 "info malformed v3 nsec"
+V3SIZE=$(stat -c%s "$META/full.llyc")
+head -c $((V3SIZE - 10)) "$META/full.llyc" > "$META/trunc3-10.llyc"
+run t "$META/trunc3-10.llyc"
+expect_rc 1 "t truncated v3 trailer"
+expect_stderr_has "bad trailer magic" "t truncated v3 trailer message"
+head -c 40 "$META/full.llyc" > "$META/trunc3-40.llyc"
+run t "$META/trunc3-40.llyc"
+expect_rc 1 "t truncated v3 header"
+expect_stderr_has "truncated container" "t truncated v3 header message"
+# adapt the v2 corrupt-manifest helper idea: flip a manifest byte of v3
+python3 -I - "$META/full.llyc" "$META/corrupt3-manifest.llyc" <<'PY'
+import struct, sys
+b = bytearray(open(sys.argv[1], 'rb').read())
+mo = struct.unpack_from('<Q', b, len(b) - 80 + 8)[0]
+b[mo + 20] ^= 0xFF
+open(sys.argv[2], 'wb').write(b)
+PY
+run t "$META/corrupt3-manifest.llyc"
+expect_rc 1 "t corrupt v3 manifest checksum"
+expect_stderr_has "manifest checksum mismatch" "t corrupt v3 manifest message"
+expect_no_temps "$META" "malformed v3 metadata outputs"
+
+# CLI validation: metadata options are strict and command-scoped
+in_dir "$META" a --metadata=bogus -o bad-meta.llyc tree
+expect_rc 2 "metadata invalid value rejected"
+expect_stderr_has "--metadata: none, basic or full" "metadata invalid value message"
+expect_absent "$META/bad-meta.llyc" "metadata invalid value no output"
+in_dir "$META" a --metadata=basic tree/file.txt -o badraw-meta.lly
+expect_rc 2 "metadata basic raw input rejected"
+expect_stderr_has "--metadata needs a directory or filtered file input" "metadata raw input message"
+expect_absent "$META/badraw-meta.lly" "metadata raw input no output"
+run x --metadata=full "$META/full.llyc"
+expect_rc 2 "metadata full on x rejected"
+expect_stderr_has "--metadata=basic|full is for a" "metadata full on x message"
+run t --no-metadata "$META/full.llyc"
+expect_rc 2 "no-metadata on t rejected"
+run list --metadata=none "$META/full.llyc"
+expect_rc 2 "metadata on list rejected"
+run info --no-metadata "$META/full.llyc"
+expect_rc 2 "no-metadata on info rejected"
+
+# Wine quick v3 basic roundtrip (Windows build under Wine; optional)
+WINEBIN="$ROOT/build/windows-x64/loly.exe"
+if command -v wine >/dev/null 2>&1 && [ -x "$WINEBIN" ]; then
+  WT="$META/wine"
+  mkdir -p "$WT/tree/sub"
+  printf 'wine data\n' > "$WT/tree/file.txt"
+  printf 'wine sub\n' > "$WT/tree/sub/s.txt"
+  touch -d '2020-06-07 08:09:10.123456700' "$WT/tree/file.txt"
+  touch -d '2021-07-08 09:10:11.234567800' "$WT/tree/sub"
+  WFILE_NS=$(python3 -I -c 'import os,sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$WT/tree/file.txt")
+  ( cd "$WT" && WINEPREFIX="$WT/wineprefix" WINEDEBUG=-all wine "$WINEBIN" a --metadata=basic tree -o win-basic.llyc ) >"$OUT" 2>"$ERR"
+  RC=$?
+  expect_rc 0 "wine v3 basic a"
+  run list --json "$WT/win-basic.llyc"
+  expect_rc 0 "wine v3 basic list json"
+  json_check "$OUT" "wine v3 basic list json valid"
+  expect_stdout_has '"container_version":3' "wine v3 basic version"
+  expect_stdout_has '"metadata_policy":"basic"' "wine v3 basic policy"
+  run t "$WT/win-basic.llyc"
+  expect_rc 0 "wine v3 basic t (Linux)"
+  in_dir "$WT" x -q -o win-basic-out win-basic.llyc
+  expect_rc 0 "wine v3 basic x (Linux)"
+  expect_file_content "$WT/win-basic-out/file.txt" "wine data" "wine v3 basic file content"
+  py_assert "wine v3 basic mtime roundtrip" 'import os,sys; assert os.stat(sys.argv[1]).st_mtime_ns == int(sys.argv[2])' "$WT/win-basic-out/file.txt" "$WFILE_NS"
+  # Linux-created v3 basic extracted by the Windows build under Wine
+  in_dir "$WT" a -q -o linux-basic.llyc --metadata=basic tree
+  expect_rc 0 "wine v3 linux basic a"
+  ( cd "$WT" && WINEPREFIX="$WT/wineprefix" WINEDEBUG=-all wine "$WINEBIN" x -o win-extracted linux-basic.llyc ) >"$OUT" 2>"$ERR"
+  RC=$?
+  expect_rc 0 "wine v3 basic x (Windows)"
+  expect_file_content "$WT/win-extracted/file.txt" "wine data" "wine v3 basic Windows-extracted content"
+  py_assert "wine v3 basic Windows-extracted mtime" 'import os,sys; assert os.stat(sys.argv[1]).st_mtime_ns == int(sys.argv[2])' "$WT/win-extracted/file.txt" "$WFILE_NS"
+  # Windows test on a Linux-created full container with symlinks/hardlinks
+  ( cd "$META" && WINEPREFIX="$WT/wineprefix" WINEDEBUG=-all wine "$WINEBIN" t full.llyc ) >"$OUT" 2>"$ERR"
+  RC=$?
+  expect_rc 0 "wine v3 full t (Windows)"
+  expect_stdout_has "full.llyc: OK" "wine v3 full t output"
+  WINDECBIN="$ROOT/build/windows-x64-decoder/loly.exe"
+  if [ -x "$WINDECBIN" ]; then
+    ( cd "$WT" && WINEPREFIX="$WT/wineprefix" WINEDEBUG=-all wine "$WINDECBIN" x -q -o win-dec-out linux-basic.llyc ) >"$OUT" 2>"$ERR"
+    RC=$?
+    expect_rc 0 "wine v3 basic decoder-only x (Windows)"
+    expect_file_content "$WT/win-dec-out/file.txt" "wine data" "wine v3 decoder-only content"
+    py_assert "wine v3 decoder-only mtime" 'import os,sys; assert os.stat(sys.argv[1]).st_mtime_ns == int(sys.argv[2])' "$WT/win-dec-out/file.txt" "$WFILE_NS"
+  fi
+  expect_no_temps "$WT" "wine v3 basic"
+else
+  echo "container_smoke: Wine v3 checks skipped (wine or windows-x64 binary unavailable)" >&2
+fi
+
+
+# --- v3 metadata + split volumes interaction ------------------------------
+MS="$WORK/meta-split"
+mkdir -p "$MS/tree/sub" "$MS/tree/empty"
+printf 'split metadata file\n' > "$MS/tree/file.txt"
+chmod 640 "$MS/tree/file.txt"
+printf 'sub content\n' > "$MS/tree/sub/s.txt"
+chmod 751 "$MS/tree/sub/s.txt"
+chmod 750 "$MS/tree/empty"
+cp "$ROOT/tests/fixtures/inputs/random_16k.bin" "$MS/tree/big.bin"
+ln -s file.txt "$MS/tree/link.txt"
+ln "$MS/tree/file.txt" "$MS/tree/hard.txt"
+touch -d '2020-01-02 03:04:05.123456789' "$MS/tree/file.txt"
+
+in_dir "$MS" a -q --metadata=basic --split=1K -o basic-split.llyc tree
+expect_rc 0 "meta split basic a"
+expect_exists "$MS/basic-split.llyc.001" "meta split basic part 001"
+BSP=$(find "$MS" -maxdepth 1 -name 'basic-split.llyc.[0-9]*' -type f | wc -l | tr -d ' ')
+if [ "$BSP" -ge 2 ]; then ok; else fail "meta split basic produced only $BSP parts"; fi
+expect_absent "$MS/basic-split.llyc" "meta split basic no base file"
+MS_MTIME_NS=$(python3 -I -c 'import os,sys; print(os.stat(sys.argv[1]).st_mtime_ns)' "$MS/tree/file.txt")
+run info --json "$MS/basic-split.llyc.001"
+expect_rc 0 "meta split basic info json"
+json_check "$OUT" "meta split basic info json valid"
+expect_stdout_has '"container_version":3' "meta split basic version"
+expect_stdout_has '"metadata_policy":"basic"' "meta split basic policy"
+expect_stdout_has '"parts":'"$BSP" "meta split basic parts"
+run list "$MS/basic-split.llyc.001"
+expect_rc 0 "meta split basic list"
+expect_stdout_has "metadata basic (mtime,mode)" "meta split basic list metadata"
+expect_stdout_has "parts: $BSP" "meta split basic list parts"
+run t "$MS/basic-split.llyc.001"
+expect_rc 0 "meta split basic t"
+in_dir "$MS" x -q -o basic-split-out basic-split.llyc.001
+expect_rc 0 "meta split basic x"
+py_assert "meta split basic mode" 'import os,stat,sys; assert "%o" % stat.S_IMODE(os.stat(sys.argv[1]).st_mode) == sys.argv[2]' "$MS/basic-split-out/file.txt" "640"
+py_assert "meta split basic dir mode" 'import os,stat,sys; assert "%o" % stat.S_IMODE(os.stat(sys.argv[1]).st_mode) == sys.argv[2]' "$MS/basic-split-out/empty" "750"
+py_assert "meta split basic mtime" 'import os,sys; assert os.stat(sys.argv[1]).st_mtime_ns == int(sys.argv[2])' "$MS/basic-split-out/file.txt" "$MS_MTIME_NS"
+in_dir "$MS" x -q --no-metadata -o basic-split-nometa basic-split.llyc.001
+expect_rc 0 "meta split basic x --no-metadata"
+expect_file_content "$MS/basic-split-nometa/file.txt" "split metadata file" "meta split no-metadata content"
+py_assert "meta split no-metadata suppresses mode" 'import os,stat,sys; s=os.stat(sys.argv[1]); assert "%o" % stat.S_IMODE(s.st_mode) != sys.argv[2]' "$MS/basic-split-nometa/file.txt" "640"
+
+in_dir "$MS" a -q --metadata=full --split=1K -o full-split.llyc tree
+expect_rc 0 "meta split full a"
+expect_exists "$MS/full-split.llyc.001" "meta split full part 001"
+run list --json "$MS/full-split.llyc.001"
+expect_rc 0 "meta split full list json"
+json_check "$OUT" "meta split full list json valid"
+expect_stdout_has '"container_version":3' "meta split full version"
+expect_stdout_has '"metadata_policy":"full"' "meta split full policy"
+expect_stdout_has '"kind":"symlink"' "meta split full symlink entry"
+expect_stdout_has '"kind":"hardlink"' "meta split full hardlink entry"
+expect_stdout_has '"hardlink_group":1' "meta split full hardlink group"
+in_dir "$MS" x -q -o full-split-out full-split.llyc.001
+expect_rc 0 "meta split full x"
+if [ -L "$MS/full-split-out/link.txt" ] && [ "$(readlink "$MS/full-split-out/link.txt")" = "file.txt" ]; then ok; else fail "meta split full symlink"; fi
+py_assert "meta split full hardlink" 'import os,sys; a=os.stat(sys.argv[1]); b=os.stat(sys.argv[2]); assert a.st_ino == b.st_ino' "$MS/full-split-out/file.txt" "$MS/full-split-out/hard.txt"
+in_dir "$MS" x -q --no-metadata -o full-split-nometa full-split.llyc.001
+expect_rc 0 "meta split full x --no-metadata"
+if [ -L "$MS/full-split-nometa/link.txt" ]; then ok; else fail "meta split full no-metadata symlink"; fi
+
+# metadata validation with split/filter/include/dry-run
+in_dir "$MS" a --metadata=bogus --split=1K -o bad.llyc tree
+expect_rc 2 "meta split bad mode rejected"
+expect_absent "$MS/bad.llyc.001" "meta split bad mode no start"
+in_dir "$MS" a --metadata=basic --include='file.txt' -q --split=1K -o inc-split.llyc tree
+expect_rc 0 "meta split include a"
+run list "$MS/inc-split.llyc.001"
+expect_rc 0 "meta split include list"
+expect_stdout_has "file.txt" "meta split include file"
+expect_stdout_lacks "sub/s.txt" "meta split include excludes sub"
+in_dir "$MS" a -n --metadata=full --split=1K --json -o dry-split.llyc tree
+expect_rc 0 "meta split dry-run json"
+json_check "$OUT" "meta split dry-run json valid"
+expect_stdout_has '"metadata_policy":"full"' "meta split dry-run policy"
+expect_stdout_has '"split_parts":' "meta split dry-run split parts"
+
+# v3 container extraction/test/info/list from stdin spool
+"$BIN" x -q -o "$MS/stdin-out" - < "$META/basic.llyc" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "meta stdin x"
+expect_file_content "$MS/stdin-out/file.txt" "file body" "meta stdin content"
+py_assert "meta stdin x restores mode" 'import os,stat,sys; assert "%o" % stat.S_IMODE(os.stat(sys.argv[1]).st_mode) == "640"' "$MS/stdin-out/file.txt"
+"$BIN" info - < "$META/basic.llyc" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "meta stdin info"
+expect_stdout_has "metadata: basic" "meta stdin info metadata"
+"$BIN" a --metadata=basic - -o "$MS/stdin-bad.lly" < "$MS/tree/file.txt" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 2 "meta stdin creation rejected"
+expect_stderr_has "--metadata" "meta stdin creation message"
+expect_absent "$MS/stdin-bad.lly" "meta stdin creation no output"
+
+in_dir "$MS" a -q --metadata=full --osrep --split=1K -o osrep-meta.llyc tree
+expect_rc 0 "meta split osrep full a"
+expect_exists "$MS/osrep-meta.llyc.001" "meta split osrep part 001"
+run list --json "$MS/osrep-meta.llyc.001"
+expect_rc 0 "meta split osrep list json"
+json_check "$OUT" "meta split osrep list json valid"
+expect_stdout_has '"filter":"osrep"' "meta split osrep filter"
+expect_stdout_has '"metadata_policy":"full"' "meta split osrep metadata"
+expect_stdout_has '"kind":"hardlink"' "meta split osrep hardlink"
+in_dir "$MS" x -q -o osrep-meta-out osrep-meta.llyc.001
+expect_rc 0 "meta split osrep x"
+if [ -L "$MS/osrep-meta-out/link.txt" ] && [ -f "$MS/osrep-meta-out/big.bin" ]; then ok; else fail "meta split osrep links/content"; fi
+if cmp -s "$MS/tree/big.bin" "$MS/osrep-meta-out/big.bin"; then ok; else fail "meta split osrep big content differs"; fi
+
+CORRUPT="$MS/corrupt"
+mkdir "$CORRUPT"
+for f in "$MS"/full-split.llyc.[0-9]*; do cp "$f" "$CORRUPT/"; done
+LASTPART=$(find "$CORRUPT" -maxdepth 1 -name 'full-split.llyc.[0-9]*' -type f -printf '%f\n' | sort | tail -n 1)
+truncate -s -8 "$CORRUPT/$LASTPART"
+run t "$CORRUPT/full-split.llyc.001"
+expect_rc 1 "meta split corrupt v3 t rejected"
+run x -o "$CORRUPT/out" "$CORRUPT/full-split.llyc.001"
+expect_rc 1 "meta split corrupt v3 x rejected"
+expect_absent "$CORRUPT/out" "meta split corrupt v3 no output"
+
+if [ -x "$DECBIN" ]; then
+  "$DECBIN" x -q -o "$MS/dec-split-out" "$MS/full-split.llyc.001" >"$OUT" 2>"$ERR"
+  RC=$?
+  expect_rc 0 "meta split decoder-only x"
+  if [ -L "$MS/dec-split-out/link.txt" ]; then ok; else fail "meta split decoder-only symlink"; fi
+  py_assert "meta split decoder-only hardlink/mode" 'import os,stat,sys; a=os.stat(sys.argv[1]); b=os.stat(sys.argv[2]); assert a.st_ino == b.st_ino and "%o" % stat.S_IMODE(a.st_mode) == "640"' "$MS/dec-split-out/file.txt" "$MS/dec-split-out/hard.txt"
+  "$DECBIN" x -q --no-metadata -o "$MS/dec-split-nometa" "$MS/full-split.llyc.001" >"$OUT" 2>"$ERR"
+  RC=$?
+  expect_rc 0 "meta split decoder-only x --no-metadata"
+  expect_file_content "$MS/dec-split-nometa/file.txt" "split metadata file" "meta split decoder-only no-metadata content"
+fi
+expect_no_temps "$MS" "meta split cleanup"
 
 # --- final report ---------------------------------------------------------
 if [ "$FAILS" -ne 0 ]; then

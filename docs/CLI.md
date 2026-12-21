@@ -75,8 +75,8 @@ archive `make lib-linux-x64-decoder`).
 
 The FreePascal layer owns argument parsing, paths, bounds, atomic output and
 messages; C owns the codec hot paths behind the ABI in `src/c/loly_dec.h`.
-Folders/containers (`.llyc`, v1/v2) are specified in `docs/CONTAINER.md`; the
-embedded OSREP / external SREP dedup filter layer is specified in
+Folders/containers (`.llyc`, v1/v2/v3) are specified in `docs/CONTAINER.md`;
+the embedded OSREP / external SREP dedup filter layer is specified in
 `docs/SREP.md`.
 Windows x64 uses the same CLI/safety layer with a Win32 implementation of
 `loly_sys` (UTF-16 path conversion, `CreateFileW`/`WriteFile`/`FlushFileBuffers`/
@@ -125,8 +125,9 @@ loly --help, -h                help text
   `-o`/`--output-dir` says otherwise). `.lly` is loly's own default extension;
   the encoder emits a v22c4b raw stream.
   - a directory `DIR` -> `DIR.llyc` (a v2 container with relative paths and
-    empty directories), including with `--include`/`--exclude` entry
-    selection;
+    empty directories, byte-identical default; `--metadata=basic|full` emits
+    a v3 container with the selected metadata policy), including with
+    `--include`/`--exclude` entry selection;
   - with `--osrep` or `--srep`, a regular `NAME` -> `NAME.llyc` single-entry
     container with the filter applied (unfiltered regular files stay raw
     `.lly`); `--include`/`--exclude` apply to that single entry name. Entry
@@ -313,8 +314,12 @@ Policy (strict, validated in `ParseArgs`; violations are usage errors, exit 2):
     `info -`, `list -`, and `x - -o DIR`/`--output-dir DIR` (for example
     `loly x - -o extracted < archive.llyc`); `x` extraction still requires a
     directory destination and is never written to stdout.
-  - `a` from stdin is raw-only: `--osrep`, `--srep`, `--include` and
-    `--exclude` with input `-` are usage errors (exit 2).
+  - `a` from stdin is raw-only: `--osrep`, `--srep`, `--include`,
+    `--exclude`, and `--metadata=basic|full` with input `-` are usage errors
+    (exit 2; `--metadata=none`/`--no-metadata` keep the default raw output).
+    V3 container input from stdin (for example
+    `loly x - -o DIR < v3.llyc`, `loly t - < v3.llyc`, `loly list - < v3.llyc`)
+    uses the same stdin spool and preserves the stored metadata policy.
   - Container **output** to stdout is rejected with exit 2: `a -o -` with a
     filter/entry selection or a directory input (`loly a --osrep f -o -`),
     and `x -o -` when the input is a `.llyc` container (detected by content
@@ -373,6 +378,8 @@ modern CLI (they belong to the legacy compatibility layer).
 | `--srep-path=PATH` | a, x, t | explicit SREP executable or shared library (`.so`/`.so.*`/`.dylib`/`.dll`, e.g. `libsrep.so`/`srep.dll`; exports `srep_run`/`srep_version`); else libraries then executables next to loly, then in `PATH`; relative paths become absolute; invalid/missing path is an error |
 | `--include=GLOB` | a | repeatable container entry selection: keep only regular files matching at least one include glob; ancestor directories of included files and directories whose own path matches are kept |
 | `--exclude=GLOB` | a | repeatable container entry selection: drop matching entries silently; a matching directory prunes its whole subtree; excludes win over includes |
+| `--metadata=MODE` | a, x (only `none` on x) | container metadata policy: `none` default (v2, current behavior), `basic` (v3: mtime seconds+ns + rwx mode bits), `full` (v3: basic + POSIX uid/gid, hardlink identity, safe relative symlinks, `user.*` xattrs where supported); on `x` only `none` is accepted (suppress restoring metadata) |
+| `--no-metadata` | a, x | alias for `--metadata=none`: default v2 creation on `a`; on `x` suppress restoring stored modes/mtimes/owner/xattrs while still materializing entries |
 
 Entry-selection globs are case-sensitive and match the full normalized relative
 path with `/` separators (no leading `/`): `*` matches any sequence of
@@ -392,24 +399,60 @@ a usage error (exit 2), never silently ignored. Duplicate options use the
 last value, except `--fba` and `--fbb` which clear each other (legacy
 behavior; last one wins), and repeatable `--include`/`--exclude` which append.
 
+Metadata policy validation follows the same rules: `--metadata` accepts only
+`none`, `basic` or `full` (anything else exits 2); it is valid for `a` and `x`
+only; on `x` only `none` is accepted (`--metadata=basic|full` exits 2, use
+`--no-metadata`/`--metadata=none` to suppress metadata application); any
+metadata option on `t`, `list`, `info`, `bench` or `selftest` exits 2;
+`--metadata=basic|full` with an unfiltered regular-file input (which would be
+a raw `.lly`) exits 2 with no output (directories and filtered single-entry
+containers are accepted); `--metadata=basic|full` with stdin input `-` is a
+usage error (exit 2); default `a` without metadata options remains
+byte-compatible v2. `--no-metadata` is accepted as an alias for
+`--metadata=none` on both `a` and `x`. Metadata composes with `--split=SIZE`,
+`--include`/`--exclude`, filters, `-n` dry-run and `--json` on creation, and
+with split container part sets on `x`/`t`/`info`/`list` (including
+decoder-only builds).
+
 ### Folders, containers and dedup filters
 
-- `loly a DIR` creates a **`.llyc` v2 container**: every regular file entry is
-  an independent complete v22c4b stream; a manifest stores normalized relative
-  UTF-8 paths, original sizes, stored offsets/sizes, a SHA-256 per original
-  file, a manifest SHA-256, and per-container/per-entry filter metadata
-  (`none`, `osrep` or `srep`, canonical params, version). Empty directories are
-  preserved. Version 1 containers (no filters) remain readable, testable and
-  extractable; new writers always write version 2. The full binary layout,
-  bounds and malformed-input rules are in `docs/CONTAINER.md`; filter details
-  are in `docs/SREP.md`.
+- `loly a DIR` creates a **`.llyc` v2 container** by default: every regular
+  file entry is an independent complete v22c4b stream; a manifest stores
+  normalized relative UTF-8 paths, original sizes, stored offsets/sizes, a
+  SHA-256 per original file, a manifest SHA-256, and per-container/per-entry
+  filter metadata (`none`, `osrep` or `srep`, canonical params, version).
+  Empty directories are preserved. Version 1 containers (no filters) remain
+  readable, testable and extractable; new writers write version 2 unless
+  `--metadata=basic|full` selects **version 3** (see below). The full binary
+  layout, bounds and malformed-input rules are in `docs/CONTAINER.md`; filter
+  details are in `docs/SREP.md`.
+- **Metadata policy (v3, opt-in):** `--metadata=basic` stores mtime
+  (seconds+nanoseconds) and rwx permission bits (dirs additionally sticky;
+  setuid/setgid stripped) for files and directories, including empty
+  directories; `--metadata=full` adds numeric POSIX uid/gid, hardlink identity
+  (one data stream + hardlink entries with per-path size/SHA-256 verification),
+  validated relative symlink entries and `user.*` xattrs where supported.
+  Linux/Unix `full` records all six categories; Windows `full` stores mtime
+  (100ns), read-only-mode and NTFS hardlink identity, ignores owner/xattrs and
+  skips symlink entries with a warning. On creation unsafe/absolute symlink
+  targets and special files are skipped with `WARNING:`; on read unsafe
+  symlink targets, malformed metadata and invalid hardlink groups are rejected
+  as malformed container errors. Extraction applies metadata after content
+  verification, directory modes/mtimes deepest-first, owner/xattr best-effort,
+  creates symlinks only from validated targets (skipping with a warning on
+  unsupported hosts), and refuses merge symlink targets traversing existing
+  destination symlinks. `x --no-metadata` / `x --metadata=none` suppresses
+  applying stored metadata while still materializing entries (files/hardlink
+  links/safe symlinks). `list`/`info`/JSON expose `container_version: 3`,
+  `metadata_policy`, `metadata_features` and per-entry metadata summaries.
 - Safe paths on creation and extraction reject absolute paths, `..`, backslash
   and colon separators/names, control/NUL characters, empty components,
   duplicate or case-colliding paths, file/directory ancestor conflicts and
-  overlapping streams. Symlinks and special files inside a directory are
-  skipped with `WARNING:` and counted in warnings; they are never followed or
-  stored. Not stored yet: timestamps, modes/permissions, ownership, symlinks,
-  hardlink identity, xattrs.
+  overlapping streams. With the default policy and `basic`, symlinks and special
+  files inside a directory are skipped with `WARNING:` and counted in warnings;
+  special files are always skipped. Version 3 `full` stores safe relative
+  symlinks (targets lexically resolving inside the root) and cannot be used to
+  escape the extraction root.
 - **Filters** are opt-in and only valid in containers: raw `.lly`/`.loly`/
   `.lolz` files never contain a filter. `--osrep` uses embedded MIT OSREP
   0.0.23 (mode `m6`/v7 default, v6 modes `m0..m5`/`mx`, in-process, works in
@@ -437,7 +480,8 @@ behavior; last one wins), and repeatable `--include`/`--exclude` which append.
   written. Symlinks and special files are never matched as included files.
 - Containers support `-o`/`--output-dir`, `-f`, `-n/--dry-run`, `--json`,
   `--stats`, `-q`, `--max-output` (on `x`/`t`, limits original bytes),
-  `--threads`, encoder options, `--include`/`--exclude` entry selection and
+  `--threads`, encoder options, `--include`/`--exclude` entry selection,
+  `--metadata=none|basic|full` metadata policy (and `--no-metadata`) and
   `--clean-temps` (stale temp files and stale `.loly-tmp-<pid>-<seq>`
   staging directories) and `--split=SIZE` (split `.llyc` volumes, see Split
   volumes). No solid/whole-container dedup mode yet. Progress includes
@@ -697,12 +741,18 @@ show an `output N parts` stage before publication.
     `x`/`t` lines add `(input: N parts)`, `info` and container `list` print
     `parts: N`, and raw `list` appends `(N parts)`;
   - for containers (`a`/`x`/`t`/`info`/`list`): `container: true`,
-    `entry_count`, `file_count`, `dir_count`; when a container manifest was
-    read (`info`/`list`): `container_version`, `original_size` (sum of original
-    file bytes), `stored_bytes` (container file size), `manifest_bytes`,
-    `filter`, `filter_params`, `filter_version`, `options`; `list` additionally
-    includes `entries` with `path`, `kind`, `size`, `stored_size`, `method`,
-    `sha256`, `filter`, `filter_params`, `filter_version`;
+    `entry_count`, `file_count`, `dir_count`, `symlink_count`,
+    `hardlink_count`; when a container manifest was read (`info`/`list`):
+    `container_version`, `original_size` (sum of original file bytes, including
+    hardlink path sizes), `stored_bytes` (container file size),
+    `manifest_bytes`, `filter`, `filter_params`, `filter_version`,
+    `metadata_policy`, `metadata_features`, `options`; `list` additionally
+    includes `entries` with `path`, `kind` (`file`, `dir`, `symlink` or
+    `hardlink`), `size`, `stored_size`, `method`, `sha256`, `filter`,
+    `filter_params`, `filter_version`, plus v3 metadata fields `mode` (4-digit
+    octal string), `mtime_sec`, `mtime_nsec`, `uid`/`gid` when owner metadata
+    is present, `xattrs` name array when non-empty, `hardlink_group` when
+    non-zero and `symlink_target` for symlinks;
   - on successful `bench`: `runs`, `best_encode_ms`, `best_decode_ms`;
   - with `--stats` on `a`/`x`/`t`: `"stats":{"codec_ms":...,"verify_ms":...,
     "write_ms":...,"total_ms":...}` (numeric, three decimals).
@@ -754,6 +804,9 @@ loly list folder.llyc                  # entries (path/size/filter/sha256 in --j
 loly t folder.llyc                     # verify every stream, size and SHA-256
 loly a --include='*.txt' --exclude='drafts/*' dir  # filtered container entries
 loly a --include='*.txt' --osrep data.bin         # filter + select single entry
+loly a --metadata=basic folder         # v3 container: mtime + rwx modes
+loly a --metadata=full folder          # v3: + uid/gid, hardlinks, safe symlinks, user.* xattrs
+loly x --no-metadata folder.llyc       # extract content/links without restoring metadata
 loly a --osrep data.bin                # single-entry container with embedded OSREP (m6/v7)
 loly a --osrep=mode=m3,block=64K dir   # embedded OSREP v6 method + params
 loly a --srep --srep-path=./srep64 dir # external SREP executable on every entry

@@ -38,6 +38,25 @@ type
   end;
   TDirEntries = array of TDirEntry;
 
+  { No-follow stat metadata used by the container metadata layer. Mode is the
+    raw permission/type low bits; callers mask to rwx/sticky bits. }
+  TEntryStatInfo = record
+    Dev: QWord;
+    Ino: QWord;
+    NLink: LongWord;
+    Mode: LongWord;
+    Uid: LongWord;
+    Gid: LongWord;
+    MtimeSec: Int64;
+    MtimeNsec: LongWord;
+  end;
+
+  TXattrRaw = record
+    Name: string;
+    Value: string;
+  end;
+  TXattrList = array of TXattrRaw;
+
 { Monotonic-ish wall clock in microseconds (for --stats). }
 function MonoUs: QWord;
 
@@ -137,13 +156,51 @@ function EntryIsDirectory(const path: string): Boolean;
 function EntryIsRegularNoFollow(const path: string): Boolean;
 function EntryIsSymlinkNoFollow(const path: string): Boolean;
 
+{ Container metadata helpers (WP44). All are safe no-follow/best-effort
+  operations on Unix and harmless stubs where the platform lacks support. }
+function MetadataPlatformFeatures: LongWord;
+function EntryStatNoFollow(const path: string; out info: TEntryStatInfo): Boolean;
+function EntryReadLink(const path: string; out target: string;
+  out errMsg: string): Boolean;
+function EntryCreateSymlink(const target, linkPath: string;
+  out errMsg: string): Boolean;
+function EntryCreateHardlink(const existingPath, newPath: string;
+  out errMsg: string): Boolean;
+function EntrySetMetaMode(const path: string; mode: LongWord;
+  out errMsg: string): Boolean;
+function EntrySetMetaTime(const path: string; sec: Int64; nsec: LongWord;
+  noFollow: Boolean; out errMsg: string): Boolean;
+function EntrySetMetaOwner(const path: string; uid, gid: LongWord;
+  out errMsg: string): Boolean;
+function EntryListXattrs(const path: string; out attrs: TXattrList;
+  out errMsg: string): Boolean;
+function EntrySetXattr(const path, name, value: string;
+  out errMsg: string): Boolean;
+
 implementation
 
 {$ifdef UNIX}
 uses
   Unix
   {$ifdef linux}, initc{$endif};
+type
+  TUnixTimeSpec = record
+    tv_sec: {$ifdef CPU64}Int64{$else}LongInt{$endif};
+    tv_nsec: {$ifdef CPU64}Int64{$else}LongInt{$endif};
+  end;
 function isatty(fd: cint): cint; cdecl; external 'c' name 'isatty';
+function utimensat(dirfd: cint; pathname: PChar; times: Pointer;
+  flags: cint): cint; cdecl; external 'c' name 'utimensat';
+function lchown(path: PChar; owner, group: LongWord): cint; cdecl;
+  external 'c' name 'lchown';
+{$ifdef linux}
+function listxattr(path, list: PChar; size: csize_t): PtrInt; cdecl;
+  external 'c' name 'listxattr';
+function getxattr(path, name: PChar; value: Pointer; size: csize_t): PtrInt;
+  cdecl; external 'c' name 'getxattr';
+function setxattr(path, name: PChar; value: Pointer; size: csize_t;
+  flags: cint): cint; cdecl; external 'c' name 'setxattr';
+{$endif}
 {$endif}
 
 const
@@ -168,6 +225,7 @@ const
   _O_RDONLY_ = $0000;
   _O_BINARY_ = $8000;
   FILE_READ_ATTRIBUTES_ = $00000080;
+  FILE_WRITE_ATTRIBUTES_ = $00000100;
   IO_REPARSE_TAG_MOUNT_POINT_ = $A0000003;
   MOVEFILE_WRITE_THROUGH_ = 8;
   WIN_EXISTS_ERR = 183;
@@ -1340,7 +1398,9 @@ begin
     Exit;
   end;
   mask := JoinPath(dir, '*');
-  if FindFirst(mask, faAnyFile, sr) <> 0 then
+  { 0x400 is faSymLink: it makes FPC use lstat so dangling symlinks are
+    enumerated instead of being silently dropped by the follow-link probe. }
+  if FindFirst(mask, faAnyFile or $400, sr) <> 0 then
   begin
     { An empty directory makes FindFirst report no match; distinguish it
       from a directory we cannot open. }
@@ -1432,6 +1492,324 @@ begin
   SetLength(entries, cnt);
   Result := True;
 end;
+{$endif}
+
+{$ifdef UNIX}
+function MetadataPlatformFeatures: LongWord;
+begin
+  Result := METADATA_FEATURE_MTIME or METADATA_FEATURE_MODE or
+    METADATA_FEATURE_OWNER or METADATA_FEATURE_HARDLINK or
+    METADATA_FEATURE_SYMLINK;
+  {$ifdef linux}
+  Result := Result or METADATA_FEATURE_XATTR;
+  {$endif}
+end;
+
+function EntryStatNoFollow(const path: string; out info: TEntryStatInfo): Boolean;
+var
+  st: Stat;
+  nsec: QWord;
+begin
+  Result := False;
+  FillChar(info, SizeOf(info), 0);
+  if (path = '') or (Pos(#0, path) > 0) then Exit;
+  if fpLStat(PChar(path), st) <> 0 then Exit;
+  info.Dev := QWord(st.st_dev);
+  info.Ino := QWord(st.st_ino);
+  if QWord(st.st_nlink) > QWord(High(LongWord)) then
+    info.NLink := High(LongWord)
+  else
+    info.NLink := LongWord(st.st_nlink);
+  info.Mode := LongWord(st.st_mode) and $FFF;
+  info.Uid := LongWord(st.st_uid);
+  info.Gid := LongWord(st.st_gid);
+  info.MtimeSec := Int64(st.st_mtime);
+  nsec := QWord(st.st_mtime_nsec);
+  if nsec > 999999999 then nsec := nsec mod 1000000000;
+  info.MtimeNsec := LongWord(nsec);
+  Result := True;
+end;
+
+function EntryReadLink(const path: string; out target: string;
+  out errMsg: string): Boolean;
+var
+  buf: array[0..METADATA_MAX_SYMLINK_TARGET] of Char;
+  got: cint;
+begin
+  Result := False;
+  errMsg := '';
+  target := '';
+  if (path = '') or (Pos(#0, path) > 0) then
+  begin
+    errMsg := 'invalid symlink path';
+    Exit;
+  end;
+  FillChar(buf, SizeOf(buf), 0);
+  got := fpReadLink(PChar(path), @buf[0], csize_t(SizeOf(buf)));
+  if got < 0 then
+  begin
+    errMsg := 'cannot read symlink: ' + SysErrorMessage(fpgeterrno);
+    Exit;
+  end;
+  if got >= cint(SizeOf(buf)) then
+  begin
+    errMsg := 'symlink target is too long';
+    Exit;
+  end;
+  SetLength(target, Integer(got));
+  if got > 0 then
+    Move(buf[0], target[1], Integer(got));
+  Result := True;
+end;
+
+function EntryCreateSymlink(const target, linkPath: string;
+  out errMsg: string): Boolean;
+begin
+  Result := False;
+  errMsg := '';
+  if (target = '') or (Pos(#0, target) > 0) or (linkPath = '') or
+     (Pos(#0, linkPath) > 0) then
+  begin
+    errMsg := 'invalid symlink arguments';
+    Exit;
+  end;
+  if fpSymlink(PChar(target), PChar(linkPath)) = 0 then
+  begin
+    Result := True;
+    Exit;
+  end;
+  errMsg := 'cannot create symlink: ' + SysErrorMessage(fpgeterrno);
+end;
+
+function EntryCreateHardlink(const existingPath, newPath: string;
+  out errMsg: string): Boolean;
+begin
+  Result := False;
+  errMsg := '';
+  if (existingPath = '') or (Pos(#0, existingPath) > 0) or
+     (newPath = '') or (Pos(#0, newPath) > 0) then
+  begin
+    errMsg := 'invalid hardlink arguments';
+    Exit;
+  end;
+  if fpLink(PChar(existingPath), PChar(newPath)) = 0 then
+  begin
+    Result := True;
+    Exit;
+  end;
+  errMsg := 'cannot create hardlink: ' + SysErrorMessage(fpgeterrno);
+end;
+
+function EntrySetMetaMode(const path: string; mode: LongWord;
+  out errMsg: string): Boolean;
+begin
+  Result := False;
+  errMsg := '';
+  if (path = '') or (Pos(#0, path) > 0) then
+  begin
+    errMsg := 'invalid path';
+    Exit;
+  end;
+  if FpChmod(PChar(path), TMode(mode and $3FF)) = 0 then
+  begin
+    Result := True;
+    Exit;
+  end;
+  errMsg := 'cannot set mode: ' + SysErrorMessage(fpgeterrno);
+end;
+
+function EntrySetMetaTime(const path: string; sec: Int64; nsec: LongWord;
+  noFollow: Boolean; out errMsg: string): Boolean;
+var
+  times: array[0..1] of TUnixTimeSpec;
+  flags: cint;
+  s32: Int64;
+begin
+  Result := False;
+  errMsg := '';
+  if (path = '') or (Pos(#0, path) > 0) then
+  begin
+    errMsg := 'invalid path';
+    Exit;
+  end;
+  if nsec > 999999999 then
+  begin
+    errMsg := 'invalid nanosecond timestamp';
+    Exit;
+  end;
+  {$ifdef CPU64}
+  times[0].tv_sec := 0;
+  times[0].tv_nsec := 1073741822; { UTIME_OMIT: preserve atime }
+  times[1].tv_sec := sec;
+  times[1].tv_nsec := nsec;
+  {$else}
+  if (sec < Low(LongInt)) or (sec > High(LongInt)) then
+  begin
+    errMsg := 'timestamp out of 32-bit range';
+    Exit;
+  end;
+  s32 := sec;
+  times[0].tv_sec := LongInt(s32);
+  times[0].tv_nsec := 1073741822;
+  times[1].tv_sec := LongInt(s32);
+  times[1].tv_nsec := LongInt(nsec);
+  {$endif}
+  if noFollow then
+    flags := $100 { AT_SYMLINK_NOFOLLOW }
+  else
+    flags := 0;
+  if utimensat(-100 { AT_FDCWD }, PChar(path), @times[0], flags) = 0 then
+  begin
+    Result := True;
+    Exit;
+  end;
+  errMsg := 'cannot set timestamp: ' + SysErrorMessage(fpgeterrno);
+end;
+
+function EntrySetMetaOwner(const path: string; uid, gid: LongWord;
+  out errMsg: string): Boolean;
+begin
+  Result := False;
+  errMsg := '';
+  if (path = '') or (Pos(#0, path) > 0) then
+  begin
+    errMsg := 'invalid path';
+    Exit;
+  end;
+  if lchown(PChar(path), uid, gid) = 0 then
+  begin
+    Result := True;
+    Exit;
+  end;
+  errMsg := 'cannot set owner: ' + SysErrorMessage(fpgeterrno);
+end;
+
+{$ifdef linux}
+function EntryListXattrs(const path: string; out attrs: TXattrList;
+  out errMsg: string): Boolean;
+var
+  listBuf: string;
+  sz, got: PtrInt;
+  listPos, start, len, idx: SizeInt;
+  name: string;
+  vlen, r: PtrInt;
+begin
+  Result := False;
+  attrs := nil;
+  errMsg := '';
+  if (path = '') or (Pos(#0, path) > 0) then
+  begin
+    errMsg := 'invalid path';
+    Exit;
+  end;
+  sz := listxattr(PChar(path), nil, 0);
+  if sz <= 0 then
+  begin
+    Result := True; { no attributes or unsupported filesystem }
+    Exit;
+  end;
+  if sz > 1048576 then
+  begin
+    errMsg := 'extended attribute name list is too large';
+    Exit;
+  end;
+  SetLength(listBuf, SizeInt(sz));
+  got := listxattr(PChar(path), PChar(listBuf), csize_t(sz));
+  if got < 0 then
+  begin
+    Result := True; { unsupported / permission denied: store nothing }
+    Exit;
+  end;
+  if got > sz then got := sz;
+  listPos := 1;
+  while listPos <= SizeInt(got) do
+  begin
+    start := listPos;
+    while (listPos <= SizeInt(got)) and (listBuf[listPos] <> #0) do Inc(listPos);
+    len := listPos - start;
+    Inc(listPos); { skip NUL }
+    if len <= 0 then Continue;
+    name := Copy(listBuf, start, len);
+    if Copy(name, 1, 5) <> 'user.' then Continue;
+    if Length(name) > METADATA_MAX_XATTR_NAME then
+    begin
+      errMsg := 'extended attribute name is too long';
+      Exit;
+    end;
+    if Length(attrs) >= METADATA_MAX_XATTR_COUNT then
+    begin
+      errMsg := 'too many extended attributes';
+      Exit;
+    end;
+    vlen := getxattr(PChar(path), PChar(name), nil, 0);
+    if vlen < 0 then Continue;
+    if QWord(vlen) > QWord(METADATA_MAX_XATTR_VALUE) then
+    begin
+      errMsg := 'extended attribute value is too large';
+      Exit;
+    end;
+    idx := Length(attrs);
+    SetLength(attrs, idx + 1);
+    attrs[idx].Name := name;
+    attrs[idx].Value := '';
+    if vlen > 0 then
+    begin
+      SetLength(attrs[idx].Value, SizeInt(vlen));
+      r := getxattr(PChar(path), PChar(name),
+        @attrs[idx].Value[1], csize_t(vlen));
+      if r < 0 then
+      begin
+        SetLength(attrs, idx);
+        Continue;
+      end;
+      if r > vlen then r := vlen;
+      if r <> vlen then SetLength(attrs[idx].Value, SizeInt(r));
+    end;
+  end;
+  Result := True;
+end;
+
+function EntrySetXattr(const path, name, value: string;
+  out errMsg: string): Boolean;
+var
+  vptr: Pointer;
+begin
+  Result := False;
+  errMsg := '';
+  if (path = '') or (name = '') or (Pos(#0, path) > 0) or
+     (Pos(#0, name) > 0) then
+  begin
+    errMsg := 'invalid xattr arguments';
+    Exit;
+  end;
+  if Length(value) > 0 then
+    vptr := @value[1]
+  else
+    vptr := nil;
+  if setxattr(PChar(path), PChar(name), vptr, csize_t(Length(value)), 0) = 0 then
+  begin
+    Result := True;
+    Exit;
+  end;
+  errMsg := 'cannot set xattr: ' + SysErrorMessage(fpgeterrno);
+end;
+{$else}
+function EntryListXattrs(const path: string; out attrs: TXattrList;
+  out errMsg: string): Boolean;
+begin
+  attrs := nil;
+  errMsg := '';
+  Result := True;
+end;
+
+function EntrySetXattr(const path, name, value: string;
+  out errMsg: string): Boolean;
+begin
+  errMsg := 'extended attributes are not supported on this platform';
+  Result := False;
+end;
+{$endif}
+
 {$endif}
 
 {$ifdef UNIX}
@@ -2164,6 +2542,250 @@ begin
   else
     Result := (tag = IO_REPARSE_TAG_SYMLINK) or
               (tag = IO_REPARSE_TAG_MOUNT_POINT_);
+end;
+{$endif}
+
+{$ifdef WINDOWS}
+function CreateHardLinkW(lpFileName, lpExistingFileName: PWideChar;
+  lpSecurityAttributes: Pointer): WINBOOL; stdcall;
+  external 'kernel32' name 'CreateHardLinkW';
+function SetFileTimeWin(hFile: THandle; lpCreationTime, lpLastAccessTime,
+  lpLastWriteTime: Pointer): WINBOOL; stdcall;
+  external 'kernel32' name 'SetFileTime';
+
+function MetadataPlatformFeatures: LongWord;
+begin
+  { Windows stores mtime (100ns precision) and a read-only-derived mode, plus
+    NTFS hardlink identity when the filesystem reports it. Owner ids, POSIX
+    xattrs and symlink entries are not stored/created on Windows. }
+  Result := METADATA_FEATURE_MTIME or METADATA_FEATURE_MODE or
+    METADATA_FEATURE_HARDLINK;
+end;
+
+function EntryStatNoFollow(const path: string; out info: TEntryStatInfo): Boolean;
+var
+  w: UnicodeString;
+  h: THandle;
+  fbi: BY_HANDLE_FILE_INFORMATION;
+  attrs: DWORD;
+  v, delta, secs, frac: QWord;
+begin
+  Result := False;
+  FillChar(info, SizeOf(info), 0);
+  if (path = '') or (Pos(#0, path) > 0) then Exit;
+  w := PathW(path);
+  h := CreateFileW(PWideChar(w), FILE_READ_ATTRIBUTES_,
+    FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE,
+    nil, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
+  if h = INVALID_HANDLE_VALUE then Exit;
+  try
+    if not GetFileInformationByHandle(h, fbi) then Exit;
+    info.Dev := QWord(fbi.dwVolumeSerialNumber);
+    info.Ino := (QWord(fbi.nFileIndexHigh) shl 32) or QWord(fbi.nFileIndexLow);
+    info.NLink := LongWord(fbi.nNumberOfLinks);
+    attrs := fbi.dwFileAttributes;
+    if (attrs and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+    begin
+      if (attrs and FILE_ATTRIBUTE_READONLY) <> 0 then
+        info.Mode := &555
+      else
+        info.Mode := &777;
+    end
+    else
+    begin
+      if (attrs and FILE_ATTRIBUTE_READONLY) <> 0 then
+        info.Mode := &444
+      else
+        info.Mode := &666;
+    end;
+    info.Uid := 0;
+    info.Gid := 0;
+    v := (QWord(fbi.ftLastWriteTime.dwHighDateTime) shl 32) or
+      QWord(fbi.ftLastWriteTime.dwLowDateTime);
+    if v >= EPOCH100NS then
+    begin
+      delta := v - EPOCH100NS;
+      secs := delta div 10000000;
+      frac := delta mod 10000000;
+      if secs > QWord(METADATA_MAX_MTIME_SEC) then
+        info.MtimeSec := METADATA_MAX_MTIME_SEC
+      else
+        info.MtimeSec := Int64(secs);
+      info.MtimeNsec := LongWord(frac * 100);
+    end
+    else
+    begin
+      delta := EPOCH100NS - v;
+      secs := delta div 10000000;
+      frac := delta mod 10000000;
+      if frac > 0 then
+      begin
+        Inc(secs);
+        frac := 10000000 - frac;
+      end;
+      if secs > QWord(-METADATA_MIN_MTIME_SEC) then
+        info.MtimeSec := METADATA_MIN_MTIME_SEC
+      else
+        info.MtimeSec := -Int64(secs);
+      info.MtimeNsec := LongWord(frac * 100);
+    end;
+    Result := True;
+  finally
+    CloseHandle(h);
+  end;
+end;
+
+function EntryReadLink(const path: string; out target: string;
+  out errMsg: string): Boolean;
+begin
+  target := '';
+  errMsg := 'symlinks are not supported on Windows';
+  Result := False;
+end;
+
+function EntryCreateSymlink(const target, linkPath: string;
+  out errMsg: string): Boolean;
+begin
+  errMsg := 'symlinks are not supported on Windows';
+  Result := False;
+end;
+
+function EntryCreateHardlink(const existingPath, newPath: string;
+  out errMsg: string): Boolean;
+var
+  wex, wnew: UnicodeString;
+  code: DWORD;
+begin
+  Result := False;
+  errMsg := '';
+  if (existingPath = '') or (newPath = '') or
+     (Pos(#0, existingPath) > 0) or (Pos(#0, newPath) > 0) then
+  begin
+    errMsg := 'invalid hardlink arguments';
+    Exit;
+  end;
+  wex := PathW(existingPath);
+  wnew := PathW(newPath);
+  if CreateHardLinkW(PWideChar(wnew), PWideChar(wex), nil) then
+  begin
+    Result := True;
+    Exit;
+  end;
+  code := GetLastError;
+  errMsg := 'cannot create hardlink: ' + SysErrorMessage(code);
+end;
+
+function EntrySetMetaMode(const path: string; mode: LongWord;
+  out errMsg: string): Boolean;
+var
+  w: UnicodeString;
+  attrs: DWORD;
+  code: DWORD;
+begin
+  Result := False;
+  errMsg := '';
+  if (path = '') or (Pos(#0, path) > 0) then
+  begin
+    errMsg := 'invalid path';
+    Exit;
+  end;
+  w := PathW(path);
+  attrs := GetFileAttributesW(PWideChar(w));
+  if attrs = INVALID_FILE_ATTRIBUTES then
+  begin
+    errMsg := 'cannot read file attributes: ' + SysErrorMessage(GetLastError);
+    Exit;
+  end;
+  if (mode and &200) = 0 then
+    attrs := attrs or FILE_ATTRIBUTE_READONLY
+  else
+    attrs := attrs and (not FILE_ATTRIBUTE_READONLY);
+  if SetFileAttributesW(PWideChar(w), attrs) then
+  begin
+    Result := True;
+    Exit;
+  end;
+  code := GetLastError;
+  errMsg := 'cannot set file attributes: ' + SysErrorMessage(code);
+end;
+
+function EntrySetMetaTime(const path: string; sec: Int64; nsec: LongWord;
+  noFollow: Boolean; out errMsg: string): Boolean;
+var
+  w: UnicodeString;
+  h: THandle;
+  ft: TFileTime;
+  total: QWord;
+  code: DWORD;
+begin
+  Result := False;
+  errMsg := '';
+  if (path = '') or (Pos(#0, path) > 0) then
+  begin
+    errMsg := 'invalid path';
+    Exit;
+  end;
+  if nsec > 999999999 then
+  begin
+    errMsg := 'invalid nanosecond timestamp';
+    Exit;
+  end;
+  if sec < 0 then
+  begin
+    errMsg := 'negative timestamps are not representable on Windows';
+    Exit;
+  end;
+  if QWord(sec) > (High(QWord) - EPOCH100NS) div 10000000 then
+  begin
+    errMsg := 'timestamp out of range on Windows';
+    Exit;
+  end;
+  total := EPOCH100NS + QWord(sec) * 10000000 + QWord(nsec div 100);
+  ft.dwLowDateTime := DWORD(total and $FFFFFFFF);
+  ft.dwHighDateTime := DWORD((total shr 32) and $FFFFFFFF);
+  w := PathW(path);
+  h := CreateFileW(PWideChar(w), FILE_WRITE_ATTRIBUTES_,
+    FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE,
+    nil, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
+  if h = INVALID_HANDLE_VALUE then
+  begin
+    code := GetLastError;
+    errMsg := 'cannot open for timestamp: ' + SysErrorMessage(code);
+    Exit;
+  end;
+  try
+    if SetFileTimeWin(h, nil, nil, @ft) then
+    begin
+      Result := True;
+      Exit;
+    end;
+    code := GetLastError;
+    errMsg := 'cannot set timestamp: ' + SysErrorMessage(code);
+  finally
+    CloseHandle(h);
+  end;
+end;
+
+function EntrySetMetaOwner(const path: string; uid, gid: LongWord;
+  out errMsg: string): Boolean;
+begin
+  errMsg := '';
+  Result := True; { numeric POSIX owner ids are not applied on Windows }
+end;
+
+function EntryListXattrs(const path: string; out attrs: TXattrList;
+  out errMsg: string): Boolean;
+begin
+  attrs := nil;
+  errMsg := '';
+  Result := True;
+end;
+
+function EntrySetXattr(const path, name, value: string;
+  out errMsg: string): Boolean;
+begin
+  errMsg := 'extended attributes are not supported on Windows';
+  Result := False;
 end;
 {$endif}
 

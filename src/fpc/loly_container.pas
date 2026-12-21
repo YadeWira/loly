@@ -1,5 +1,5 @@
 {
-  loly_container -- loly multi-file container format (.llyc), version 2.
+  loly_container -- loly multi-file container format (.llyc), versions 1-3.
 
   Layout (all integers little-endian; see docs/CONTAINER.md):
 
@@ -42,15 +42,20 @@ const
     ('L', 'L', 'Y', 'C', 'E', 'O', 'F', '1');
   CONTAINER_END_MAGIC_V2: array[0..7] of Char =
     ('L', 'L', 'Y', 'C', 'E', 'O', 'F', '2');
+  CONTAINER_END_MAGIC_V3: array[0..7] of Char =
+    ('L', 'L', 'Y', 'C', 'E', 'O', 'F', '3');
   CONTAINER_EXT = '.llyc';
-  CONTAINER_VERSION = 2;
+  CONTAINER_VERSION = 2;        { default writer version without metadata }
   CONTAINER_VERSION_V1 = 1;
+  CONTAINER_VERSION_V3 = 3;
   CONTAINER_HEADER_SIZE = 32;
   CONTAINER_TRAILER_SIZE = 80;
   CONTAINER_MANIFEST_HEADER_SIZE_V1 = 64;
   CONTAINER_MANIFEST_HEADER_SIZE_V2 = 80;
+  CONTAINER_MANIFEST_HEADER_SIZE_V3 = 96;
   CONTAINER_ENTRY_FIXED_SIZE_V1 = 72;
   CONTAINER_ENTRY_FIXED_SIZE_V2 = 84;
+  CONTAINER_ENTRY_FIXED_SIZE_V3 = 124;
   CONTAINER_MAX_MANIFEST_SIZE = QWord(64) * 1024 * 1024;
   CONTAINER_MAX_ENTRIES = 1000000;
   CONTAINER_MAX_NAME_LEN = 4096;
@@ -59,6 +64,8 @@ const
 
   CONTAINER_KIND_FILE = 0;
   CONTAINER_KIND_DIR = 1;
+  CONTAINER_KIND_SYMLINK = 2;
+  CONTAINER_KIND_HARDLINK = 3;
   CONTAINER_METHOD_NONE = 0;
   CONTAINER_METHOD_LOLZ = 1;
 
@@ -75,6 +82,15 @@ type
     FilterKind: LongWord;
     FilterParams: string;
     FilterVersion: string;
+    { Version 3 metadata (zero/empty for v1/v2). }
+    Mode: LongWord;
+    Uid: LongWord;
+    Gid: LongWord;
+    MtimeSec: Int64;
+    MtimeNsec: LongWord;
+    LinkId: LongWord;
+    XattrBlob: string;
+    SymlinkTarget: string;
   end;
   TContainerEntries = array of TContainerEntry;
 
@@ -104,6 +120,8 @@ type
     FilterKind: LongWord;
     FilterParams: string;
     FilterVersion: string;
+    MetadataPolicy: LongWord;
+    MetadataFeatures: LongWord;
   end;
 
   { Seekable container input: either a single descriptor or a virtual
@@ -116,6 +134,12 @@ type
 
 function IsContainerMagic(const header: string): Boolean;
 function ValidateContainerPath(const name: string; out errMsg: string): Boolean;
+function ValidateSymlinkTarget(const entryName, target: string;
+  out errMsg: string): Boolean;
+function ParseXattrBlob(const blob: string; out attrs: TXattrList;
+  out errMsg: string): Boolean;
+function MetadataPolicyName(policy: LongWord): string;
+function MetadataFeaturesText(features: LongWord; const sep: string): string;
 { Container entry-selection globs (--include/--exclude): case-sensitive,
   full normalized relative paths with '/' separators.  '*' matches any
   sequence of characters including '/', '?' matches one UTF-8 character,
@@ -140,11 +164,18 @@ function ReadContainerStreamSource(const src: TContainerSource;
 function ReadContainerStream(fd: cint; const e: TContainerEntry;
   out data: string; out errMsg: string): Boolean;
 function BuildContainerHeader(out data: string): Boolean;
+function BuildContainerHeaderV(version: LongWord; out data: string): Boolean;
 function SerializeManifest(const entries: TContainerEntries;
   const opt: TContainerOptions; const filter: TFilterInfo;
   out data: string; out errMsg: string): Boolean;
+function SerializeManifestV(version, metadataPolicy, metadataFeatures: LongWord;
+  const entries: TContainerEntries; const opt: TContainerOptions;
+  const filter: TFilterInfo; out data: string; out errMsg: string): Boolean;
 function BuildContainerTrailer(manifestOffset, manifestSize, totalSize,
   entryCount: QWord; const manifestSha: TSha256Digest;
+  out data: string): Boolean;
+function BuildContainerTrailerV(version: LongWord; manifestOffset, manifestSize,
+  totalSize, entryCount: QWord; const manifestSha: TSha256Digest;
   out data: string): Boolean;
 function U32ToInt(v: LongWord): Integer;
 function IntToU32(v: Integer): LongWord;
@@ -269,6 +300,142 @@ begin
     end;
   end;
   Result := True;
+end;
+
+function ValidateSymlinkTarget(const entryName, target: string;
+  out errMsg: string): Boolean;
+var
+  i, start, compLen, depth, compCount, c: Integer;
+  ch: Char;
+  comp: string;
+begin
+  Result := False;
+  errMsg := '';
+  if target = '' then
+  begin
+    errMsg := 'empty symlink target';
+    Exit;
+  end;
+  if Length(target) > METADATA_MAX_SYMLINK_TARGET then
+  begin
+    errMsg := 'symlink target is too long';
+    Exit;
+  end;
+  if target[1] = '/' then
+  begin
+    errMsg := 'symlink target is absolute';
+    Exit;
+  end;
+  for i := 1 to Length(target) do
+  begin
+    ch := target[i];
+    c := Ord(ch);
+    if c = 0 then
+    begin
+      errMsg := 'symlink target contains NUL';
+      Exit;
+    end;
+    if (c < 32) or (c = 127) then
+    begin
+      errMsg := 'symlink target contains a control character';
+      Exit;
+    end;
+    if ch = '\' then
+    begin
+      errMsg := 'symlink target contains a backslash';
+      Exit;
+    end;
+    if ch = ':' then
+    begin
+      errMsg := 'symlink target contains a colon';
+      Exit;
+    end;
+  end;
+  depth := 0;
+  for i := 1 to Length(entryName) do
+    if entryName[i] = '/' then Inc(depth);
+  compCount := 0;
+  start := 1;
+  for i := 1 to Length(target) + 1 do
+  begin
+    if (i > Length(target)) or (target[i] = '/') then
+    begin
+      compLen := i - start;
+      if compLen = 0 then
+      begin
+        errMsg := 'symlink target has an empty path component';
+        Exit;
+      end;
+      Inc(compCount);
+      if compCount > CONTAINER_MAX_PATH_COMPONENTS then
+      begin
+        errMsg := 'symlink target has too many components';
+        Exit;
+      end;
+      comp := Copy(target, start, compLen);
+      if comp = '.' then
+      begin
+        { lexical no-op }
+      end
+      else if comp = '..' then
+      begin
+        if depth = 0 then
+        begin
+          errMsg := 'symlink target escapes container root';
+          Exit;
+        end;
+        Dec(depth);
+      end
+      else
+      begin
+        if compLen > CONTAINER_MAX_COMPONENT_LEN then
+        begin
+          errMsg := 'symlink target component is too long';
+          Exit;
+        end;
+        if comp[compLen] in [' ', '.'] then
+        begin
+          errMsg := 'symlink target component ends with a space or dot';
+          Exit;
+        end;
+        Inc(depth);
+        if depth > CONTAINER_MAX_PATH_COMPONENTS then
+        begin
+          errMsg := 'symlink target resolves too deep';
+          Exit;
+        end;
+      end;
+      start := i + 1;
+    end;
+  end;
+  Result := True;
+end;
+
+function MetadataPolicyName(policy: LongWord): string;
+begin
+  case policy of
+    METADATA_NONE: Result := 'none';
+    METADATA_BASIC: Result := 'basic';
+    METADATA_FULL: Result := 'full';
+  else
+    Result := 'unknown';
+  end;
+end;
+
+function MetadataFeaturesText(features: LongWord; const sep: string): string;
+  procedure Add(const name: string);
+  begin
+    if Result <> '' then Result := Result + sep;
+    Result := Result + name;
+  end;
+begin
+  Result := '';
+  if (features and METADATA_FEATURE_MTIME) <> 0 then Add('mtime');
+  if (features and METADATA_FEATURE_MODE) <> 0 then Add('mode');
+  if (features and METADATA_FEATURE_OWNER) <> 0 then Add('owner');
+  if (features and METADATA_FEATURE_HARDLINK) <> 0 then Add('hardlink');
+  if (features and METADATA_FEATURE_SYMLINK) <> 0 then Add('symlink');
+  if (features and METADATA_FEATURE_XATTR) <> 0 then Add('xattr');
 end;
 
 function ValidateGlobPattern(const pattern: string; out errMsg: string): Boolean;
@@ -501,6 +668,92 @@ begin
   Inc(pos, 32);
 end;
 
+function ParseXattrBlob(const blob: string; out attrs: TXattrList;
+  out errMsg: string): Boolean;
+var
+  pos, nameLen, valLen, i, j, c: Integer;
+  name, value: string;
+  dup: Boolean;
+begin
+  Result := False;
+  attrs := nil;
+  errMsg := '';
+  if Length(blob) > METADATA_MAX_BLOB then
+  begin
+    errMsg := 'extended attribute metadata is too large';
+    Exit;
+  end;
+  pos := 0;
+  while pos < Length(blob) do
+  begin
+    if Length(attrs) >= METADATA_MAX_XATTR_COUNT then
+    begin
+      errMsg := 'too many extended attributes';
+      Exit;
+    end;
+    if pos + 8 > Length(blob) then
+    begin
+      errMsg := 'truncated extended attribute metadata';
+      Exit;
+    end;
+    nameLen := Ord(blob[pos + 1]) or (Ord(blob[pos + 2]) shl 8) or
+      (Ord(blob[pos + 3]) shl 16) or (Ord(blob[pos + 4]) shl 24);
+    valLen := Ord(blob[pos + 5]) or (Ord(blob[pos + 6]) shl 8) or
+      (Ord(blob[pos + 7]) shl 16) or (Ord(blob[pos + 8]) shl 24);
+    Inc(pos, 8);
+    if (nameLen < 1) or (nameLen > METADATA_MAX_XATTR_NAME) then
+    begin
+      errMsg := 'invalid extended attribute name length';
+      Exit;
+    end;
+    if (valLen < 0) or (valLen > METADATA_MAX_XATTR_VALUE) then
+    begin
+      errMsg := 'invalid extended attribute value length';
+      Exit;
+    end;
+    if QWord(pos) + QWord(nameLen) + QWord(valLen) > QWord(Length(blob)) then
+    begin
+      errMsg := 'truncated extended attribute metadata';
+      Exit;
+    end;
+    name := Copy(blob, pos + 1, nameLen);
+    Inc(pos, nameLen);
+    value := Copy(blob, pos + 1, valLen);
+    Inc(pos, valLen);
+    if (Length(name) < 6) or (Copy(name, 1, 5) <> 'user.') then
+    begin
+      errMsg := 'unsupported extended attribute name (only user.* allowed)';
+      Exit;
+    end;
+    for i := 1 to Length(name) do
+    begin
+      c := Ord(name[i]);
+      if (c = 0) or (c < 32) or (c = 127) or (c = Ord('/')) then
+      begin
+        errMsg := 'invalid extended attribute name';
+        Exit;
+      end;
+    end;
+    dup := False;
+    for i := 0 to Length(attrs) - 1 do
+      if attrs[i].Name = name then
+      begin
+        dup := True;
+        Break;
+      end;
+    if dup then
+    begin
+      errMsg := 'duplicate extended attribute name';
+      Exit;
+    end;
+    j := Length(attrs);
+    SetLength(attrs, j + 1);
+    attrs[j].Name := name;
+    attrs[j].Value := value;
+  end;
+  Result := True;
+end;
+
 function DigestFromString(const s: string; out d: TSha256Digest): Boolean;
 begin
   Result := Length(s) >= 32;
@@ -691,6 +944,200 @@ begin
   Result := True;
 end;
 
+function DecodeMTimeSec(raw: QWord; out sec: Int64): Boolean;
+const
+  MIN_ABS = QWord(62135596800);
+  MAX_SEC = QWord(253402300799);
+var
+  mag: QWord;
+begin
+  Result := False;
+  sec := 0;
+  if raw >= QWord($8000000000000000) then
+  begin
+    mag := (not raw) + 1;
+    if (mag = 0) or (mag > MIN_ABS) then Exit;
+    sec := -Int64(mag);
+  end
+  else
+  begin
+    if raw > MAX_SEC then Exit;
+    sec := Int64(raw);
+  end;
+  Result := True;
+end;
+
+function ValidateEntryMetadata(const e: TContainerEntry; metadataFeatures: LongWord;
+  out errMsg: string): Boolean;
+var
+  attrs: TXattrList;
+  blobErr: string;
+begin
+  Result := False;
+  errMsg := '';
+  if (e.MtimeNsec > 999999999) or
+     (e.MtimeSec < METADATA_MIN_MTIME_SEC) or
+     (e.MtimeSec > METADATA_MAX_MTIME_SEC) then
+  begin
+    errMsg := 'invalid metadata timestamp';
+    Exit;
+  end;
+  case e.Kind of
+    CONTAINER_KIND_DIR:
+      if (e.Mode and not LongWord($3FF)) <> 0 then
+      begin
+        errMsg := 'invalid directory mode in metadata';
+        Exit;
+      end;
+    CONTAINER_KIND_FILE, CONTAINER_KIND_HARDLINK:
+      if (e.Mode and not LongWord($1FF)) <> 0 then
+      begin
+        errMsg := 'invalid file mode in metadata';
+        Exit;
+      end;
+    CONTAINER_KIND_SYMLINK:
+      if e.Mode <> 0 then
+      begin
+        errMsg := 'invalid symlink mode in metadata';
+        Exit;
+      end;
+  else
+    begin
+      errMsg := 'invalid entry kind for metadata';
+      Exit;
+    end;
+  end;
+  if (metadataFeatures and METADATA_FEATURE_OWNER) = 0 then
+  begin
+    if (e.Uid <> 0) or (e.Gid <> 0) then
+    begin
+      errMsg := 'owner metadata without owner feature';
+      Exit;
+    end;
+  end
+  else if (e.Uid = $FFFFFFFF) or (e.Gid = $FFFFFFFF) then
+  begin
+    errMsg := 'invalid owner id in metadata';
+    Exit;
+  end;
+  if (metadataFeatures and METADATA_FEATURE_XATTR) = 0 then
+  begin
+    if e.XattrBlob <> '' then
+    begin
+      errMsg := 'xattr metadata without xattr feature';
+      Exit;
+    end;
+  end
+  else
+  begin
+    if Length(e.XattrBlob) > METADATA_MAX_BLOB then
+    begin
+      errMsg := 'extended attribute metadata is too large';
+      Exit;
+    end;
+    if e.XattrBlob <> '' then
+      if not ParseXattrBlob(e.XattrBlob, attrs, blobErr) then
+      begin
+        errMsg := blobErr;
+        Exit;
+      end;
+  end;
+  if (metadataFeatures and METADATA_FEATURE_HARDLINK) = 0 then
+  begin
+    if e.LinkId <> 0 then
+    begin
+      errMsg := 'hardlink metadata without hardlink feature';
+      Exit;
+    end;
+  end;
+  if e.Kind = CONTAINER_KIND_HARDLINK then
+  begin
+    if e.LinkId = 0 then
+    begin
+      errMsg := 'hardlink entry without link group';
+      Exit;
+    end;
+  end
+  else if (e.Kind <> CONTAINER_KIND_FILE) and (e.LinkId <> 0) then
+  begin
+    errMsg := 'unexpected link group on non-file entry';
+    Exit;
+  end;
+  if (e.Kind <> CONTAINER_KIND_SYMLINK) and (e.SymlinkTarget <> '') then
+  begin
+    errMsg := 'symlink target on non-symlink entry';
+    Exit;
+  end;
+  Result := True;
+end;
+
+function ValidateHardlinkGroups(const entries: TContainerEntries;
+  out errMsg: string): Boolean;
+var
+  sl: TStringList;
+  counts: array of Integer;
+  i, idx, canon: Integer;
+  key: string;
+  e, ce: TContainerEntry;
+begin
+  Result := False;
+  errMsg := '';
+  sl := TStringList.Create;
+  counts := nil;
+  try
+    sl.Sorted := True;
+    sl.CaseSensitive := True;
+    SetLength(counts, Length(entries));
+    for i := 0 to High(entries) do
+      if (entries[i].Kind = CONTAINER_KIND_FILE) and (entries[i].LinkId <> 0) then
+      begin
+        key := IntToStr(entries[i].LinkId);
+        if sl.Find(key, idx) then
+        begin
+          errMsg := 'duplicate hardlink group ' + key;
+          Exit;
+        end;
+        sl.AddObject(key, TObject(PtrInt(i)));
+      end;
+    for i := 0 to High(entries) do
+    begin
+      e := entries[i];
+      if e.Kind <> CONTAINER_KIND_HARDLINK then Continue;
+      key := IntToStr(e.LinkId);
+      if not sl.Find(key, idx) then
+      begin
+        errMsg := 'hardlink group ' + key + ' has no base file';
+        Exit;
+      end;
+      canon := PtrInt(sl.Objects[idx]);
+      ce := entries[canon];
+      if (e.Size <> ce.Size) or (not DigestsEqual(e.Sha256, ce.Sha256)) then
+      begin
+        errMsg := 'hardlink size or hash mismatch';
+        Exit;
+      end;
+      if (e.Mode <> ce.Mode) or (e.Uid <> ce.Uid) or (e.Gid <> ce.Gid) or
+         (e.MtimeSec <> ce.MtimeSec) or (e.MtimeNsec <> ce.MtimeNsec) or
+         (e.XattrBlob <> ce.XattrBlob) then
+      begin
+        errMsg := 'hardlink metadata mismatch';
+        Exit;
+      end;
+      Inc(counts[canon]);
+    end;
+    for i := 0 to High(entries) do
+      if (entries[i].Kind = CONTAINER_KIND_FILE) and
+         (entries[i].LinkId <> 0) and (counts[i] < 1) then
+      begin
+        errMsg := 'hardlink group without links';
+        Exit;
+      end;
+    Result := True;
+  finally
+    sl.Free;
+  end;
+end;
+
 function ParseManifest(const data: string; containerVersion: LongWord;
   const trailerCount: QWord; var cont: TContainer; out errMsg: string): Boolean;
 var
@@ -701,6 +1148,11 @@ var
   name, params, ver: string;
   manVersion, entryCount: LongWord;
   filterId, gParamsLen, gVerLen, eFilterId, eParamsLen, eVerLen: LongWord;
+  metaPolicy, metaFeatures: LongWord;
+  eMode, eUid, eGid, eLinkId, eMetaLen, eTargetLen, eMtimeNsec, metaRaw: LongWord;
+  secRaw: QWord;
+  eMtimeSec: Int64;
+  eMetaBlob, eTarget, err2: string;
   idxs: TIntArray;
   prevEnd, off, sz: QWord;
 begin
@@ -712,11 +1164,22 @@ begin
     fixedSize := CONTAINER_ENTRY_FIXED_SIZE_V1;
     manVersion := 1;
   end
-  else
+  else if containerVersion = CONTAINER_VERSION then
   begin
     headerSize := CONTAINER_MANIFEST_HEADER_SIZE_V2;
     fixedSize := CONTAINER_ENTRY_FIXED_SIZE_V2;
     manVersion := 2;
+  end
+  else if containerVersion = CONTAINER_VERSION_V3 then
+  begin
+    headerSize := CONTAINER_MANIFEST_HEADER_SIZE_V3;
+    fixedSize := CONTAINER_ENTRY_FIXED_SIZE_V3;
+    manVersion := 3;
+  end
+  else
+  begin
+    errMsg := 'unsupported container version ' + IntToStr(containerVersion);
+    Exit;
   end;
   if Length(data) < headerSize then
   begin
@@ -788,6 +1251,10 @@ begin
   cont.FilterKind := FILTER_NONE;
   cont.FilterParams := '';
   cont.FilterVersion := '';
+  cont.MetadataPolicy := METADATA_NONE;
+  cont.MetadataFeatures := 0;
+  metaPolicy := METADATA_NONE;
+  metaFeatures := 0;
   if containerVersion <> CONTAINER_VERSION_V1 then
   begin
     if not TakeU32(data, pos, filterId) or
@@ -818,6 +1285,52 @@ begin
     begin
       errMsg := 'malformed container: filter version is too long';
       Exit;
+    end;
+    if containerVersion = CONTAINER_VERSION_V3 then
+    begin
+      if not TakeU32(data, pos, metaPolicy) or
+         not TakeU32(data, pos, metaFeatures) or
+         not TakeU32(data, pos, v32) then
+      begin
+        errMsg := 'malformed container: truncated manifest header';
+        Exit;
+      end;
+      if v32 <> 0 then
+      begin
+        errMsg := 'malformed container: nonzero manifest reserved field';
+        Exit;
+      end;
+      if not TakeU32(data, pos, metaRaw) or (metaRaw <> 0) then
+      begin
+        errMsg := 'malformed container: nonzero manifest reserved field';
+        Exit;
+      end;
+      if (metaPolicy <> METADATA_BASIC) and (metaPolicy <> METADATA_FULL) then
+      begin
+        errMsg := 'malformed container: unsupported metadata policy ' +
+          IntToStr(metaPolicy);
+        Exit;
+      end;
+      if (metaFeatures and not LongWord(METADATA_ALL_FEATURES)) <> 0 then
+      begin
+        errMsg := 'malformed container: unsupported metadata features';
+        Exit;
+      end;
+      if (metaFeatures and
+          (METADATA_FEATURE_MTIME or METADATA_FEATURE_MODE)) <>
+          (METADATA_FEATURE_MTIME or METADATA_FEATURE_MODE) then
+      begin
+        errMsg := 'malformed container: incomplete metadata features';
+        Exit;
+      end;
+      if (metaPolicy = METADATA_BASIC) and
+         (metaFeatures <> (METADATA_FEATURE_MTIME or METADATA_FEATURE_MODE)) then
+      begin
+        errMsg := 'malformed container: metadata policy basic with extra features';
+        Exit;
+      end;
+      cont.MetadataPolicy := metaPolicy;
+      cont.MetadataFeatures := metaFeatures;
     end;
     if pos <> headerSize then
     begin
@@ -884,6 +1397,16 @@ begin
     e.FilterKind := FILTER_NONE;
     e.FilterParams := '';
     e.FilterVersion := '';
+    e.XattrBlob := '';
+    e.SymlinkTarget := '';
+    eMode := 0;
+    eUid := 0;
+    eGid := 0;
+    eMtimeSec := 0;
+    eMtimeNsec := 0;
+    eLinkId := 0;
+    eMetaLen := 0;
+    eTargetLen := 0;
     if not TakeU32(data, pos, e.Kind) then
     begin
       errMsg := 'malformed container: truncated entry header';
@@ -953,6 +1476,42 @@ begin
         Exit;
       end;
     end;
+    if containerVersion = CONTAINER_VERSION_V3 then
+    begin
+      if not TakeU32(data, pos, eMode) or
+         not TakeU32(data, pos, eUid) or
+         not TakeU32(data, pos, eGid) or
+         not TakeU64(data, pos, secRaw) or
+         not TakeU32(data, pos, eMtimeNsec) or
+         not TakeU32(data, pos, eLinkId) or
+         not TakeU32(data, pos, eMetaLen) or
+         not TakeU32(data, pos, eTargetLen) or
+         not TakeU32(data, pos, metaRaw) then
+      begin
+        errMsg := 'malformed container: truncated entry header';
+        Exit;
+      end;
+      if metaRaw <> 0 then
+      begin
+        errMsg := 'malformed container: nonzero entry reserved field';
+        Exit;
+      end;
+      if eMetaLen > LongWord(METADATA_MAX_BLOB) then
+      begin
+        errMsg := 'malformed container: extended attribute metadata is too large';
+        Exit;
+      end;
+      if eTargetLen > LongWord(METADATA_MAX_SYMLINK_TARGET) then
+      begin
+        errMsg := 'malformed container: symlink target is too long';
+        Exit;
+      end;
+      if not DecodeMTimeSec(secRaw, eMtimeSec) then
+      begin
+        errMsg := 'malformed container: invalid metadata timestamp';
+        Exit;
+      end;
+    end;
     if pos + nameLen > Length(data) then
     begin
       errMsg := 'malformed container: truncated entry name';
@@ -987,10 +1546,39 @@ begin
         Exit;
       end;
     end;
+    eMetaBlob := '';
+    eTarget := '';
+    if containerVersion = CONTAINER_VERSION_V3 then
+    begin
+      if QWord(pos) + QWord(eMetaLen) + QWord(eTargetLen) >
+         QWord(Length(data)) then
+      begin
+        errMsg := 'malformed container: truncated entry metadata';
+        Exit;
+      end;
+      if eMetaLen > 0 then
+      begin
+        eMetaBlob := Copy(data, pos + 1, SizeInt(eMetaLen));
+        Inc(pos, SizeInt(eMetaLen));
+      end;
+      if eTargetLen > 0 then
+      begin
+        eTarget := Copy(data, pos + 1, SizeInt(eTargetLen));
+        Inc(pos, SizeInt(eTargetLen));
+      end;
+    end;
     e.Name := name;
     e.FilterKind := eFilterId;
     e.FilterParams := params;
     e.FilterVersion := ver;
+    e.Mode := eMode;
+    e.Uid := eUid;
+    e.Gid := eGid;
+    e.MtimeSec := eMtimeSec;
+    e.MtimeNsec := eMtimeNsec;
+    e.LinkId := eLinkId;
+    e.XattrBlob := eMetaBlob;
+    e.SymlinkTarget := eTarget;
 
     if not ValidateContainerPath(e.Name, errMsg) then
     begin
@@ -1014,6 +1602,11 @@ begin
          ((eFilterId <> FILTER_NONE) or (eParamsLen <> 0) or (eVerLen <> 0)) then
       begin
         errMsg := 'malformed container: directory entry with filter metadata';
+        Exit;
+      end;
+      if (containerVersion = CONTAINER_VERSION_V3) and (eTargetLen <> 0) then
+      begin
+        errMsg := 'malformed container: directory entry with symlink target';
         Exit;
       end;
     end
@@ -1046,11 +1639,91 @@ begin
           Exit;
         end;
       end;
+      if (containerVersion = CONTAINER_VERSION_V3) and (eTargetLen <> 0) then
+      begin
+        errMsg := 'malformed container: file entry with symlink target';
+        Exit;
+      end;
+    end
+    else if (e.Kind = CONTAINER_KIND_SYMLINK) and
+            (containerVersion = CONTAINER_VERSION_V3) then
+    begin
+      if (cont.MetadataPolicy <> METADATA_FULL) or
+         ((cont.MetadataFeatures and METADATA_FEATURE_SYMLINK) = 0) then
+      begin
+        errMsg := 'malformed container: symlink entry without symlink metadata feature';
+        Exit;
+      end;
+      if (e.Size <> 0) or (e.StoredOffset <> 0) or (e.StoredSize <> 0) or
+         (e.Method <> CONTAINER_METHOD_NONE) then
+      begin
+        errMsg := 'malformed container: invalid symlink entry';
+        Exit;
+      end;
+      if (eFilterId <> FILTER_NONE) or (eParamsLen <> 0) or (eVerLen <> 0) then
+      begin
+        errMsg := 'malformed container: symlink entry with filter metadata';
+        Exit;
+      end;
+      if (e.Mode <> 0) or (e.XattrBlob <> '') or (e.LinkId <> 0) then
+      begin
+        errMsg := 'malformed container: invalid symlink metadata';
+        Exit;
+      end;
+      if eTargetLen < 1 then
+      begin
+        errMsg := 'malformed container: empty symlink target';
+        Exit;
+      end;
+      if not ValidateSymlinkTarget(e.Name, eTarget, err2) then
+      begin
+        errMsg := 'malformed container: unsafe symlink target: ' + err2;
+        Exit;
+      end;
+      if not DigestsEqual(Sha256OfString(eTarget), e.Sha256) then
+      begin
+        errMsg := 'malformed container: symlink target hash mismatch';
+        Exit;
+      end;
+    end
+    else if (e.Kind = CONTAINER_KIND_HARDLINK) and
+            (containerVersion = CONTAINER_VERSION_V3) then
+    begin
+      if (cont.MetadataPolicy <> METADATA_FULL) or
+         ((cont.MetadataFeatures and METADATA_FEATURE_HARDLINK) = 0) then
+      begin
+        errMsg := 'malformed container: hardlink entry without hardlink metadata feature';
+        Exit;
+      end;
+      if (e.StoredOffset <> 0) or (e.StoredSize <> 0) or
+         (e.Method <> CONTAINER_METHOD_NONE) then
+      begin
+        errMsg := 'malformed container: invalid hardlink entry';
+        Exit;
+      end;
+      if (eFilterId <> FILTER_NONE) or (eParamsLen <> 0) or (eVerLen <> 0) then
+      begin
+        errMsg := 'malformed container: hardlink entry with filter metadata';
+        Exit;
+      end;
+      if eTargetLen <> 0 then
+      begin
+        errMsg := 'malformed container: hardlink entry with symlink target';
+        Exit;
+      end;
     end
     else
     begin
       errMsg := 'malformed container: unknown entry kind ' + IntToStr(e.Kind);
       Exit;
+    end;
+    if containerVersion = CONTAINER_VERSION_V3 then
+    begin
+      if not ValidateEntryMetadata(e, cont.MetadataFeatures, err2) then
+      begin
+        errMsg := 'malformed container: ' + err2;
+        Exit;
+      end;
     end;
     cont.Entries[i] := e;
   end;
@@ -1060,6 +1733,12 @@ begin
     Exit;
   end;
   if not ValidateManifestPaths(cont, errMsg) then Exit;
+  if containerVersion = CONTAINER_VERSION_V3 then
+    if not ValidateHardlinkGroups(cont.Entries, err2) then
+    begin
+      errMsg := 'malformed container: ' + err2;
+      Exit;
+    end;
 
   offsetCount := 0;
   idxs := nil;
@@ -1118,6 +1797,8 @@ begin
   cont.FilterKind := FILTER_NONE;
   cont.FilterParams := '';
   cont.FilterVersion := '';
+  cont.MetadataPolicy := METADATA_NONE;
+  cont.MetadataFeatures := 0;
   if fileSize < CONTAINER_HEADER_SIZE then
   begin
     errMsg := 'truncated container';
@@ -1137,13 +1818,16 @@ begin
     Exit;
   end;
   version := v32;
-  if (version <> CONTAINER_VERSION_V1) and (version <> CONTAINER_VERSION) then
+  if (version <> CONTAINER_VERSION_V1) and (version <> CONTAINER_VERSION) and
+     (version <> CONTAINER_VERSION_V3) then
   begin
     errMsg := 'unsupported container version ' + IntToStr(version);
     Exit;
   end;
   if version = CONTAINER_VERSION_V1 then
     minManSize := CONTAINER_MANIFEST_HEADER_SIZE_V1
+  else if version = CONTAINER_VERSION_V3 then
+    minManSize := CONTAINER_MANIFEST_HEADER_SIZE_V3
   else
     minManSize := CONTAINER_MANIFEST_HEADER_SIZE_V2;
   if fileSize < CONTAINER_HEADER_SIZE + QWord(minManSize) +
@@ -1182,6 +1866,14 @@ begin
     if version = CONTAINER_VERSION_V1 then
     begin
       if trl[i + 1] <> CONTAINER_END_MAGIC_V1[i] then
+      begin
+        errMsg := 'malformed or truncated container: bad trailer magic';
+        Exit;
+      end;
+    end
+    else if version = CONTAINER_VERSION_V3 then
+    begin
+      if trl[i + 1] <> CONTAINER_END_MAGIC_V3[i] then
       begin
         errMsg := 'malformed or truncated container: bad trailer magic';
         Exit;
@@ -1306,37 +1998,97 @@ begin
   Result := ReadContainerStreamSource(ContainerSourceFromFd(fd, 0), e, data, errMsg);
 end;
 
-function BuildContainerHeader(out data: string): Boolean;
+function BuildContainerHeaderV(version: LongWord; out data: string): Boolean;
 var
   pos: SizeInt;
   i: Integer;
 begin
-  Result := True;
+  Result := False;
   data := '';
+  if (version <> CONTAINER_VERSION_V1) and (version <> CONTAINER_VERSION) and
+     (version <> CONTAINER_VERSION_V3) then Exit;
+  Result := True;
   SetLength(data, CONTAINER_HEADER_SIZE);
   FillChar(data[1], CONTAINER_HEADER_SIZE, 0);
   for i := 0 to 7 do
     data[i + 1] := CONTAINER_MAGIC[i];
   pos := 8;
-  PutU32(data, pos, CONTAINER_VERSION);
+  PutU32(data, pos, version);
   PutU32(data, pos, 0);
   PutU64(data, pos, CONTAINER_HEADER_SIZE);
   PutU64(data, pos, 0);
 end;
 
-function SerializeManifest(const entries: TContainerEntries;
-  const opt: TContainerOptions; const filter: TFilterInfo;
-  out data: string; out errMsg: string): Boolean;
+function BuildContainerHeader(out data: string): Boolean;
+begin
+  Result := BuildContainerHeaderV(CONTAINER_VERSION, data);
+end;
+
+function EncodeMTimeSec(sec: Int64): QWord;
+begin
+  if sec < 0 then
+    Result := QWord(0) - QWord(-sec)
+  else
+    Result := QWord(sec);
+end;
+
+function SerializeManifestV(version, metadataPolicy, metadataFeatures: LongWord;
+  const entries: TContainerEntries; const opt: TContainerOptions;
+  const filter: TFilterInfo; out data: string; out errMsg: string): Boolean;
 var
   total, need: QWord;
-  i, nameLen, paramsLen, verLen: Integer;
+  i, nameLen, paramsLen, verLen, metaLen, targetLen: Integer;
   pos: SizeInt;
   e: TContainerEntry;
   metaErr: string;
+  headerSize, fixedSize: Integer;
 begin
   Result := False;
   errMsg := '';
   data := '';
+  if version = CONTAINER_VERSION_V3 then
+  begin
+    headerSize := CONTAINER_MANIFEST_HEADER_SIZE_V3;
+    fixedSize := CONTAINER_ENTRY_FIXED_SIZE_V3;
+    if (metadataPolicy <> METADATA_BASIC) and (metadataPolicy <> METADATA_FULL) then
+    begin
+      errMsg := 'unsupported metadata policy';
+      Exit;
+    end;
+    if (metadataFeatures and not LongWord(METADATA_ALL_FEATURES)) <> 0 then
+    begin
+      errMsg := 'unsupported metadata features';
+      Exit;
+    end;
+    if (metadataFeatures and
+        (METADATA_FEATURE_MTIME or METADATA_FEATURE_MODE)) <>
+        (METADATA_FEATURE_MTIME or METADATA_FEATURE_MODE) then
+    begin
+      errMsg := 'incomplete metadata features';
+      Exit;
+    end;
+    if (metadataPolicy = METADATA_BASIC) and
+       (metadataFeatures <> (METADATA_FEATURE_MTIME or METADATA_FEATURE_MODE)) then
+    begin
+      errMsg := 'metadata policy basic with extra features';
+      Exit;
+    end;
+  end
+  else if version = CONTAINER_VERSION then
+  begin
+    headerSize := CONTAINER_MANIFEST_HEADER_SIZE_V2;
+    fixedSize := CONTAINER_ENTRY_FIXED_SIZE_V2;
+    if (metadataPolicy <> METADATA_NONE) or (metadataFeatures <> 0) then
+    begin
+      errMsg := 'metadata requires container version 3';
+      Exit;
+    end;
+  end
+  else
+  begin
+    errMsg := 'unsupported container version';
+    Exit;
+  end;
   if QWord(Length(entries)) > CONTAINER_MAX_ENTRIES then
   begin
     errMsg := 'too many entries for container';
@@ -1375,32 +2127,148 @@ begin
   for i := 0 to Length(entries) - 1 do
   begin
     e := entries[i];
-    if e.Kind = CONTAINER_KIND_DIR then
+    if e.Flags <> 0 then
     begin
-      if (e.FilterKind <> FILTER_NONE) or (e.FilterParams <> '') or
-         (e.FilterVersion <> '') then
+      errMsg := 'internal error: unsupported entry flags';
+      Exit;
+    end;
+    if version = CONTAINER_VERSION_V3 then
+    begin
+      if (e.MtimeNsec > 999999999) or
+         (e.MtimeSec < METADATA_MIN_MTIME_SEC) or
+         (e.MtimeSec > METADATA_MAX_MTIME_SEC) then
       begin
-        errMsg := 'internal error: directory entry with filter metadata';
+        errMsg := 'internal error: invalid metadata timestamp';
         Exit;
       end;
-    end
-    else if e.Kind = CONTAINER_KIND_FILE then
-    begin
-      if (e.FilterKind <> filter.Kind) or
-         (e.FilterParams <> filter.Params) or
-         (e.FilterVersion <> filter.Version) then
+      if e.Kind = CONTAINER_KIND_DIR then
       begin
-        errMsg := 'internal error: entry filter metadata mismatch';
+        if (e.FilterKind <> FILTER_NONE) or (e.FilterParams <> '') or
+           (e.FilterVersion <> '') then
+        begin
+          errMsg := 'internal error: directory entry with filter metadata';
+          Exit;
+        end;
+        if e.SymlinkTarget <> '' then
+        begin
+          errMsg := 'internal error: directory entry with symlink target';
+          Exit;
+        end;
+      end
+      else if e.Kind = CONTAINER_KIND_FILE then
+      begin
+        if (e.FilterKind <> filter.Kind) or
+           (e.FilterParams <> filter.Params) or
+           (e.FilterVersion <> filter.Version) then
+        begin
+          errMsg := 'internal error: entry filter metadata mismatch';
+          Exit;
+        end;
+        if e.SymlinkTarget <> '' then
+        begin
+          errMsg := 'internal error: file entry with symlink target';
+          Exit;
+        end;
+      end
+      else if e.Kind = CONTAINER_KIND_SYMLINK then
+      begin
+        if (metadataPolicy <> METADATA_FULL) or
+           ((metadataFeatures and METADATA_FEATURE_SYMLINK) = 0) then
+        begin
+          errMsg := 'internal error: symlink entry without symlink feature';
+          Exit;
+        end;
+        if (e.FilterKind <> FILTER_NONE) or (e.FilterParams <> '') or
+           (e.FilterVersion <> '') then
+        begin
+          errMsg := 'internal error: symlink entry with filter metadata';
+          Exit;
+        end;
+        if (e.Size <> 0) or (e.StoredOffset <> 0) or (e.StoredSize <> 0) or
+           (e.Method <> CONTAINER_METHOD_NONE) or (e.Mode <> 0) or
+           (e.XattrBlob <> '') or (e.LinkId <> 0) then
+        begin
+          errMsg := 'internal error: invalid symlink entry';
+          Exit;
+        end;
+        if not ValidateSymlinkTarget(e.Name, e.SymlinkTarget, metaErr) then
+        begin
+          errMsg := 'internal error: unsafe symlink target: ' + metaErr;
+          Exit;
+        end;
+        if not DigestsEqual(Sha256OfString(e.SymlinkTarget), e.Sha256) then
+        begin
+          errMsg := 'internal error: symlink target hash mismatch';
+          Exit;
+        end;
+      end
+      else if e.Kind = CONTAINER_KIND_HARDLINK then
+      begin
+        if (metadataPolicy <> METADATA_FULL) or
+           ((metadataFeatures and METADATA_FEATURE_HARDLINK) = 0) then
+        begin
+          errMsg := 'internal error: hardlink entry without hardlink feature';
+          Exit;
+        end;
+        if (e.FilterKind <> FILTER_NONE) or (e.FilterParams <> '') or
+           (e.FilterVersion <> '') then
+        begin
+          errMsg := 'internal error: hardlink entry with filter metadata';
+          Exit;
+        end;
+        if (e.StoredOffset <> 0) or (e.StoredSize <> 0) or
+           (e.Method <> CONTAINER_METHOD_NONE) or (e.SymlinkTarget <> '') then
+        begin
+          errMsg := 'internal error: invalid hardlink entry';
+          Exit;
+        end;
+      end
+      else
+      begin
+        errMsg := 'internal error: unknown entry kind';
+        Exit;
+      end;
+      if not ValidateEntryMetadata(e, metadataFeatures, metaErr) then
+      begin
+        errMsg := 'internal error: ' + metaErr;
         Exit;
       end;
     end
     else
     begin
-      errMsg := 'internal error: unknown entry kind';
-      Exit;
+      if e.Kind = CONTAINER_KIND_DIR then
+      begin
+        if (e.FilterKind <> FILTER_NONE) or (e.FilterParams <> '') or
+           (e.FilterVersion <> '') then
+        begin
+          errMsg := 'internal error: directory entry with filter metadata';
+          Exit;
+        end;
+      end
+      else if e.Kind = CONTAINER_KIND_FILE then
+      begin
+        if (e.FilterKind <> filter.Kind) or
+           (e.FilterParams <> filter.Params) or
+           (e.FilterVersion <> filter.Version) then
+        begin
+          errMsg := 'internal error: entry filter metadata mismatch';
+          Exit;
+        end;
+      end
+      else
+      begin
+        errMsg := 'internal error: unknown entry kind';
+        Exit;
+      end;
     end;
   end;
-  total := CONTAINER_MANIFEST_HEADER_SIZE_V2;
+  if (version = CONTAINER_VERSION_V3) and
+     not ValidateHardlinkGroups(entries, metaErr) then
+  begin
+    errMsg := 'internal error: ' + metaErr;
+    Exit;
+  end;
+  total := headerSize;
   need := QWord(Length(filter.Params)) + QWord(Length(filter.Version));
   if total > High(QWord) - need then
   begin
@@ -1419,14 +2287,34 @@ begin
     end;
     paramsLen := Length(e.FilterParams);
     verLen := Length(e.FilterVersion);
+    metaLen := Length(e.XattrBlob);
+    targetLen := Length(e.SymlinkTarget);
     if (paramsLen > FILTER_MAX_PARAMS_LEN) or
        (verLen > FILTER_MAX_VERSION_LEN) then
     begin
       errMsg := 'entry filter metadata is too long';
       Exit;
     end;
-    need := QWord(CONTAINER_ENTRY_FIXED_SIZE_V2) + QWord(nameLen) +
-      QWord(paramsLen) + QWord(verLen);
+    if version = CONTAINER_VERSION_V3 then
+    begin
+      if metaLen > METADATA_MAX_BLOB then
+      begin
+        errMsg := 'entry extended attribute metadata is too large';
+        Exit;
+      end;
+      if targetLen > METADATA_MAX_SYMLINK_TARGET then
+      begin
+        errMsg := 'entry symlink target is too long';
+        Exit;
+      end;
+    end
+    else
+    begin
+      metaLen := 0;
+      targetLen := 0;
+    end;
+    need := QWord(fixedSize) + QWord(nameLen) + QWord(paramsLen) +
+      QWord(verLen) + QWord(metaLen) + QWord(targetLen);
     if total > High(QWord) - need then
     begin
       errMsg := 'manifest too large';
@@ -1447,7 +2335,7 @@ begin
 
   SetLength(data, SizeInt(total));
   pos := 0;
-  PutU32(data, pos, 2); { manifest version }
+  PutU32(data, pos, version); { manifest version matches container version }
   PutU32(data, pos, LongWord(Length(entries)));
   PutU32(data, pos, IntToU32(opt.Level));
   PutU32(data, pos, opt.Threads);
@@ -1465,7 +2353,14 @@ begin
   PutU32(data, pos, LongWord(Length(filter.Params)));
   PutU32(data, pos, LongWord(Length(filter.Version)));
   PutU32(data, pos, 0); { reserved2 }
-  if pos <> CONTAINER_MANIFEST_HEADER_SIZE_V2 then
+  if version = CONTAINER_VERSION_V3 then
+  begin
+    PutU32(data, pos, metadataPolicy);
+    PutU32(data, pos, metadataFeatures);
+    PutU32(data, pos, 0); { reserved3 }
+    PutU32(data, pos, 0); { reserved4 }
+  end;
+  if pos <> headerSize then
   begin
     errMsg := 'internal error: manifest header size';
     Exit;
@@ -1479,6 +2374,13 @@ begin
     nameLen := Length(e.Name);
     paramsLen := Length(e.FilterParams);
     verLen := Length(e.FilterVersion);
+    metaLen := 0;
+    targetLen := 0;
+    if version = CONTAINER_VERSION_V3 then
+    begin
+      metaLen := Length(e.XattrBlob);
+      targetLen := Length(e.SymlinkTarget);
+    end;
     PutU32(data, pos, e.Kind);
     PutU32(data, pos, LongWord(nameLen));
     PutU64(data, pos, e.Size);
@@ -1490,9 +2392,26 @@ begin
     PutU32(data, pos, e.FilterKind);
     PutU32(data, pos, LongWord(paramsLen));
     PutU32(data, pos, LongWord(verLen));
+    if version = CONTAINER_VERSION_V3 then
+    begin
+      PutU32(data, pos, e.Mode);
+      PutU32(data, pos, e.Uid);
+      PutU32(data, pos, e.Gid);
+      PutU64(data, pos, EncodeMTimeSec(e.MtimeSec));
+      PutU32(data, pos, e.MtimeNsec);
+      PutU32(data, pos, e.LinkId);
+      PutU32(data, pos, LongWord(metaLen));
+      PutU32(data, pos, LongWord(targetLen));
+      PutU32(data, pos, 0); { reserved }
+    end;
     PutBytes(data, pos, e.Name, nameLen);
     PutBytes(data, pos, e.FilterParams, paramsLen);
     PutBytes(data, pos, e.FilterVersion, verLen);
+    if version = CONTAINER_VERSION_V3 then
+    begin
+      PutBytes(data, pos, e.XattrBlob, metaLen);
+      PutBytes(data, pos, e.SymlinkTarget, targetLen);
+    end;
   end;
   if SizeInt(pos) <> Length(data) then
   begin
@@ -1502,19 +2421,37 @@ begin
   Result := True;
 end;
 
-function BuildContainerTrailer(manifestOffset, manifestSize, totalSize,
-  entryCount: QWord; const manifestSha: TSha256Digest;
+function SerializeManifest(const entries: TContainerEntries;
+  const opt: TContainerOptions; const filter: TFilterInfo;
+  out data: string; out errMsg: string): Boolean;
+begin
+  Result := SerializeManifestV(CONTAINER_VERSION, METADATA_NONE, 0, entries,
+    opt, filter, data, errMsg);
+end;
+
+function BuildContainerTrailerV(version: LongWord; manifestOffset, manifestSize,
+  totalSize, entryCount: QWord; const manifestSha: TSha256Digest;
   out data: string): Boolean;
 var
   pos: SizeInt;
   i: Integer;
 begin
-  Result := True;
+  Result := False;
   data := '';
+  if (version <> CONTAINER_VERSION_V1) and (version <> CONTAINER_VERSION) and
+     (version <> CONTAINER_VERSION_V3) then Exit;
+  Result := True;
   SetLength(data, CONTAINER_TRAILER_SIZE);
   FillChar(data[1], CONTAINER_TRAILER_SIZE, 0);
   for i := 0 to 7 do
-    data[i + 1] := CONTAINER_END_MAGIC_V2[i];
+  begin
+    if version = CONTAINER_VERSION_V1 then
+      data[i + 1] := CONTAINER_END_MAGIC_V1[i]
+    else if version = CONTAINER_VERSION_V3 then
+      data[i + 1] := CONTAINER_END_MAGIC_V3[i]
+    else
+      data[i + 1] := CONTAINER_END_MAGIC_V2[i];
+  end;
   pos := 8;
   PutU64(data, pos, manifestOffset);
   PutU64(data, pos, manifestSize);
@@ -1522,6 +2459,14 @@ begin
   PutU64(data, pos, entryCount);
   PutDigest(data, pos, manifestSha);
   PutU64(data, pos, 0);
+end;
+
+function BuildContainerTrailer(manifestOffset, manifestSize, totalSize,
+  entryCount: QWord; const manifestSha: TSha256Digest;
+  out data: string): Boolean;
+begin
+  Result := BuildContainerTrailerV(CONTAINER_VERSION, manifestOffset,
+    manifestSize, totalSize, entryCount, manifestSha, data);
 end;
 
 end.

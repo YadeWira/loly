@@ -157,7 +157,7 @@ Implementation details:
 - Verification: `file` reports `statically linked`, `ldd` reports
   `not a dynamic executable` (exit non-zero), `readelf -l` has no `INTERP`
   program header and `readelf -d` reports no dynamic section; the binaries
-  run `selftest` (83/83 checks), static x64 full roundtrips a 1 MiB random
+  run `selftest` (91/91 checks), static x64 full roundtrips a 1 MiB random
   input with `--threads=4` byte-identically, and static x86 decodes a packed
   fixture byte-exactly.
 - Caveats: static glibc emits the known linker warning from FPC `cthreads`
@@ -272,10 +272,12 @@ two compile-time defines, in separate build directories:
     message `encoder is not available in this decoder-only build`.
 - **FPC (`-dLOLY_DECODER_ONLY`)**: commands and behavior:
   - `x`, `t`, `info`, `list`, `selftest`, `--help`/`-h`, `--version`/`-V`
-    work normally; full-build output is byte-identical when the define is
-    absent. Split-volume reading (`x`/`t`/`info`/`list` on contiguous
-    `.001`, `.002`, ... raw or `.llyc` part sets) is also available in
-    decoder-only builds: the sequential streaming decoder
+    work normally (including `.llyc` v1/v2/v3 container verification and
+    extraction with the documented metadata subset, and `x --no-metadata`);
+    full-build output is byte-identical when the define is absent.
+    Split-volume reading (`x`/`t`/`info`/`list` on contiguous `.001`, `.002`,
+    ... raw or `.llyc` v2/v3 part sets) is also available in decoder-only
+    builds: the sequential streaming decoder
     (`loly_decode_stream`/`loly_inspect_stream` in `loly_dec.c`) and the
     FreePascal `loly_parts` reader compile into every decoder-only target
     (creation `a --split` remains unavailable with the encoder).
@@ -299,7 +301,7 @@ two compile-time defines, in separate build directories:
     pack unavailable)` line; `--version` prints
     `capabilities: decode inspect`, appends `(decoder-only)` to the build
     line and adds `features: decoder-only (decode + inspect; no encoder)`.
-    `selftest` reports `codec capabilities: 5` and runs all 67 checks
+    `selftest` reports `codec capabilities: 5` and runs all 91 checks
     (including OSREP/container checks; 40 safety checks predate 0.3.0).  Compat `--version`/`--help` add the decoder-only notes.
 - **x64 decoder-only variants**: `linux-x64-decoder` uses the host `fpc`/`gcc`
   and `windows-x64-decoder` reuses the Win64 cross toolchain and flags; both
@@ -320,7 +322,8 @@ two compile-time defines, in separate build directories:
 - **Decoder-only**: every decoder-only target (`linux-x64-decoder`,
   `windows-x64-decoder`, `linux-x86`, `windows-x86`) builds the same split
   reader and streaming decode/inspect entry points and can read split raw
-  streams and split `.llyc` containers (OSREP-filtered ones too); creation
+  streams and split `.llyc` v2/v3 containers (OSREP-filtered ones too, with
+  v3 metadata restored on extraction); creation
   `a --split` is refused as part of the encoder-only `a` command. `--split`
   is parsed/validated in every build (usage error on non-`a` commands).
 - **Streaming integration**: stdin `-` spooling and `-o -` stdout for
@@ -337,7 +340,7 @@ two compile-time defines, in separate build directories:
   container_smoke **493** checks, srep_smoke **516** checks (up to 521 with
   timing-dependent cancellation-progress checks), api_smoke 19); decoder diff
   112/112; compat 277; Linux x64 decoder-only split raw + container roundtrip
-  and selftest (83/83, including WP46 stdin naming checks); Windows x64
+  and selftest (91/91, including WP46 stdin naming and WP44 metadata checks); Windows x64
   `make windows-x64` + Wine selftest/split/stdin/stdout check; Windows x64 decoder-only, Linux x86 and
   Windows x86 builds compile; 48 malformed/edge fixtures split into 7-byte
   parts match single-file decode exit/messages.
@@ -518,6 +521,60 @@ and on the Win32 decoder-only build.
   to Linux (LF).  Decoded/encoded bytes on disk are always binary-exact.
   Console code pages may still affect display of non-ASCII names; the byte
   stream itself is UTF-8.
+
+### Windows container metadata (v3)
+
+`loly a --metadata=basic` / `--metadata=full` and v3 extraction are compiled
+into the Windows x64/x86 full and decoder-only targets using the same FPC
+safety layer (`loly_sys` Windows branch; no BaseUnix):
+
+- **mtime**: read from `GetFileInformationByHandle` (`ftLastWriteTime`,
+  100ns FILETIME units) and applied with `SetFileTime` on a
+  `FILE_WRITE_ATTRIBUTES` handle opened with `FILE_FLAG_BACKUP_SEMANTICS` so
+  directories work; stored nanosecond values are truncated to 100ns
+  precision on Windows (`nsec div 100`), timestamps before 1970 are not
+  represented and are skipped with a best-effort warning on restore.
+- **mode**: Windows has no POSIX rwx bits. Creation maps `FILE_ATTRIBUTE_
+  READONLY` to `0444`/`0555` (read-only file/dir) and otherwise to
+  `0666`/`0777`; restoration applies/clears the read-only attribute only
+  (`SetFileAttributesW`, preserving other attributes). Executable bits and
+  sticky/setgid/setuid semantics are not available on NTFS; a Linux-created
+  mode is stored/validated in the manifest and only its write-bit read-only
+  intent is applied on Windows.
+- **owner / xattr**: POSIX numeric uid/gid and `user.*` xattrs are not
+  stored by the Windows writer (`metadata_features` omits those bits) and
+  are ignored best-effort on extraction of a Unix-created container
+  (`lchown`/`setxattr` are no-ops/false on Windows). Malformed owner/xattr
+  metadata in a foreign container is still rejected structurally during
+  parsing.
+- **hardlinks**: NTFS identity is read from `BY_HANDLE_FILE_INFORMATION`
+  (volume serial + 64-bit file index, link count >= 2, both not zero) and
+  entries are created with `CreateHardLinkW`; if linking fails (e.g.
+  non-NTFS filesystem) extraction falls back to the documented verified
+  content copy. `full` on Windows records `mtime`, `mode` and `hardlink`
+  features.
+- **symlinks**: Windows creation still treats reparse points as symlinks and
+  skips them with a warning (`full` omits the symlink feature on Windows).
+  Extracting a Unix-created `full` container skips its symlink entries with
+  a `WARNING:` and does not attempt `CreateSymbolicLinkW` (which needs
+  privileges); validated targets are never followed. Hardlink/symlink
+  inode identity or merge-target checks for symlinks are Unix-only in
+  practice because no symlink entry is created on Windows.
+- **staging/publish**: same atomic directory rename/merge paths as Unix;
+  directory read-only attributes/modes are applied after children, staging
+  cleanup clears read-only attributes where possible before `RemoveTreeQuiet`.
+
+#### Wine 10 notes
+
+The v3 `basic` roundtrip is verified under Wine 10 (`WINEPREFIX` isolated;
+`loly.exe a --metadata=basic`, Linux `list`/`t`/`x`, and Windows `x` of a
+Linux-created v3 container): content and 100ns-aligned mtimes roundtrip.
+Wine/Z:-drive caveats: host Unix symlinks may appear to the Windows build as
+ordinary files or hardlinks (so Wine stores them as such instead of skipping
+them); `mode` restoration on the host shows Wine/NTFS semantics rather than
+the Linux POSIX bits; POSIX owner ids and xattrs are not restored; Windows
+symlink/reparse-point creation is not attempted. Real Windows NTFS
+symlink/ACL behavior is not covered by Wine.
 
 ## C codec core portability (`src/c/`)
 
@@ -730,6 +787,45 @@ OSREP 0.0.23 plus its v6 encoder/decoder/dedup units under `contrib/osrep/`.
   `make linux-x64-decoder`, `make windows-x64-decoder`, `make linux-x86`,
   `make windows-x86` build cleanly. `build/loly selftest` and
   `build/linux-x64-decoder/loly selftest` -> **67 checks passed, 0 failed**.
+
+## Verification: WP44 container metadata (2026-12-21, Wine 10)
+
+Environment: host x86_64 Linux (Debian 13), local i386 toolchain,
+isolated `WINEPREFIX` under `/tmp`, Wine 10 (`WINEDEBUG=-all`).
+
+- **Builds**: `make clean && make`; `make linux-x64-decoder`, `make linux-x86`,
+  `make windows-x64`, `make windows-x64-decoder`, `make windows-x86` all built
+  cleanly (zero C warnings). `selftest` -> **88 checks passed, 0 failed** on
+  all six targets (Linux x64 full/decoder/i386 and Windows x64 full/decoder/
+  i386 under Wine); the 8 new checks cover symlink-target lexical validation,
+  metadata policy names and xattr blob parsing.
+- **Linux tests**: `make check` -> `cli_smoke` **216**, `container_smoke`
+  **660** with Windows x64/Wine built (632 without the Windows binary, Wine
+  v3 checks skipped), `srep_smoke` **505** with the decoder-only build
+  present (500 without; external SREP not set); `tests/cli/compat_smoke.sh`
+  -> **277 checks**; `tests/run_diff.sh -- tests/decoders/loly.sh` ->
+  **112/112 passed, 0 failed**.
+- **v2 byte compatibility**: default `a`, `a --osrep`, `a --include/--exclude`
+  and `a --metadata=none` containers generated from the same tree were
+  byte-identical to the base `e52ba0f` binary; v1/v2 fixture/read tests pass
+  unchanged.
+- **v3 coverage**: `tests/cli/container_smoke.sh` roundtrips `basic` mtime
+  nanoseconds + rwx/sticky modes (files, empty dirs, read-only dirs,
+  executable bits), `full` hardlinks (same inode/link count, per-path
+  size/SHA-256 verification), safe relative symlinks, unsafe/absolute symlink
+  skipping (source) and rejection (crafted containers), user.* xattrs
+  (conditional on filesystem support), uid/gid metadata, `--no-metadata` /
+  `--metadata=none` extraction suppression, `-f` merge metadata/conflicts,
+  merge symlink-target traversal refusal, byte-identical default v2,
+  malformed/truncated v3 metadata and symlink/hardlink path-traversal
+  rejection, decoder-only Linux x64 extraction, and Windows x64/Wine basic
+  roundtrip plus Linux full container `t` and Windows decoder-only extraction.
+- **Platform subset**: Linux full records all six metadata categories; Windows
+  full records mtime (100ns), read-only mode and NTFS hardlink identity, and
+  skips symlinks/owner/xattrs as documented above. Wine/Z: drive exposes host
+  symlinks as regular/hardlink files and POSIX mode restoration shows Wine/
+  NTFS semantics rather than full Linux permissions; real Windows NTFS
+  symlink/reparse/ACL behavior remains untested under Wine.
 
 ## Verification: 0.2.0 full builds (2026-12-21, Wine 10; historical)
 

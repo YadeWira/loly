@@ -77,6 +77,8 @@ type
     SplitSize: QWord;
     SplitParts: Integer;
     InputParts: Integer;
+    SymlinkCount: Integer;
+    HardlinkCount: Integer;
   end;
 
   TSinkMode = (smDiscard, smAtomic, smCompare, smMemory, smStdout, smSplit);
@@ -1599,17 +1601,22 @@ begin
 end;
 
 procedure CountContainerEntries(const cont: TContainer; out files,
-  dirs: Integer);
+  dirs, symlinks, hardlinks: Integer);
 var
   i: Integer;
 begin
   files := 0;
   dirs := 0;
+  symlinks := 0;
+  hardlinks := 0;
   for i := 0 to Length(cont.Entries) - 1 do
-    if cont.Entries[i].Kind = CONTAINER_KIND_DIR then
-      Inc(dirs)
+    case cont.Entries[i].Kind of
+      CONTAINER_KIND_DIR: Inc(dirs);
+      CONTAINER_KIND_SYMLINK: Inc(symlinks);
+      CONTAINER_KIND_HARDLINK: Inc(hardlinks);
     else
       Inc(files);
+    end;
 end;
 
 function ContainerTotalSize(const cont: TContainer; out total: QWord;
@@ -1623,7 +1630,8 @@ begin
   errMsg := '';
   for i := 0 to Length(cont.Entries) - 1 do
   begin
-    if cont.Entries[i].Kind <> CONTAINER_KIND_FILE then Continue;
+    if (cont.Entries[i].Kind <> CONTAINER_KIND_FILE) and
+       (cont.Entries[i].Kind <> CONTAINER_KIND_HARDLINK) then Continue;
     sz := cont.Entries[i].Size;
     if sz > High(QWord) - total then
     begin
@@ -1660,6 +1668,21 @@ begin
       Exit;
     end;
     e := cont.Entries[i];
+    if e.Kind = CONTAINER_KIND_HARDLINK then
+    begin
+      if e.Size > High(QWord) - totalOut then
+      begin
+        errMsg := 'container total size overflow';
+        Exit;
+      end;
+      Inc(totalOut, e.Size);
+      if (maxTotal <> 0) and (totalOut > maxTotal) then
+      begin
+        errMsg := '--max-output exceeded';
+        Exit;
+      end;
+      Continue;
+    end;
     if e.Kind <> CONTAINER_KIND_FILE then Continue;
     if not ReadContainerStreamSource(src, e, data, derr) then
     begin
@@ -2264,7 +2287,7 @@ begin
       begin
         if EntryIsDirectory(cur) then
         begin
-          if isLast and (e.Kind = CONTAINER_KIND_FILE) then
+          if isLast and (e.Kind <> CONTAINER_KIND_DIR) then
           begin
             errMsg := 'cannot replace directory with file: ' + cur;
             Exit;
@@ -2296,6 +2319,492 @@ begin
   Result := True;
 end;
 
+function ResolveSymlinkRelPath(const entryName, target: string): string;
+var
+  comps: array of string;
+  depth, i, start: Integer;
+  comp: string;
+
+  procedure Push(const c: string);
+  begin
+    if depth >= Length(comps) then SetLength(comps, depth + 16);
+    comps[depth] := c;
+    Inc(depth);
+  end;
+begin
+  comps := nil;
+  depth := 0;
+  start := 1;
+  for i := 1 to Length(entryName) do
+    if entryName[i] = '/' then
+    begin
+      comp := Copy(entryName, start, i - start);
+      if comp <> '' then Push(comp);
+      start := i + 1;
+    end;
+  start := 1;
+  for i := 1 to Length(target) + 1 do
+    if (i > Length(target)) or (target[i] = '/') then
+    begin
+      comp := Copy(target, start, i - start);
+      if comp = '.' then
+      begin
+      end
+      else if comp = '..' then
+      begin
+        if depth > 0 then Dec(depth);
+      end
+      else if comp <> '' then
+        Push(comp);
+      start := i + 1;
+    end;
+  Result := '';
+  for i := 0 to depth - 1 do
+  begin
+    if Result <> '' then Result := Result + '/';
+    Result := Result + comps[i];
+  end;
+end;
+
+function ValidateMergeSymlinkTarget(const dest: string;
+  const e: TContainerEntry; out errMsg: string): Boolean;
+var
+  relp, cur, part: string;
+  p, start: Integer;
+begin
+  Result := False;
+  errMsg := '';
+  relp := ResolveSymlinkRelPath(e.Name, e.SymlinkTarget);
+  cur := dest;
+  start := 1;
+  for p := 1 to Length(relp) + 1 do
+    if (p > Length(relp)) or (relp[p] = '/') then
+    begin
+      part := Copy(relp, start, p - start);
+      start := p + 1;
+      if part = '' then Continue;
+      cur := JoinPath(cur, part);
+      if EntryIsSymlinkNoFollow(cur) then
+      begin
+        errMsg := 'destination symlink target contains a symlink: ' + cur;
+        Exit;
+      end;
+      if not EntryExists(cur) then Break;
+    end;
+  Result := True;
+end;
+
+function ComposeXattrBlob(const attrs: TXattrList; out blob: string;
+  out errMsg: string): Boolean;
+var
+  arr: TXattrList;
+  i, j, k, c, nameLen, valLen: Integer;
+  tmp: TXattrRaw;
+  name, value: string;
+  total, need: QWord;
+  startPos: SizeInt;
+
+  procedure PutBlobU32(var dst: string; var p: SizeInt; v: LongWord);
+  begin
+    dst[p + 1] := AnsiChar(v and $FF);
+    dst[p + 2] := AnsiChar((v shr 8) and $FF);
+    dst[p + 3] := AnsiChar((v shr 16) and $FF);
+    dst[p + 4] := AnsiChar((v shr 24) and $FF);
+    Inc(p, 4);
+  end;
+begin
+  Result := False;
+  blob := '';
+  errMsg := '';
+  if Length(attrs) > METADATA_MAX_XATTR_COUNT then
+  begin
+    errMsg := 'too many extended attributes';
+    Exit;
+  end;
+  arr := nil;
+  SetLength(arr, Length(attrs));
+  for i := 0 to Length(attrs) - 1 do
+    arr[i] := attrs[i];
+  for i := 1 to Length(arr) - 1 do
+  begin
+    tmp := arr[i];
+    j := i - 1;
+    while (j >= 0) and (CompareStr(arr[j].Name, tmp.Name) > 0) do
+    begin
+      arr[j + 1] := arr[j];
+      Dec(j);
+    end;
+    arr[j + 1] := tmp;
+  end;
+  total := 0;
+  for k := 0 to Length(arr) - 1 do
+  begin
+    name := arr[k].Name;
+    value := arr[k].Value;
+    if (Length(name) < 6) or (Length(name) > METADATA_MAX_XATTR_NAME) or
+       (Copy(name, 1, 5) <> 'user.') then
+    begin
+      errMsg := 'invalid extended attribute name';
+      Exit;
+    end;
+    for i := 1 to Length(name) do
+    begin
+      c := Ord(name[i]);
+      if (c = 0) or (c < 32) or (c = 127) or (c = Ord('/')) then
+      begin
+        errMsg := 'invalid extended attribute name';
+        Exit;
+      end;
+    end;
+    if k > 0 then
+      if arr[k - 1].Name = name then
+      begin
+        errMsg := 'duplicate extended attribute name';
+        Exit;
+      end;
+    if Length(value) > METADATA_MAX_XATTR_VALUE then
+    begin
+      errMsg := 'extended attribute value is too large';
+      Exit;
+    end;
+    nameLen := Length(name);
+    valLen := Length(value);
+    need := QWord(8) + QWord(nameLen) + QWord(valLen);
+    if (total > High(QWord) - need) or
+       (total + need > QWord(METADATA_MAX_BLOB)) then
+    begin
+      errMsg := 'extended attribute metadata is too large';
+      Exit;
+    end;
+    startPos := Length(blob);
+    SetLength(blob, startPos + Integer(need));
+    PutBlobU32(blob, startPos, LongWord(nameLen));
+    PutBlobU32(blob, startPos, LongWord(valLen));
+    if nameLen > 0 then Move(name[1], blob[startPos + 1], nameLen);
+    Inc(startPos, nameLen);
+    if valLen > 0 then Move(value[1], blob[startPos + 1], valLen);
+    Inc(total, need);
+  end;
+  Result := True;
+end;
+
+function FillEntryMetadata(const fullPath, rel: string; var e: TContainerEntry;
+  metadataFeatures: LongWord; var state: TRunState; const warnPath: string;
+  out errMsg: string): Boolean;
+var
+  st: TEntryStatInfo;
+  attrs: TXattrList;
+  blob, xerr: string;
+begin
+  Result := False;
+  errMsg := '';
+  if not EntryStatNoFollow(fullPath, st) then
+  begin
+    errMsg := 'cannot stat "' + rel + '"';
+    Exit;
+  end;
+  case e.Kind of
+    CONTAINER_KIND_DIR: e.Mode := st.Mode and $3FF;
+    CONTAINER_KIND_SYMLINK: e.Mode := 0;
+  else
+    e.Mode := st.Mode and $1FF;
+  end;
+  if (metadataFeatures and METADATA_FEATURE_OWNER) <> 0 then
+  begin
+    if st.Uid = $FFFFFFFF then e.Uid := 0 else e.Uid := st.Uid;
+    if st.Gid = $FFFFFFFF then e.Gid := 0 else e.Gid := st.Gid;
+  end
+  else
+  begin
+    e.Uid := 0;
+    e.Gid := 0;
+  end;
+  e.MtimeSec := st.MtimeSec;
+  if e.MtimeSec < METADATA_MIN_MTIME_SEC then
+    e.MtimeSec := METADATA_MIN_MTIME_SEC
+  else if e.MtimeSec > METADATA_MAX_MTIME_SEC then
+    e.MtimeSec := METADATA_MAX_MTIME_SEC;
+  e.MtimeNsec := st.MtimeNsec;
+  if e.MtimeNsec > 999999999 then e.MtimeNsec := 0;
+  e.LinkId := 0;
+  e.XattrBlob := '';
+  if ((metadataFeatures and METADATA_FEATURE_XATTR) <> 0) and
+     ((e.Kind = CONTAINER_KIND_FILE) or (e.Kind = CONTAINER_KIND_DIR)) then
+  begin
+    if EntryListXattrs(fullPath, attrs, xerr) then
+    begin
+      if not ComposeXattrBlob(attrs, blob, xerr) then
+      begin
+        WarnFile(warnPath, 'skipping xattrs for "' + rel + '": ' + xerr);
+        Inc(state.Counts.Warnings);
+        e.XattrBlob := '';
+      end
+      else
+        e.XattrBlob := blob;
+    end
+    else
+    begin
+      WarnFile(warnPath, 'skipping xattrs for "' + rel + '": ' + xerr);
+      Inc(state.Counts.Warnings);
+      e.XattrBlob := '';
+    end;
+  end;
+  Result := True;
+end;
+
+procedure ApplyEntryMetadata(const path: string; const e: TContainerEntry;
+  const cont: TContainer; isSymlink: Boolean; var state: TRunState;
+  const warnPath: string);
+var
+  attrs: TXattrList;
+  err, berr: string;
+  k: Integer;
+begin
+  if cont.MetadataPolicy = METADATA_NONE then Exit;
+  if (cont.MetadataFeatures and METADATA_FEATURE_OWNER) <> 0 then
+    EntrySetMetaOwner(path, e.Uid, e.Gid, err); { best effort }
+  if (not isSymlink) and
+     ((cont.MetadataFeatures and METADATA_FEATURE_XATTR) <> 0) and
+     (e.XattrBlob <> '') then
+  begin
+    if ParseXattrBlob(e.XattrBlob, attrs, berr) then
+      for k := 0 to Length(attrs) - 1 do
+        EntrySetXattr(path, attrs[k].Name, attrs[k].Value, err); { best effort }
+  end;
+  if (not isSymlink) and
+     ((cont.MetadataFeatures and METADATA_FEATURE_MODE) <> 0) then
+  begin
+    if not EntrySetMetaMode(path, e.Mode, err) then
+    begin
+      WarnFile(warnPath, 'cannot restore mode for "' + e.Name + '": ' + err);
+      Inc(state.Counts.Warnings);
+    end;
+  end;
+  if (cont.MetadataFeatures and METADATA_FEATURE_MTIME) <> 0 then
+  begin
+    if not EntrySetMetaTime(path, e.MtimeSec, e.MtimeNsec, isSymlink, err) then
+    begin
+      WarnFile(warnPath, 'cannot restore timestamp for "' + e.Name + '": ' + err);
+      Inc(state.Counts.Warnings);
+    end;
+  end;
+end;
+
+procedure ApplyDirMetadata(const root: string; const cont: TContainer;
+  var state: TRunState; const warnPath: string);
+var
+  idxs: array of Integer;
+  count: Integer;
+
+  function DirDepth(idx: Integer): Integer;
+  var
+    k: Integer;
+    nm: string;
+  begin
+    Result := 0;
+    nm := cont.Entries[idx].Name;
+    for k := 1 to Length(nm) do
+      if nm[k] = '/' then Inc(Result);
+  end;
+
+  function LessIdx(a, b: Integer): Boolean;
+  var
+    da, db: Integer;
+  begin
+    da := DirDepth(a);
+    db := DirDepth(b);
+    if da <> db then
+      Result := da > db
+    else
+      Result := CompareStr(cont.Entries[a].Name, cont.Entries[b].Name) < 0;
+  end;
+
+  procedure SortIdx(lo, hi: Integer);
+  var
+    i, j, pivot, tmp: Integer;
+  begin
+    if lo >= hi then Exit;
+    pivot := idxs[(lo + hi) div 2];
+    i := lo;
+    j := hi;
+    while i <= j do
+    begin
+      while LessIdx(idxs[i], pivot) do Inc(i);
+      while LessIdx(pivot, idxs[j]) do Dec(j);
+      if i <= j then
+      begin
+        tmp := idxs[i];
+        idxs[i] := idxs[j];
+        idxs[j] := tmp;
+        Inc(i);
+        Dec(j);
+      end;
+    end;
+    if lo < j then SortIdx(lo, j);
+    if i < hi then SortIdx(i, hi);
+  end;
+var
+  i: Integer;
+  e: TContainerEntry;
+begin
+  count := 0;
+  idxs := nil;
+  for i := 0 to Length(cont.Entries) - 1 do
+    if cont.Entries[i].Kind = CONTAINER_KIND_DIR then
+    begin
+      if count >= Length(idxs) then SetLength(idxs, count + 16);
+      idxs[count] := i;
+      Inc(count);
+    end;
+  if count = 0 then Exit;
+  SortIdx(0, count - 1);
+  for i := 0 to count - 1 do
+  begin
+    e := cont.Entries[idxs[i]];
+    ApplyEntryMetadata(JoinPath(root, e.Name), e, cont, False, state, warnPath);
+  end;
+end;
+
+procedure MakeTreeWritableQuiet(const root: string);
+var
+  des: TDirEntries;
+  err: string;
+  i: Integer;
+begin
+  if (root = '') or not EntryExists(root) then Exit;
+  if EntryIsSymlinkNoFollow(root) then Exit;
+  if EntryIsDirectory(root) then
+  begin
+    EntrySetMetaMode(root, &700, err);
+    if ListDirectory(root, des, err) then
+      for i := 0 to Length(des) - 1 do
+        MakeTreeWritableQuiet(JoinPath(root, des[i].Name));
+  end
+  else
+    EntrySetMetaMode(root, &600, err);
+end;
+
+function VerifyFileAgainstEntry(const path: string; const e: TContainerEntry;
+  out errMsg: string): Boolean;
+var
+  fd: cint;
+  size: QWord;
+  digest: TSha256Digest;
+  derr: string;
+begin
+  Result := False;
+  errMsg := '';
+  if not OpenInputFile(path, fd, size, errMsg) then
+  begin
+    errMsg := 'cannot open "' + e.Name + '": ' + errMsg;
+    Exit;
+  end;
+  try
+    if size <> e.Size then
+    begin
+      errMsg := 'size mismatch (expected ' + IntToStr(e.Size) +
+        ' B, got ' + IntToStr(size) + ' B)';
+      Exit;
+    end;
+    if not HashFdAndRewind(fd, e.Size, 'verify ' + e.Name, digest, derr) then
+    begin
+      errMsg := derr;
+      Exit;
+    end;
+    if not DigestsEqual(digest, e.Sha256) then
+    begin
+      errMsg := 'SHA-256 checksum mismatch';
+      Exit;
+    end;
+    Result := True;
+  finally
+    CloseFd(fd);
+  end;
+end;
+
+function CopyHardlinkFallback(const srcPath, dstPath: string;
+  const e: TContainerEntry; noSync: Boolean; out errMsg: string): Boolean;
+var
+  fd: cint;
+  srcSize: QWord;
+  ctx: TSha256Ctx;
+  buf: array[0..65535] of Byte;
+  got: csize_t;
+  total: QWord;
+  digest: TSha256Digest;
+  a: TAtomicOut;
+  derr: string;
+begin
+  Result := False;
+  errMsg := '';
+  if not OpenInputFile(srcPath, fd, srcSize, errMsg) then
+  begin
+    errMsg := 'cannot open base file: ' + errMsg;
+    Exit;
+  end;
+  FillChar(a, SizeOf(a), 0);
+  a.Fd := -1;
+  try
+    if srcSize <> e.Size then
+    begin
+      errMsg := 'base file size mismatch';
+      Exit;
+    end;
+    if not AtomicBegin(a, dstPath, errMsg) then Exit;
+    try
+      Sha256Init(ctx);
+      total := 0;
+      repeat
+        if StopRequested then
+        begin
+          AtomicAbort(a);
+          HaltIfStopped;
+        end;
+        if not ReadFd(fd, buf[0], csize_t(SizeOf(buf)), got, derr) then
+        begin
+          AtomicAbort(a);
+          errMsg := 'read failed: ' + derr;
+          Exit;
+        end;
+        if got = 0 then Break;
+        if not AtomicWrite(a, buf[0], got, derr) then
+        begin
+          AtomicAbort(a);
+          errMsg := derr;
+          Exit;
+        end;
+        Sha256Update(ctx, @buf[0], QWord(got));
+        Inc(total, QWord(got));
+      until False;
+      if total <> e.Size then
+      begin
+        AtomicAbort(a);
+        errMsg := 'size mismatch while copying hardlink';
+        Exit;
+      end;
+      Sha256Final(ctx, digest);
+      if not DigestsEqual(digest, e.Sha256) then
+      begin
+        AtomicAbort(a);
+        errMsg := 'SHA-256 checksum mismatch while copying hardlink';
+        Exit;
+      end;
+      if StopRequested then
+      begin
+        AtomicAbort(a);
+        HaltIfStopped;
+      end;
+      if not AtomicCommit(a, False, noSync, errMsg) then Exit;
+    finally
+      if a.Active then AtomicAbort(a);
+    end;
+    if not VerifyFileAgainstEntry(dstPath, e, errMsg) then Exit;
+    Result := True;
+  finally
+    CloseFd(fd);
+  end;
+end;
+
 procedure ProcessAddContainer(const opts: TOptions; var state: TRunState;
   const input: string; var res: TFileResult);
 var
@@ -2306,10 +2815,11 @@ var
   opt: TContainerOptions;
   currentOffset, totalInput, totalSize: QWord;
   manifestSha: TSha256Digest;
-  files, dirs, i: Integer;
-  seenNames, neededDirs: TStringList;
+  files, dirs, symlinks, hardlinks, i: Integer;
+  seenNames, neededDirs, seenInodes: TStringList;
   filterInfo: TFilterInfo;
-  filterActive, singleFile, splitActive: Boolean;
+  filterActive, singleFile, splitActive, metadataActive: Boolean;
+  metadataMode, metadataFeatures, containerVersion, nextLinkId: LongWord;
   srepResolved, srepVersion, singleRel, singleLname, errTmp: string;
   idxSingle: Integer;
   filterSeq: Integer;
@@ -2405,6 +2915,23 @@ var
       e.FilterKind := filterInfo.Kind;
       e.FilterParams := filterInfo.Params;
       e.FilterVersion := filterInfo.Version;
+      e.Mode := 0;
+      e.Uid := 0;
+      e.Gid := 0;
+      e.MtimeSec := 0;
+      e.MtimeNsec := 0;
+      e.LinkId := 0;
+      e.XattrBlob := '';
+      e.SymlinkTarget := '';
+      if metadataActive then
+      begin
+        if not FillEntryMetadata(fullPath, rel, e, metadataFeatures, state,
+          input, err2) then
+        begin
+          failMsg := 'entry "' + rel + '": ' + err2;
+          Exit;
+        end;
+      end;
       origData := '';
       filteredData := '';
       if filterInfo.Kind = FILTER_NONE then
@@ -2558,12 +3085,13 @@ var
 
   procedure Walk(const relDir: string);
   var
-    fullDir, rel, err2, lname: string;
+    fullDir, rel, err2, lname, target, linkKey, fullPath: string;
     des: TDirEntries;
-    i, idx: Integer;
+    i, idx, prevIdx: Integer;
     de: TDirEntry;
     e: TContainerEntry;
-    keepDir: Boolean;
+    st: TEntryStatInfo;
+    haveSt, keepDir: Boolean;
   begin
     if (failMsg <> '') or StopRequested then Exit;
     if relDir = '' then
@@ -2588,8 +3116,68 @@ var
       if IsExcluded(rel) then Continue;
       if de.IsSymlink then
       begin
-        WarnFile(input, 'skipping symlink "' + rel + '"');
-        Inc(state.Counts.Warnings);
+        if metadataActive and
+           ((metadataFeatures and METADATA_FEATURE_SYMLINK) <> 0) and
+           (opts.IncludeCount = 0) then
+        begin
+          fullPath := JoinPath(input, rel);
+          target := '';
+          if not EntryReadLink(fullPath, target, err2) then
+          begin
+            WarnFile(input, 'skipping symlink "' + rel + '": ' + err2);
+            Inc(state.Counts.Warnings);
+            Continue;
+          end;
+          if not ValidateSymlinkTarget(rel, target, err2) then
+          begin
+            WarnFile(input, 'skipping symlink "' + rel + '": ' + err2);
+            Inc(state.Counts.Warnings);
+            Continue;
+          end;
+          if not ValidateContainerPath(rel, err2) then
+          begin
+            failMsg := 'cannot store path "' + rel + '": ' + err2;
+            Exit;
+          end;
+          lname := LowerCase(rel);
+          if seenNames.Find(lname, idx) then
+          begin
+            failMsg := 'duplicate or case-colliding path "' + rel + '"';
+            Exit;
+          end;
+          seenNames.Add(lname);
+          e.Kind := CONTAINER_KIND_SYMLINK;
+          e.Name := rel;
+          e.Size := 0;
+          e.StoredOffset := 0;
+          e.StoredSize := 0;
+          e.Method := CONTAINER_METHOD_NONE;
+          e.Flags := 0;
+          e.Sha256 := Sha256OfString(target);
+          e.FilterKind := FILTER_NONE;
+          e.FilterParams := '';
+          e.FilterVersion := '';
+          e.Mode := 0;
+          e.Uid := 0;
+          e.Gid := 0;
+          e.MtimeSec := 0;
+          e.MtimeNsec := 0;
+          e.LinkId := 0;
+          e.XattrBlob := '';
+          e.SymlinkTarget := target;
+          if not FillEntryMetadata(fullPath, rel, e, metadataFeatures, state,
+            input, err2) then
+          begin
+            failMsg := 'entry "' + rel + '": ' + err2;
+            Exit;
+          end;
+          AddEntry(e);
+        end
+        else
+        begin
+          WarnFile(input, 'skipping symlink "' + rel + '"');
+          Inc(state.Counts.Warnings);
+        end;
         Continue;
       end;
       if (not de.IsDir) and (not de.IsRegular) then
@@ -2627,6 +3215,23 @@ var
           e.FilterKind := FILTER_NONE;
           e.FilterParams := '';
           e.FilterVersion := '';
+          e.Mode := 0;
+          e.Uid := 0;
+          e.Gid := 0;
+          e.MtimeSec := 0;
+          e.MtimeNsec := 0;
+          e.LinkId := 0;
+          e.XattrBlob := '';
+          e.SymlinkTarget := '';
+          if metadataActive then
+          begin
+            if not FillEntryMetadata(JoinPath(input, rel), rel, e,
+              metadataFeatures, state, input, err2) then
+            begin
+              failMsg := 'entry "' + rel + '": ' + err2;
+              Exit;
+            end;
+          end;
           AddEntry(e);
         end;
         Walk(rel);
@@ -2648,7 +3253,74 @@ var
           Exit;
         end;
         seenNames.Add(lname);
-        EncodeOne(rel, JoinPath(input, rel));
+        fullPath := JoinPath(input, rel);
+        haveSt := False;
+        if metadataActive and
+           ((metadataFeatures and METADATA_FEATURE_HARDLINK) <> 0) then
+        begin
+          if EntryStatNoFollow(fullPath, st) then haveSt := True;
+        end;
+        if haveSt and (st.NLink >= 2) and
+           not ((st.Dev = 0) and (st.Ino = 0)) then
+        begin
+          linkKey := IntToStr(st.Dev) + ':' + IntToStr(st.Ino);
+          if seenInodes.Find(linkKey, idx) then
+          begin
+            prevIdx := PtrInt(seenInodes.Objects[idx]);
+            if (prevIdx < 0) or (prevIdx >= entryCount) or
+               (entries[prevIdx].Kind <> CONTAINER_KIND_FILE) then
+            begin
+              failMsg := 'internal error: invalid hardlink map for "' + rel + '"';
+              Exit;
+            end;
+            if entries[prevIdx].LinkId = 0 then
+            begin
+              if nextLinkId >= High(LongWord) then
+              begin
+                failMsg := 'too many hardlink groups';
+                Exit;
+              end;
+              entries[prevIdx].LinkId := nextLinkId;
+              Inc(nextLinkId);
+            end;
+            e.Kind := CONTAINER_KIND_HARDLINK;
+            e.Name := rel;
+            e.Size := entries[prevIdx].Size;
+            e.StoredOffset := 0;
+            e.StoredSize := 0;
+            e.Method := CONTAINER_METHOD_NONE;
+            e.Flags := 0;
+            e.Sha256 := entries[prevIdx].Sha256;
+            e.FilterKind := FILTER_NONE;
+            e.FilterParams := '';
+            e.FilterVersion := '';
+            e.Mode := entries[prevIdx].Mode;
+            e.Uid := entries[prevIdx].Uid;
+            e.Gid := entries[prevIdx].Gid;
+            e.MtimeSec := entries[prevIdx].MtimeSec;
+            e.MtimeNsec := entries[prevIdx].MtimeNsec;
+            e.LinkId := entries[prevIdx].LinkId;
+            e.XattrBlob := entries[prevIdx].XattrBlob;
+            e.SymlinkTarget := '';
+            if e.Size > High(QWord) - totalInput then
+            begin
+              failMsg := 'container is too large';
+              Exit;
+            end;
+            Inc(totalInput, e.Size);
+            AddEntry(e);
+            Continue;
+          end;
+        end;
+        EncodeOne(rel, fullPath);
+        if failMsg <> '' then Exit;
+        if haveSt and (st.NLink >= 2) and
+           not ((st.Dev = 0) and (st.Ino = 0)) then
+        begin
+          linkKey := IntToStr(st.Dev) + ':' + IntToStr(st.Ino);
+          if not seenInodes.Find(linkKey, idx) then
+            seenInodes.AddObject(linkKey, TObject(PtrInt(entryCount - 1)));
+        end;
         Continue;
       end;
     end;
@@ -2686,6 +3358,23 @@ begin
       Exit;
     end;
   end;
+  metadataMode := opts.MetadataMode;
+  metadataActive := (metadataMode = METADATA_BASIC) or
+    (metadataMode = METADATA_FULL);
+  if not metadataActive then
+  begin
+    metadataMode := METADATA_NONE;
+    metadataFeatures := 0;
+    containerVersion := CONTAINER_VERSION;
+  end
+  else
+  begin
+    containerVersion := CONTAINER_VERSION_V3;
+    if metadataMode = METADATA_BASIC then
+      metadataFeatures := METADATA_FEATURE_MTIME or METADATA_FEATURE_MODE
+    else
+      metadataFeatures := MetadataPlatformFeatures;
+  end;
   dest := ResolveDest(opts, input);
   splitActive := opts.SplitSize > 0;
   if splitActive then
@@ -2722,6 +3411,10 @@ begin
   seenNames.CaseSensitive := True;
   neededDirs := TStringList.Create;
   neededDirs.Sorted := False;
+  seenInodes := TStringList.Create;
+  seenInodes.Sorted := True;
+  seenInodes.CaseSensitive := True;
+  nextLinkId := 1;
   entries := nil;
   entryCount := 0;
   filterSeq := 0;
@@ -2739,7 +3432,7 @@ begin
       end;
       if StopRequested then HaltIfStopped;
     end;
-    BuildContainerHeader(headerData);
+    BuildContainerHeaderV(containerVersion, headerData);
     if not opts.DryRun then
     begin
       if splitActive then
@@ -2798,7 +3491,8 @@ begin
       Exit;
     end;
     SetLength(entries, entryCount);
-    if not SerializeManifest(entries, opt, filterInfo, manifestData, errMsg) then
+    if not SerializeManifestV(containerVersion, metadataMode, metadataFeatures,
+      entries, opt, filterInfo, manifestData, errMsg) then
     begin
       AbortOutput;
       res.ErrorMsg := errMsg;
@@ -2812,8 +3506,9 @@ begin
       Exit;
     end;
     totalSize := currentOffset + QWord(Length(manifestData)) + CONTAINER_TRAILER_SIZE;
-    BuildContainerTrailer(currentOffset, QWord(Length(manifestData)),
-      totalSize, QWord(entryCount), manifestSha, trailerData);
+    BuildContainerTrailerV(containerVersion, currentOffset,
+      QWord(Length(manifestData)), totalSize, QWord(entryCount), manifestSha,
+      trailerData);
     if not opts.DryRun then
     begin
       if not OutWrite(manifestData, errMsg) then
@@ -2831,17 +3526,26 @@ begin
     end;
     files := 0;
     dirs := 0;
+    symlinks := 0;
+    hardlinks := 0;
     for i := 0 to entryCount - 1 do
-      if entries[i].Kind = CONTAINER_KIND_DIR then
-        Inc(dirs)
+      case entries[i].Kind of
+        CONTAINER_KIND_DIR: Inc(dirs);
+        CONTAINER_KIND_SYMLINK: Inc(symlinks);
+        CONTAINER_KIND_HARDLINK: Inc(hardlinks);
       else
         Inc(files);
+      end;
     res.EntryCount := entryCount;
     res.FileCount := files;
     res.DirCount := dirs;
+    res.SymlinkCount := symlinks;
+    res.HardlinkCount := hardlinks;
     res.OutBytes := totalSize;
     res.HasCont := True;
-    res.Cont.Version := CONTAINER_VERSION;
+    res.Cont.Version := containerVersion;
+    res.Cont.MetadataPolicy := metadataMode;
+    res.Cont.MetadataFeatures := metadataFeatures;
     res.Cont.Flags := 0;
     res.Cont.FileSize := totalSize;
     res.Cont.ManifestOffset := currentOffset;
@@ -2940,6 +3644,7 @@ begin
     end;
     neededDirs.Free;
     seenNames.Free;
+    if seenInodes <> nil then seenInodes.Free;
   end;
 end;
 
@@ -2948,12 +3653,12 @@ procedure ProcessExtractContainer(const opts: TOptions; var state: TRunState;
   var res: TFileResult);
 var
   cont: TContainer;
-  errMsg, err2, dest, staging, target, streamData: string;
+  errMsg, err2, dest, staging, target, streamData, linkErr: string;
   totalSize, outTotal, cUs, cap: QWord;
-  files, dirs, i: Integer;
-  stagingActive: Boolean;
+  files, dirs, symlinks, hardlinks, i, idx, canonIdx: Integer;
+  stagingActive, suppressMeta, applyMeta, created: Boolean;
   parent: string;
-  e: TContainerEntry;
+  e, canon: TContainerEntry;
   fa: TAtomicOut;
   sink: TlolySink;
   sinkState: TSinkState;
@@ -2964,7 +3669,8 @@ var
   digest: TSha256Digest;
   stC: cint;
   t0, entryUs: QWord;
-  srcPath, dstPath, origData: string;
+  srcPath, dstPath, origData, canonPath, key: string;
+  canonMap: TStringList;
 begin
   res.IsContainer := True;
   dest := ResolveContainerDest(opts, input, nameInput);
@@ -2989,10 +3695,12 @@ begin
   end;
   res.HasCont := True;
   res.Cont := cont;
-  CountContainerEntries(cont, files, dirs);
+  CountContainerEntries(cont, files, dirs, symlinks, hardlinks);
   res.EntryCount := Length(cont.Entries);
   res.FileCount := files;
   res.DirCount := dirs;
+  res.SymlinkCount := symlinks;
+  res.HardlinkCount := hardlinks;
   if not ContainerTotalSize(cont, totalSize, errMsg) then
   begin
     res.ErrorMsg := errMsg;
@@ -3020,6 +3728,10 @@ begin
     Exit;
   end;
 
+  suppressMeta := opts.MetadataGiven and (opts.MetadataMode = METADATA_NONE);
+  applyMeta := (cont.MetadataPolicy <> METADATA_NONE) and not suppressMeta;
+  canonMap := nil;
+
   parent := ExtractFileDir(dest);
   if parent = '' then parent := '.';
   if not BeginStagingDir(parent, staging, errMsg) then
@@ -3029,6 +3741,16 @@ begin
   end;
   stagingActive := True;
   try
+    canonMap := TStringList.Create;
+    canonMap.Sorted := True;
+    canonMap.CaseSensitive := True;
+    for i := 0 to Length(cont.Entries) - 1 do
+      if (cont.Entries[i].Kind = CONTAINER_KIND_FILE) and
+         (cont.Entries[i].LinkId <> 0) then
+        canonMap.AddObject(IntToStr(cont.Entries[i].LinkId),
+          TObject(PtrInt(i)));
+
+    { 1. directories (metadata applied after all children exist) }
     for i := 0 to Length(cont.Entries) - 1 do
     begin
       e := cont.Entries[i];
@@ -3043,6 +3765,7 @@ begin
       end;
     end;
 
+    { 2. regular file entry streams }
     for i := 0 to Length(cont.Entries) - 1 do
     begin
       if StopRequested then HaltIfStopped;
@@ -3174,9 +3897,92 @@ begin
       end;
     end;
 
+    { 3. hardlink entries: link to base file, verify each path, copy fallback }
+    for i := 0 to Length(cont.Entries) - 1 do
+    begin
+      if StopRequested then HaltIfStopped;
+      e := cont.Entries[i];
+      if e.Kind <> CONTAINER_KIND_HARDLINK then Continue;
+      target := JoinPath(staging, e.Name);
+      if not EnsureDirPath(ExtractFileDir(target), err2) then
+      begin
+        res.ErrorMsg := 'entry "' + e.Name + '": ' + err2;
+        Exit;
+      end;
+      key := IntToStr(e.LinkId);
+      if not canonMap.Find(key, idx) then
+      begin
+        res.ErrorMsg := 'entry "' + e.Name + '": missing hardlink base file';
+        Exit;
+      end;
+      canonIdx := PtrInt(canonMap.Objects[idx]);
+      canon := cont.Entries[canonIdx];
+      canonPath := JoinPath(staging, canon.Name);
+      created := EntryCreateHardlink(canonPath, target, linkErr);
+      if created then
+      begin
+        if not VerifyFileAgainstEntry(target, e, err2) then
+        begin
+          res.ErrorMsg := 'entry "' + e.Name + '": ' + err2;
+          Exit;
+        end;
+      end
+      else
+      begin
+        if not CopyHardlinkFallback(canonPath, target, e, opts.NoSync, err2) then
+        begin
+          res.ErrorMsg := 'entry "' + e.Name + '": ' + err2;
+          Exit;
+        end;
+      end;
+      Inc(res.OutBytes, e.Size);
+    end;
+
+    { 4. symlink entries (validated at parse time; unsupported hosts warn) }
+    for i := 0 to Length(cont.Entries) - 1 do
+    begin
+      if StopRequested then HaltIfStopped;
+      e := cont.Entries[i];
+      if e.Kind <> CONTAINER_KIND_SYMLINK then Continue;
+      target := JoinPath(staging, e.Name);
+      if not EnsureDirPath(ExtractFileDir(target), err2) then
+      begin
+        res.ErrorMsg := 'entry "' + e.Name + '": ' + err2;
+        Exit;
+      end;
+      if not EntryCreateSymlink(e.SymlinkTarget, target, linkErr) then
+      begin
+        WarnFile(input, 'skipping symlink "' + e.Name + '": ' + linkErr);
+        Inc(state.Counts.Warnings);
+      end;
+    end;
+
+    { 5. per-entry metadata after all content and hardlink checks }
+    if applyMeta then
+    begin
+      for i := 0 to Length(cont.Entries) - 1 do
+      begin
+        e := cont.Entries[i];
+        if (e.Kind <> CONTAINER_KIND_FILE) and
+           (e.Kind <> CONTAINER_KIND_HARDLINK) and
+           (e.Kind <> CONTAINER_KIND_SYMLINK) then Continue;
+        target := JoinPath(staging, e.Name);
+        if e.Kind = CONTAINER_KIND_SYMLINK then
+        begin
+          if not (EntryExists(target) or EntryIsSymlinkNoFollow(target)) then
+            Continue;
+          ApplyEntryMetadata(target, e, cont, True, state, input);
+        end
+        else
+          ApplyEntryMetadata(target, e, cont, False, state, input);
+      end;
+    end;
+
     if StopRequested then HaltIfStopped;
     if (not EntryExists(dest)) and (not EntryIsSymlinkNoFollow(dest)) then
     begin
+      if applyMeta then
+        ApplyDirMetadata(staging, cont, state, input);
       if not MoveDirNoReplace(staging, dest, errMsg) then
       begin
         res.ErrorMsg := errMsg;
@@ -3197,6 +4003,12 @@ begin
           res.ErrorMsg := errMsg;
           Exit;
         end;
+        if (e.Kind = CONTAINER_KIND_SYMLINK) and
+           not ValidateMergeSymlinkTarget(dest, e, errMsg) then
+        begin
+          res.ErrorMsg := errMsg;
+          Exit;
+        end;
       end;
       for i := 0 to Length(cont.Entries) - 1 do
       begin
@@ -3213,8 +4025,13 @@ begin
       for i := 0 to Length(cont.Entries) - 1 do
       begin
         e := cont.Entries[i];
-        if e.Kind <> CONTAINER_KIND_FILE then Continue;
+        if (e.Kind <> CONTAINER_KIND_FILE) and
+           (e.Kind <> CONTAINER_KIND_HARDLINK) and
+           (e.Kind <> CONTAINER_KIND_SYMLINK) then Continue;
         srcPath := JoinPath(staging, e.Name);
+        if e.Kind = CONTAINER_KIND_SYMLINK then
+          if not (EntryExists(srcPath) or EntryIsSymlinkNoFollow(srcPath)) then
+            Continue;
         dstPath := JoinPath(dest, e.Name);
         if not EnsureDirPath(ExtractFileDir(dstPath), err2) then
         begin
@@ -3227,6 +4044,8 @@ begin
           Exit;
         end;
       end;
+      if applyMeta then
+        ApplyDirMetadata(dest, cont, state, input);
       RemoveTreeQuiet(staging);
       UnregisterTempDir(staging);
       staging := '';
@@ -3246,6 +4065,8 @@ begin
         res.ErrorMsg := 'cannot replace output: ' + dest;
         Exit;
       end;
+      if applyMeta then
+        ApplyDirMetadata(staging, cont, state, input);
       if not MoveDirNoReplace(staging, dest, errMsg) then
       begin
         res.ErrorMsg := errMsg;
@@ -3258,8 +4079,10 @@ begin
     end;
     res.Ok := True;
   finally
+    if canonMap <> nil then canonMap.Free;
     if stagingActive and (staging <> '') then
     begin
+      MakeTreeWritableQuiet(staging);
       RemoveTreeQuiet(staging);
       UnregisterTempDir(staging);
     end;
@@ -3272,7 +4095,7 @@ var
   cont: TContainer;
   errMsg: string;
   totalSize, outTotal, cUs: QWord;
-  files, dirs: Integer;
+  files, dirs, symlinks, hardlinks: Integer;
 begin
   res.IsContainer := True;
   if not ReadContainerAtSource(src, cont, errMsg) then
@@ -3282,10 +4105,12 @@ begin
   end;
   res.HasCont := True;
   res.Cont := cont;
-  CountContainerEntries(cont, files, dirs);
+  CountContainerEntries(cont, files, dirs, symlinks, hardlinks);
   res.EntryCount := Length(cont.Entries);
   res.FileCount := files;
   res.DirCount := dirs;
+  res.SymlinkCount := symlinks;
+  res.HardlinkCount := hardlinks;
   if not ContainerTotalSize(cont, totalSize, errMsg) then
   begin
     res.ErrorMsg := errMsg;
@@ -3314,7 +4139,7 @@ procedure ProcessInspectContainer(const src: TContainerSource;
 var
   cont: TContainer;
   errMsg: string;
-  files, dirs: Integer;
+  files, dirs, symlinks, hardlinks: Integer;
   totalSize: QWord;
 begin
   res.IsContainer := True;
@@ -3323,7 +4148,7 @@ begin
     res.ErrorMsg := errMsg;
     Exit;
   end;
-  CountContainerEntries(cont, files, dirs);
+  CountContainerEntries(cont, files, dirs, symlinks, hardlinks);
   if not ContainerTotalSize(cont, totalSize, errMsg) then
   begin
     res.ErrorMsg := errMsg;
@@ -3335,6 +4160,8 @@ begin
   res.EntryCount := Length(cont.Entries);
   res.FileCount := files;
   res.DirCount := dirs;
+  res.SymlinkCount := symlinks;
+  res.HardlinkCount := hardlinks;
   res.OutBytes := cont.FileSize;
   res.Ok := True;
 end;
@@ -4217,6 +5044,84 @@ begin
   Result := JsonLine(o);
 end;
 
+function Oct4Text(v: LongWord): string;
+var
+  k: Integer;
+begin
+  Result := '';
+  for k := 3 downto 0 do
+    Result := Result + IntToStr((v shr (k * 3)) and 7);
+end;
+
+function NsecText(v: LongWord): string;
+var
+  s: string;
+begin
+  s := IntToStr(v);
+  while Length(s) < 9 do s := '0' + s;
+  Result := s;
+end;
+
+function MetadataFeaturesJson(features: LongWord): string;
+var
+  body: string;
+
+  procedure Add(const name: string);
+  begin
+    if body <> '' then body := body + ',';
+    body := body + '"' + name + '"';
+  end;
+begin
+  body := '';
+  if (features and METADATA_FEATURE_MTIME) <> 0 then Add('mtime');
+  if (features and METADATA_FEATURE_MODE) <> 0 then Add('mode');
+  if (features and METADATA_FEATURE_OWNER) <> 0 then Add('owner');
+  if (features and METADATA_FEATURE_HARDLINK) <> 0 then Add('hardlink');
+  if (features and METADATA_FEATURE_SYMLINK) <> 0 then Add('symlink');
+  if (features and METADATA_FEATURE_XATTR) <> 0 then Add('xattr');
+  Result := '[' + body + ']';
+end;
+
+function XattrNamesJson(const blob: string): string;
+var
+  attrs: TXattrList;
+  err: string;
+  i: Integer;
+begin
+  attrs := nil;
+  if not ParseXattrBlob(blob, attrs, err) then Exit('[]');
+  Result := '[';
+  for i := 0 to Length(attrs) - 1 do
+  begin
+    if i > 0 then Result := Result + ',';
+    Result := Result + '"' + JsonEscape(attrs[i].Name) + '"';
+  end;
+  Result := Result + ']';
+end;
+
+function ContainerEntryMetaText(const cont: TContainer;
+  const e: TContainerEntry): string;
+var
+  attrs: TXattrList;
+  err: string;
+  xcount: Integer;
+begin
+  Result := '';
+  if (cont.Version < CONTAINER_VERSION_V3) or
+     (cont.MetadataPolicy = METADATA_NONE) then Exit;
+  Result := '  [meta: mode ' + Oct4Text(e.Mode) +
+    ', mtime ' + IntToStr(e.MtimeSec) + '.' + NsecText(e.MtimeNsec);
+  if (cont.MetadataFeatures and METADATA_FEATURE_OWNER) <> 0 then
+    Result := Result + ', uid ' + IntToStr(e.Uid) + ', gid ' + IntToStr(e.Gid);
+  xcount := 0;
+  if ParseXattrBlob(e.XattrBlob, attrs, err) then xcount := Length(attrs);
+  if xcount > 0 then
+    Result := Result + ', xattrs ' + IntToStr(xcount);
+  if e.LinkId <> 0 then
+    Result := Result + ', hardlink_group ' + IntToStr(e.LinkId);
+  Result := Result + ']';
+end;
+
 function ContainerEntriesJson(const cont: TContainer): string;
 var
   i: Integer;
@@ -4231,6 +5136,10 @@ begin
     JsonAddStr(o, 'path', e.Name);
     if e.Kind = CONTAINER_KIND_DIR then
       JsonAddStr(o, 'kind', 'dir')
+    else if e.Kind = CONTAINER_KIND_SYMLINK then
+      JsonAddStr(o, 'kind', 'symlink')
+    else if e.Kind = CONTAINER_KIND_HARDLINK then
+      JsonAddStr(o, 'kind', 'hardlink')
     else
       JsonAddStr(o, 'kind', 'file');
     JsonAddQWord(o, 'size', e.Size);
@@ -4240,6 +5149,25 @@ begin
     JsonAddStr(o, 'filter', FilterName(e.FilterKind));
     JsonAddStr(o, 'filter_params', e.FilterParams);
     JsonAddStr(o, 'filter_version', e.FilterVersion);
+    if (cont.Version >= CONTAINER_VERSION_V3) and
+       (cont.MetadataPolicy <> METADATA_NONE) then
+    begin
+      JsonAddStr(o, 'mode', Oct4Text(e.Mode));
+      JsonAddInt(o, 'mtime_sec', e.MtimeSec);
+      JsonAddInt(o, 'mtime_nsec', Int64(e.MtimeNsec));
+      if (cont.MetadataFeatures and METADATA_FEATURE_OWNER) <> 0 then
+      begin
+        JsonAddQWord(o, 'uid', QWord(e.Uid));
+        JsonAddQWord(o, 'gid', QWord(e.Gid));
+      end;
+      if (cont.MetadataFeatures and METADATA_FEATURE_XATTR) <> 0 then
+        if e.XattrBlob <> '' then
+          JsonAddRaw(o, 'xattrs', XattrNamesJson(e.XattrBlob));
+      if e.LinkId <> 0 then
+        JsonAddQWord(o, 'hardlink_group', QWord(e.LinkId));
+      if e.Kind = CONTAINER_KIND_SYMLINK then
+        JsonAddStr(o, 'symlink_target', e.SymlinkTarget);
+    end;
     if i > 0 then Result := Result + ',';
     Result := Result + JsonLine(o);
   end;
@@ -4255,13 +5183,21 @@ begin
 end;
 
 procedure PrintContainerInfoHuman(const res: TFileResult);
+var
+  line: string;
 begin
   OutWriteLn(res.FileName);
   OutWriteLn('  format: loly container (version ' + IntToStr(res.Cont.Version) + ')');
   if res.InputParts > 0 then
     OutWriteLn('  parts: ' + IntToStr(res.InputParts));
-  OutWriteLn('  entries: ' + IntToStr(res.EntryCount) + ' (' +
-    IntToStr(res.FileCount) + ' files, ' + IntToStr(res.DirCount) + ' directories)');
+  line := '  entries: ' + IntToStr(res.EntryCount) + ' (' +
+    IntToStr(res.FileCount) + ' files, ' + IntToStr(res.DirCount) +
+    ' directories';
+  if res.SymlinkCount > 0 then
+    line := line + ', ' + IntToStr(res.SymlinkCount) + ' symlinks';
+  if res.HardlinkCount > 0 then
+    line := line + ', ' + IntToStr(res.HardlinkCount) + ' hardlinks';
+  OutWriteLn(line + ')');
   OutWriteLn('  original_size: ' + IntToStr(res.OriginalSize) + ' B (' +
     FormatSize(res.OriginalSize) + ')');
   OutWriteLn('  stored_bytes: ' + IntToStr(res.Cont.FileSize) + ' B (' +
@@ -4273,6 +5209,13 @@ begin
   begin
     OutWriteLn('  filter_params: ' + res.Cont.FilterParams);
     OutWriteLn('  filter_version: ' + res.Cont.FilterVersion);
+  end;
+  if res.Cont.Version >= CONTAINER_VERSION_V3 then
+  begin
+    OutWriteLn('  metadata: ' + MetadataPolicyName(res.Cont.MetadataPolicy));
+    if res.Cont.MetadataPolicy <> METADATA_NONE then
+      OutWriteLn('  metadata_features: ' +
+        MetadataFeaturesText(res.Cont.MetadataFeatures, ', '));
   end;
   OutWriteLn('  options: level ' + OptIntText(res.Cont.Opt.Level) +
     ', threads ' + IntToStr(res.Cont.Opt.Threads) +
@@ -4288,24 +5231,38 @@ var
   e: TContainerEntry;
   line: string;
 begin
-  OutWriteLn(res.FileName + ': loly container, ' + IntToStr(res.EntryCount) +
+  line := res.FileName + ': loly container, ' + IntToStr(res.EntryCount) +
     ' entries (' + IntToStr(res.FileCount) + ' files, ' +
-    IntToStr(res.DirCount) + ' directories), filter ' +
-    FilterName(res.Cont.FilterKind));
+    IntToStr(res.DirCount) + ' directories';
+  if res.SymlinkCount > 0 then
+    line := line + ', ' + IntToStr(res.SymlinkCount) + ' symlinks';
+  if res.HardlinkCount > 0 then
+    line := line + ', ' + IntToStr(res.HardlinkCount) + ' hardlinks';
+  line := line + '), filter ' + FilterName(res.Cont.FilterKind);
+  if res.Cont.Version >= CONTAINER_VERSION_V3 then
+    line := line + ', metadata ' + MetadataPolicyName(res.Cont.MetadataPolicy) +
+      ' (' + MetadataFeaturesText(res.Cont.MetadataFeatures, ',') + ')';
+  OutWriteLn(line);
   if res.InputParts > 0 then
     OutWriteLn('  parts: ' + IntToStr(res.InputParts));
   for i := 0 to Length(res.Cont.Entries) - 1 do
   begin
     e := res.Cont.Entries[i];
     if e.Kind = CONTAINER_KIND_DIR then
-      OutWriteLn('  d  ' + e.Name + '/')
+      OutWriteLn('  d  ' + e.Name + '/' + ContainerEntryMetaText(res.Cont, e))
+    else if e.Kind = CONTAINER_KIND_SYMLINK then
+      OutWriteLn('  l  ' + e.Name + ' -> ' + e.SymlinkTarget +
+        ContainerEntryMetaText(res.Cont, e))
+    else if e.Kind = CONTAINER_KIND_HARDLINK then
+      OutWriteLn('  h  ' + IntToStr(e.Size) + ' B  stored 0 B  ' + e.Name +
+        ContainerEntryMetaText(res.Cont, e))
     else
     begin
       line := '  f  ' + IntToStr(e.Size) + ' B  stored ' +
         IntToStr(e.StoredSize) + ' B  ' + e.Name;
       if e.FilterKind <> FILTER_NONE then
         line := line + '  [' + FilterName(e.FilterKind) + ']';
-      OutWriteLn(line);
+      OutWriteLn(line + ContainerEntryMetaText(res.Cont, e));
     end;
   end;
 end;
@@ -4401,6 +5358,8 @@ begin
       JsonAddInt(o, 'entry_count', res.EntryCount);
       JsonAddInt(o, 'file_count', res.FileCount);
       JsonAddInt(o, 'dir_count', res.DirCount);
+      JsonAddInt(o, 'symlink_count', res.SymlinkCount);
+      JsonAddInt(o, 'hardlink_count', res.HardlinkCount);
       if res.HasCont then
       begin
         JsonAddInt(o, 'container_version', res.Cont.Version);
@@ -4410,6 +5369,10 @@ begin
         JsonAddStr(o, 'filter', FilterName(res.Cont.FilterKind));
         JsonAddStr(o, 'filter_params', res.Cont.FilterParams);
         JsonAddStr(o, 'filter_version', res.Cont.FilterVersion);
+        JsonAddStr(o, 'metadata_policy',
+          MetadataPolicyName(res.Cont.MetadataPolicy));
+        JsonAddRaw(o, 'metadata_features',
+          MetadataFeaturesJson(res.Cont.MetadataFeatures));
         JsonAddRaw(o, 'options', ContainerOptionsJson(res.Cont.Opt));
         if res.Command = cmdList then
           JsonAddRaw(o, 'entries', ContainerEntriesJson(res.Cont));
@@ -4465,7 +5428,6 @@ begin
           line := res.FileName + ' -> ' + res.OutputName + ': OK';
           if res.DryRun then line := line + ' (dry run)';
           if res.IsContainer then
-          if res.IsContainer then
             line := line + '  (container: ' + IntToStr(res.EntryCount) + ' entries)';
           if res.SplitSize > 0 then
             line := line + '  (split: ' + IntToStr(res.SplitParts) + ' parts)';
@@ -4476,7 +5438,6 @@ begin
       cmdTest:
         begin
           line := res.FileName + ': OK  ' + IntToStr(res.OutBytes) + ' B decoded';
-          if res.IsContainer then
           if res.IsContainer then
             line := line + '  (container: ' + IntToStr(res.EntryCount) + ' entries)';
           if res.InputParts > 0 then
@@ -4811,6 +5772,59 @@ var
     end;
   end;
 
+  procedure MetadataChecks;
+  var
+    attrs: TXattrList;
+    blob, err: string;
+    ok: Boolean;
+
+    procedure Put32(var dst: string; var p: Integer; v: LongWord);
+    begin
+      dst[p + 1] := AnsiChar(v and $FF);
+      dst[p + 2] := AnsiChar((v shr 8) and $FF);
+      dst[p + 3] := AnsiChar((v shr 16) and $FF);
+      dst[p + 4] := AnsiChar((v shr 24) and $FF);
+      Inc(p, 4);
+    end;
+
+    function MakeBlob(const name, value: string): string;
+    var
+      p: Integer;
+    begin
+      Result := '';
+      SetLength(Result, 8 + Length(name) + Length(value));
+      p := 0;
+      Put32(Result, p, LongWord(Length(name)));
+      Put32(Result, p, LongWord(Length(value)));
+      if Length(name) > 0 then Move(name[1], Result[p + 1], Length(name));
+      Inc(p, Length(name));
+      if Length(value) > 0 then Move(value[1], Result[p + 1], Length(value));
+    end;
+  begin
+    Check('symlink target safe relative',
+      ValidateSymlinkTarget('sub/link', '../file.txt', err), err);
+    Check('symlink target rejects escape',
+      not ValidateSymlinkTarget('link', '../../outside', err) and
+      (Pos('escapes', err) > 0), err);
+    Check('symlink target rejects absolute',
+      not ValidateSymlinkTarget('link', '/etc/passwd', err), err);
+    Check('symlink target rejects backslash/colon',
+      (not ValidateSymlinkTarget('link', 'a\b', err)) and
+      (not ValidateSymlinkTarget('link', 'a:b', err)), err);
+    Check('metadata policy names',
+      (MetadataPolicyName(METADATA_NONE) = 'none') and
+      (MetadataPolicyName(METADATA_BASIC) = 'basic') and
+      (MetadataPolicyName(METADATA_FULL) = 'full'), 'policy names');
+    blob := MakeBlob('user.test', 'value');
+    ok := ParseXattrBlob(blob, attrs, err) and (Length(attrs) = 1) and
+      (attrs[0].Name = 'user.test') and (attrs[0].Value = 'value');
+    Check('xattr blob user.* roundtrip', ok, err);
+    Check('xattr blob rejects non-user namespace',
+      not ParseXattrBlob(MakeBlob('security.evil', 'x'), attrs, err), err);
+    Check('xattr blob rejects truncation',
+      not ParseXattrBlob('abc', attrs, err), err);
+  end;
+
   procedure FilterChecks;
   var
     f: TFilterInfo;
@@ -4970,6 +5984,7 @@ begin
 
   AtomicChecks;
   FilterChecks;
+  MetadataChecks;
 
   caps := loly_codec_capabilities;
   p := loly_codec_version;
