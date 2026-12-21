@@ -11,9 +11,14 @@ planned (§ Legacy compatibility).
 
 Status note: the **decoder** core is implemented (`loly_decode` and
 `loly_inspect` in `src/c/`), so `x`, `t`, `info` and `list` work on lolz
-v22c4b streams; the **encoder** is not implemented yet, so `a` and `bench`
-validate arguments/inputs/output policy and then fail cleanly with an
-`ERROR:` line saying the codec is not implemented (exit 1). `selftest` checks
+v22c4b streams. The **encoder** now exists in **raw/store mode** (chunk type
+`0x3f`, payload copied verbatim, correctly rANS-encoded chunk-header `H`
+stream) so `a` and `bench` work end-to-end and produce valid v22c4b streams
+readable by loly and the original decoder. All encoder options are validated
+and accepted, but compression-affecting options (levels, ldmf, parser, model
+tuning, threads) are stored/ignored in this mode: no compression yet; the
+header uses safe single-stream `mtt0`, ldmf-off settings derived from the
+input size. Real compression and level presets are next. `selftest` checks
 the FreePascal safety layer and passes. Codec modules (`src/c/`,
 `src/c/README.md`) fill in behavior without changing this CLI.
 

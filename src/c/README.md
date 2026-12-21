@@ -10,7 +10,7 @@ The build (`Makefile`) compiles every `src/c/*.c` into `build/obj/*.o` and
 links all of them into `build/loly`. Adding a `.c` file here is enough to pull
 it into the link.
 
-## Current state (decoder implemented)
+## Current state (decoder + minimal raw/store encoder implemented)
 
 - `loly_dec.h` — the ABI: status codes, input/sink/progress/stats/error
   structs, decoder/encoder/inspect options and entry points. Stable contract;
@@ -34,8 +34,21 @@ it into the link.
     in-memory paged VM and match copy.
 - `loly_dec.c` — ABI orchestration: `mtt0`/`mtt1` framing, round-robin record
   order, inspect header fields, `LOLY_DEC_F_TEST_ONLY`, stats and errors.
-  `loly_encode` still returns `LOLY_ERR_NOT_IMPLEMENTED` (encoder is a later
-  work package). The old `loly_dec_stub.c` was removed.
+  `loly_codec_capabilities` reports `DECODE | ENCODE | INSPECT`.
+- Encoder modules (WP16, Wave 5 E0–E1 raw/store mode):
+  - `lolz_enc_rans.c/.h` — forward event recording + backward rANS encoder for
+    the chunk-header `H` stream (inverse of decoder `ChunkHeaderDecoder`:
+    15-bit binary models shift 5/4, 16-symbol threshold models target
+    `0x2980` shift 5, value tree zero flag + level1/escape + 32-bit tree,
+    same-type context/previous-type state, adaptive updates).
+  - `loly_enc.c` — `loly_encode`: validates ABI structs and all option ranges,
+    accepts all four `loly_input_t` kinds via `lolz_common`, emits a valid
+    `mtt0` single-stream ldmf-off v22c4b stream (9-byte settings, u16 A,
+    u32 V + H, `[u32 L][raw bytes]` records per type-`0x3f` chunk, u32 0
+    terminator), raw chunks split in 2 MiB units up to 8 MiB; sink callbacks,
+    progress/cancel, error messages and stats (`input_bytes`, encoded
+    `output_bytes`, `blocks`, `elapsed_us`). Compression options are accepted
+    and validated but not yet applied (stores raw).
 - `lolz_tables.c/.h` — generated static tables (WP12; do not edit).
 
 ## Proposed module split

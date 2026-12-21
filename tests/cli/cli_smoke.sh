@@ -1,5 +1,5 @@
 #!/bin/bash
-# CLI smoke tests for loly that do not need a working codec (bootstrap stub).
+# CLI smoke tests for loly (raw/store encoder + decoder).
 # Usage: tests/cli/cli_smoke.sh [path-to-loly]
 set -u
 
@@ -249,30 +249,30 @@ run t "$WORK/missing.lolz"
 expect_rc 1 "missing file t"
 expect_stderr_has "ERROR:" "missing file t"
 
-# --- stub codec: graceful not implemented, nothing written ----------------
-run a "$WORK/in.txt"
-expect_rc 1 "a stub"
-expect_stderr_has "ERROR:" "a stub"
-expect_stderr_has "$WORK/in.txt" "a stub"
-expect_stdout_line "1 file(s)  0 ok  1 error(s)  0 warning(s)" "a stub summary"
-expect_absent "$WORK/in.txt.lolz" "a stub"
-expect_no_temps "$WORK" "a stub"
-
+# --- encoder (raw/store mode): produces valid streams ---------------------
 run a -n "$WORK/in.txt"
-expect_rc 1 "a dry-run"
+expect_rc 0 "a dry-run"
+expect_stdout_has "OK (dry run)" "a dry-run"
+expect_stdout_has "1 file(s)  1 ok  0 error(s)  0 warning(s)" "a dry-run summary"
 expect_absent "$WORK/in.txt.lolz" "a dry-run"
 expect_no_temps "$WORK" "a dry-run"
 
-run a -q "$WORK/in.txt"
-expect_rc 1 "a quiet"
+run a "$WORK/in.txt"
+expect_rc 0 "a encode"
+expect_stdout_has "1 file(s)  1 ok  0 error(s)  0 warning(s)" "a encode summary"
+expect_exists "$WORK/in.txt.lolz" "a encode"
+expect_no_temps "$WORK" "a encode"
+
+run a -q -f "$WORK/in.txt"
+expect_rc 0 "a quiet"
 expect_stdout_empty "a quiet"
-expect_stderr_has "ERROR:" "a quiet errors still shown"
+expect_no_temps "$WORK" "a quiet"
 
 run x "$WORK/thing.lolz"
-expect_rc 1 "x stub strip"
-expect_stderr_has "ERROR:" "x stub"
-expect_absent "$WORK/thing" "x stub strip"
-expect_no_temps "$WORK" "x stub"
+expect_rc 1 "x invalid stream strip"
+expect_stderr_has "ERROR:" "x invalid stream"
+expect_absent "$WORK/thing" "x invalid stream strip"
+expect_no_temps "$WORK" "x invalid stream"
 
 run x -n --json "$WORK/thing.lolz"
 expect_rc 1 "x dry-run json"
@@ -287,16 +287,17 @@ expect_rc 1 "x non-lolz name"
 expect_stdout_has '"output":"'"$WORK/thing.bin.out"'"' "x non-lolz .out name"
 expect_absent "$WORK/thing.bin.out" "x non-lolz .out name"
 
-run a --json "$WORK/in.txt"
-expect_rc 1 "a json"
+run a --json -f "$WORK/in.txt"
+expect_rc 0 "a json"
 json_check "$OUT" "a json"
 expect_stdout_has '"file":"'"$WORK/in.txt"'"' "a json file field"
-expect_stdout_has '"ok":false' "a json ok field"
+expect_stdout_has '"ok":true' "a json ok field"
 expect_stdout_has '"output":"'"$WORK/in.txt.lolz"'"' "a json output name"
-expect_stdout_has '"exit_code":1' "a json summary"
+expect_stdout_has '"out_bytes":' "a json out_bytes field"
+expect_stdout_has '"exit_code":0' "a json summary"
 
-run a --stats --json "$WORK/in.txt"
-expect_rc 1 "a stats json"
+run a --stats --json -f "$WORK/in.txt"
+expect_rc 0 "a stats json"
 json_check "$OUT" "a stats json"
 expect_stdout_has '"stats":{"codec_ms":' "a stats json stats object"
 
@@ -314,9 +315,9 @@ expect_rc 1 "list invalid stream"
 expect_stderr_has "ERROR:" "list invalid stream"
 
 run bench -r 1 "$WORK/in.txt"
-expect_rc 1 "bench stub"
-expect_stderr_has "ERROR:" "bench stub"
-expect_no_temps "$WORK" "bench stub"
+expect_rc 0 "bench encode/decode"
+expect_stdout_has "encode best" "bench output"
+expect_no_temps "$WORK" "bench"
 
 # Existing output without -f is refused before any codec call.
 run a "$WORK/existing.txt"
@@ -325,9 +326,8 @@ expect_stderr_has "output already exists" "a existing output"
 if grep -Fq "existing output" "$WORK/existing.txt.lolz"; then ok; else fail "existing output changed"; fi
 
 run a -f "$WORK/existing.txt"
-expect_rc 1 "a force existing output"
-expect_stderr_has "not implemented" "a force existing output"
-if grep -Fq "existing output" "$WORK/existing.txt.lolz"; then ok; else fail "force stub touched output"; fi
+expect_rc 0 "a force existing output"
+if grep -Fq "existing output" "$WORK/existing.txt.lolz"; then fail "force did not replace output"; else ok; fi
 
 # Output equal to input is refused even with -f / dry-run.
 run a -f -o "$WORK/in.txt" "$WORK/in.txt"
@@ -336,21 +336,24 @@ expect_stderr_has "overwrite input" "output overwrites input"
 
 # Output directory mode and -o file mode resolve names.
 run a --json --output-dir "$WORK/out" "$WORK/in.txt"
-expect_rc 1 "output-dir json"
+expect_rc 0 "output-dir json"
 expect_stdout_has '"output":"'"$WORK/out/in.txt.lolz"'"' "output-dir resolution"
-expect_absent "$WORK/out/in.txt.lolz" "output-dir stub write"
+expect_exists "$WORK/out/in.txt.lolz" "output-dir write"
+expect_no_temps "$WORK/out" "output-dir write"
 
 run a --json -o "$WORK/custom.bin" "$WORK/in.txt"
-expect_rc 1 "-o file json"
+expect_rc 0 "-o file json"
 expect_stdout_has '"output":"'"$WORK/custom.bin"'"' "-o file output path"
-expect_absent "$WORK/custom.bin" "-o file stub write"
+expect_exists "$WORK/custom.bin" "-o file write"
+expect_no_temps "$WORK" "-o file write"
 
 # -- terminates options; a dash-leading relative name is a file, not an option.
 ( cd "$WORK" && printf 'dash\n' > ./-dash.txt && "$BIN" a -n -q -- -dash.txt >"$OUT" 2>"$ERR" )
 RC=$?
 # The subshell's stdout/stderr went to the same paths.
-expect_rc 1 "-- terminator"
-expect_stderr_has "-dash.txt" "-- terminator"
+expect_rc 0 "-- terminator"
+expect_stdout_empty "-- terminator"
+expect_absent "$WORK/-dash.txt.lolz" "-- terminator dry run"
 
 # --max-output=0 and 1K are accepted on x/t (then fail as a missing file).
 run x --max-output=0 "$WORK/missing.lolz"
@@ -374,7 +377,7 @@ printf 'bad name\n' > "$CLEAN/.loly-tmp-999999"
 printf 'unrelated\n' > "$CLEAN/keep.txt"
 
 run a -n --clean-temps "$CLEAN/in.txt"
-expect_rc 1 "clean-temps stub"
+expect_rc 0 "clean-temps dry-run"
 expect_stderr_has "removed 1 stale" "clean-temps reports removal"
 expect_absent "$CLEAN/.loly-tmp-999999-0" "clean-temps old own dead pid"
 expect_exists "$CLEAN/.loly-tmp-999999-1" "clean-temps young kept"

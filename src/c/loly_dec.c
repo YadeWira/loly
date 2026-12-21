@@ -307,7 +307,7 @@ const char *loly_codec_version(void)
 
 loly_u32 loly_codec_capabilities(void)
 {
-    return (loly_u32)(LOLY_CAP_DECODE | LOLY_CAP_INSPECT);
+    return (loly_u32)(LOLY_CAP_DECODE | LOLY_CAP_ENCODE | LOLY_CAP_INSPECT);
 }
 
 loly_status_t loly_decode(const loly_input_t *input,
@@ -478,19 +478,4 @@ loly_status_t loly_inspect(const loly_input_t *input,
     lolz_input_free(buf, allocated);
     clear_error(error);
     return LOLY_OK;
-}
-
-loly_status_t loly_encode(const loly_input_t *input,
-                          const loly_sink_t *sink,
-                          const loly_enc_options_t *options,
-                          loly_codec_stats_t *stats,
-                          loly_error_t *error)
-{
-    (void)input;
-    (void)sink;
-    (void)options;
-    (void)stats;
-    set_error(error, LOLY_ERR_NOT_IMPLEMENTED,
-              "encoder not implemented yet");
-    return LOLY_ERR_NOT_IMPLEMENTED;
 }
