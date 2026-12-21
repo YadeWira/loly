@@ -98,6 +98,13 @@ else
   FPCFLAGS      := -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa -Xs
 endif
 
+# The bundled OSREP native objects cover Linux/Windows x86, x86_64 and
+# Linux arm64; other hosts (macOS) use the equivalent pure-Pascal units.
+HOST_OS := $(shell uname -s 2>/dev/null)
+ifeq ($(HOST_OS),Darwin)
+  FPCFLAGS += -dOSREP_NO_NATIVE
+endif
+
 C_OBJS := $(patsubst $(C_SRC)/%.c,$(OBJ_DIR)/%.o,$(C_FILES))
 LINK_OBJS := $(foreach o,$(C_OBJS),-k$(o))
 

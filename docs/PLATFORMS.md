@@ -63,7 +63,9 @@ macOS host build (Homebrew; CI job `macos` in `.github/workflows/ci.yml`):
   `loly_sys.pas`).  Darwin builds request `_DARWIN_C_SOURCE`, use
   `sysctlbyname("hw.ncpu")` for CPU count, and store container mtime seconds
   with nanoseconds 0 because FPC's Darwin `Stat` record has no nanosecond
-  field.
+  field.  macOS builds pass `-dOSREP_NO_NATIVE` to use the equivalent
+  pure-Pascal OSREP implementation (the bundled native objects target
+  Linux/Windows x86/x86_64 and Linux arm64 only).
 
 Windows x64 cross build on Linux:
 
