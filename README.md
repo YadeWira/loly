@@ -37,18 +37,22 @@ literals + LZ (greedy/lazy/optimal DP with exact price model, `auto` selection, 
 `--level 1..5`, `--parser-paths/--oh/--os/--fba/--fbb`), `cm=0`/`cm=1`, rANS chunk-header
 encoding, raw `0x3F` fallback with model rollback, multi-block/multi-chunk, `mtt0`/`mtt1`
 framing, **special-model detection in C** (DXT1/3/5, raw 8/16/24/32, o1 position contexts
-with conservative per-chunk auto-selection) and a **C ldmf encoder** (blobs plus active
-long-distance spans; `--ldmf=on/off/min-len/memory/parser`; `mtt1` forces it off).
-Verified: 71/71 encoder corpus (8.51 MB -> 1.58 MB, **ratio 0.1855** with ldmf on; 0.1854
-with ldmf off), 20/20 quick cases decoded byte-exact by the original oracle (ratio
-0.7090), 112/112 decoder fixtures, 133 CLI checks. On a 21 MiB repeat: 1.064 MB at L3 vs
-1.054 MB oracle (L1 detect-off 1.054.104 B, 423 B below oracle). The 35-case benchmark
-suite (`tools/bench/`, [docs/BENCHMARKS.md](docs/BENCHMARKS.md)) measures L3/L5 ratios
-24.69/24.14 % and documents ratio/speed vs the original. A legacy compatibility prototype
-(`tools/compat/`, [docs/compat.md](docs/compat.md)) maps original CLI/`CLS.ini`/`arc.ini`
-and mocks the CLS protocol (109/109 checks). Remaining: true multithreading
-(`--threads`/`mt>1`, multi-stream `mtt1`), production integration of the compat layer,
-then final polish and release. Details: [[Progress|wiki Progress]].
+with conservative per-chunk auto-selection), a **C ldmf encoder** (blobs plus active
+long-distance spans; `--ldmf=on/off/min-len/memory/parser`; `mtt1` forces it off) and
+**true multithreading** (`--threads=N`: `mtt0` per-thread streams with round-major records
+and independent model/ring/ldmf/H state, `mtt1` parallel independent blocks; auto =
+min(CPUs,16,len/2MiB); deterministic). Verified: 71/71 encoder corpus (8.51 MB -> 1.58 MB,
+**ratio 0.1855** with ldmf on; 0.1854 off), 20/20 quick cases decoded byte-exact by the
+original oracle (ratio 0.7090; `--threads 4` quick 0.7183), 112/112 decoder fixtures,
+133 CLI checks. On a 21 MiB repeat: 1.064 MB at L3 vs 1.054 MB oracle (L1 detect-off
+1.054.104 B, 423 B below oracle). The 35-case benchmark suite (`tools/bench/`,
+[docs/BENCHMARKS.md](docs/BENCHMARKS.md)) measures L3/L5 ratios 24.69/24.14 % and documents
+ratio/speed vs the original. The **native FPC legacy compatibility layer**
+(`src/fpc/loly_compat.pas`: `loly compat pack/unpack`, argv0 aliases for
+`lolz_x64.exe`/`cls-lolz_x64.exe`, `CLS.ini`/`arc.ini`, direct ABI calls) passes
+`tests/cli/compat_smoke.sh` 277/277 checks; Python prototype + CLS protocol mock remain as
+reference. Remaining: Windows CLS transfer worker/DLL, minor encoder tuning gaps, final
+benchmarks/audit and the encoder release. Details: [[Progress|wiki Progress]].
 
 ```sh
 make                        # build/loly (FreePascal + C, no external libraries)
