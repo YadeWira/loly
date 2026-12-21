@@ -34,15 +34,16 @@ with 0 violations (ASan/UBSan clean). Known non-reproduced original defects (`-l
 
 Encoding status: `loly a` now compresses on `main` with a real C codec core: type-0 chunks,
 literals + greedy hash-chain LZ (classes 1, 2, 3, 4..10, 12..15), `cm=0`/`cm=1`, rANS
-chunk-header encoding, raw `0x3F` fallback with model rollback, multi-block/multi-chunk and
-`mtt0`/`mtt1` framing. Verified: 71/71 encoder corpus (8.51 MB -> 1.83 MB, **ratio 0.2152**),
-20/20 quick cases decoded byte-exact by the original oracle, 133 CLI checks, 112/112
-decoder fixtures. The Python special-model encoder prototype
-(`tools/ref/lolz_refenc_models.py`) adds detection types 1..7 and 12..15 (DXT1/3/5, raw
-8/16/24/32, o1) with 109/109 refdec and 33/33 original-oracle streams, matching or beating
-the original on synthetic raw/DXT data. In progress: C port of the special models and
-automatic detection, optimal parser/prices, `ldmf` encoding and multithreading. Details:
-[[Progress|wiki Progress]].
+chunk-header encoding, raw `0x3F` fallback with model rollback, multi-block/multi-chunk,
+`mtt0`/`mtt1` framing, and **special-model detection in C** (DXT1/3/5, raw 8/16/24/32, o1
+position contexts with conservative per-chunk auto-selection). Verified: 71/71 encoder
+corpus (8.51 MB -> 1.58 MB, **ratio 0.1856**), 20/20 quick cases decoded byte-exact by the
+original oracle (ratio 0.7099), 112/112 decoder fixtures, 133 CLI checks. A Python
+optimal/lazy parser prototype with an exact price model
+(`tools/ref/lolz_refenc_opt.py`) gains 7.8 % on text64k and is verified against both
+decoders; encoder differential fuzz (`tests/extra/encode_fuzz.py`) passed 167/167 cases.
+In progress: C port of the optimal parser/prices; next `ldmf` encoding, multithreading and
+legacy compatibility. Details: [[Progress|wiki Progress]].
 
 ```sh
 make                        # build/loly (FreePascal + C, no external libraries)
