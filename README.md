@@ -32,10 +32,17 @@ fixtures, 100/100 differential fuzz cases, 20/20 DXT probes, and 2,589 malformed
 with 0 violations (ASan/UBSan clean). Known non-reproduced original defects (`-lm1..4`,
 `-rt1`) are rejected cleanly; `-dt0` streams decode exact though the original crashes.
 
-Encoding status: raw/store encoder (`loly a`, type `0x3F`) done and oracle-compatible;
-Python reference encoder (literals + greedy LZ, `cm=0`/`cm=1`, raw fallback) validated;
-C compressing encoder core, special-model detection encoding, `ldmf`, optimal parser and
-multithreading are in progress. Details: [[Progress|wiki Progress]].
+Encoding status: `loly a` now compresses on `main` with a real C codec core: type-0 chunks,
+literals + greedy hash-chain LZ (classes 1, 2, 3, 4..10, 12..15), `cm=0`/`cm=1`, rANS
+chunk-header encoding, raw `0x3F` fallback with model rollback, multi-block/multi-chunk and
+`mtt0`/`mtt1` framing. Verified: 71/71 encoder corpus (8.51 MB -> 1.83 MB, **ratio 0.2152**),
+20/20 quick cases decoded byte-exact by the original oracle, 133 CLI checks, 112/112
+decoder fixtures. The Python special-model encoder prototype
+(`tools/ref/lolz_refenc_models.py`) adds detection types 1..7 and 12..15 (DXT1/3/5, raw
+8/16/24/32, o1) with 109/109 refdec and 33/33 original-oracle streams, matching or beating
+the original on synthetic raw/DXT data. In progress: C port of the special models and
+automatic detection, optimal parser/prices, `ldmf` encoding and multithreading. Details:
+[[Progress|wiki Progress]].
 
 ```sh
 make                        # build/loly (FreePascal + C, no external libraries)
