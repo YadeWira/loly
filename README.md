@@ -33,17 +33,18 @@ with 0 violations (ASan/UBSan clean). Known non-reproduced original defects (`-l
 `-rt1`) are rejected cleanly; `-dt0` streams decode exact though the original crashes.
 
 Encoding status: `loly a` now compresses on `main` with a real C codec core: type-0 chunks,
-literals + greedy hash-chain LZ (classes 1, 2, 3, 4..10, 12..15), `cm=0`/`cm=1`, rANS
-chunk-header encoding, raw `0x3F` fallback with model rollback, multi-block/multi-chunk,
-`mtt0`/`mtt1` framing, and **special-model detection in C** (DXT1/3/5, raw 8/16/24/32, o1
-position contexts with conservative per-chunk auto-selection). Verified: 71/71 encoder
-corpus (8.51 MB -> 1.58 MB, **ratio 0.1856**), 20/20 quick cases decoded byte-exact by the
-original oracle (ratio 0.7099), 112/112 decoder fixtures, 133 CLI checks. A Python
-optimal/lazy parser prototype with an exact price model
-(`tools/ref/lolz_refenc_opt.py`) gains 7.8 % on text64k and is verified against both
-decoders; encoder differential fuzz (`tests/extra/encode_fuzz.py`) passed 167/167 cases.
-In progress: C port of the optimal parser/prices; next `ldmf` encoding, multithreading and
-legacy compatibility. Details: [[Progress|wiki Progress]].
+literals + LZ (greedy/lazy/optimal DP with exact price model, `auto` selection, presets
+`--level 1..5`, `--parser-paths/--oh/--os/--fba/--fbb`), `cm=0`/`cm=1`, rANS chunk-header
+encoding, raw `0x3F` fallback with model rollback, multi-block/multi-chunk, `mtt0`/`mtt1`
+framing, and **special-model detection in C** (DXT1/3/5, raw 8/16/24/32, o1 position
+contexts with conservative per-chunk auto-selection). Verified: 71/71 encoder corpus
+(8.51 MB -> 1.58 MB, **ratio 0.1854**), 20/20 quick cases decoded byte-exact by the
+original oracle (ratio 0.7088), 112/112 decoder fixtures, 133 CLI checks; text category
+-5.9 %, exe -2.4 % from the C optimal parser, zero regressions. A Python **ldmf encoder
+prototype** (`tools/ref/lolz_refenc_ldmf.py`) is validated against both decoders (12/12
+streams; no-match blobs byte-identical; 21 MiB repeat 1,054,104 B vs original 1,054,527 B).
+Remaining: C port of `ldmf`, multithreading/`--threads`, legacy compatibility. Details:
+[[Progress|wiki Progress]].
 
 ```sh
 make                        # build/loly (FreePascal + C, no external libraries)
