@@ -884,6 +884,327 @@ if grep -Fq "interrupted" "$WORK/sigerr"; then ok; else fail "pipe spool SIGINT 
 expect_no_temps "$SIGTMP" "pipe spool SIGINT temps"
 if [ ! -s "$WORK/sigstream" ]; then ok; else fail "pipe spool SIGINT wrote stdout"; fi
 rm -f "$WORK/sigfifo"
+# --- split volumes (--split=SIZE, raw streams) -----------------------------
+SPLIT="$WORK/split"
+mkdir "$SPLIT"
+cp "$ROOT/tests/fixtures/inputs/random_16k.bin" "$SPLIT/raw.bin"
+
+run --help
+expect_stdout_has "--split=SIZE" "--help lists split"
+
+run a --split=0 "$SPLIT/raw.bin"
+expect_rc 2 "split 0 rejected"
+expect_stderr_has "--split" "split 0 message"
+run a --split=512 "$SPLIT/raw.bin"
+expect_rc 2 "split below minimum"
+run a --split=1.5K "$SPLIT/raw.bin"
+expect_rc 2 "split decimal rejected"
+run a --split=2T "$SPLIT/raw.bin"
+expect_rc 2 "split unknown suffix rejected"
+run a --split=2048G "$SPLIT/raw.bin"
+expect_rc 2 "split above maximum"
+run a --split= "$SPLIT/raw.bin"
+expect_rc 2 "split empty rejected"
+run x --split=1K "$SPLIT/raw.bin"
+expect_rc 2 "split on x rejected"
+expect_stderr_has "--split is for a" "split on x message"
+run t --split=1K "$SPLIT/raw.bin"
+expect_rc 2 "split on t rejected"
+run info --split=1K "$SPLIT/raw.bin"
+expect_rc 2 "split on info rejected"
+run list --split=1K "$SPLIT/raw.bin"
+expect_rc 2 "split on list rejected"
+
+run a -q --split=1K "$SPLIT/raw.bin"
+expect_rc 0 "a raw split"
+expect_stdout_empty "a raw split quiet"
+expect_absent "$SPLIT/raw.bin.lly" "a raw split no base file"
+expect_exists "$SPLIT/raw.bin.lly.001" "a raw split part 001"
+expect_exists "$SPLIT/raw.bin.lly.010" "a raw split part 010"
+NPARTS=$(find "$SPLIT" -maxdepth 1 -name 'raw.bin.lly.[0-9]*' -type f | wc -l | tr -d ' ')
+if [ "$NPARTS" -ge 10 ]; then ok; else fail "a raw split produced only $NPARTS parts"; fi
+FIRST_SZ=$(stat -c%s "$SPLIT/raw.bin.lly.001")
+if [ "$FIRST_SZ" -eq 1024 ]; then ok; else fail "a raw split first part is $FIRST_SZ B, wanted 1024"; fi
+BAD_SZ=$(find "$SPLIT" -maxdepth 1 -name 'raw.bin.lly.[0-9]*' -type f -size +1024c | wc -l | tr -d ' ')
+if [ "$BAD_SZ" -eq 0 ]; then ok; else fail "a raw split has $BAD_SZ part(s) larger than 1024 B"; fi
+expect_no_temps "$SPLIT" "a raw split cleanup"
+
+run a -q -o "$SPLIT/raw.unsplit.lly" "$SPLIT/raw.bin"
+expect_rc 0 "a raw unsplit reference"
+: > "$SPLIT/joined.lly"
+for f in $(find "$SPLIT" -maxdepth 1 -name 'raw.bin.lly.[0-9]*' -type f -printf '%f\n' | sort); do
+  cat "$SPLIT/$f" >> "$SPLIT/joined.lly"
+done
+if cmp -s "$SPLIT/joined.lly" "$SPLIT/raw.unsplit.lly"; then ok; else fail "split concat differs from unsplit raw stream"; fi
+
+run t "$SPLIT/joined.lly"
+expect_rc 0 "t joined split raw"
+run t "$SPLIT/raw.bin.lly.001"
+expect_rc 0 "t split raw input"
+expect_stdout_has "(input: $NPARTS parts)" "t split raw part count"
+run t --json "$SPLIT/raw.bin.lly.001"
+expect_rc 0 "t split raw json"
+json_check "$OUT" "t split raw json"
+expect_stdout_has '"parts":'"$NPARTS" "t split raw json parts"
+run info "$SPLIT/raw.bin.lly.001"
+expect_rc 0 "info split raw"
+expect_stdout_has "parts: $NPARTS" "info split raw parts"
+run list "$SPLIT/raw.bin.lly.001"
+expect_rc 0 "list split raw"
+run x -q -o "$SPLIT/restored.bin" "$SPLIT/raw.bin.lly.001"
+expect_rc 0 "x split raw"
+if cmp -s "$SPLIT/raw.bin" "$SPLIT/restored.bin"; then ok; else fail "x split raw content differs"; fi
+expect_no_temps "$SPLIT" "x split raw cleanup"
+
+# .002+ is rejected and points at .001; gaps identify the missing part
+run t "$SPLIT/raw.bin.lly.002"
+expect_rc 1 "split .002 rejected"
+expect_stderr_has "first part" "split .002 message"
+expect_stderr_has ".001" "split .002 points at 001"
+run x -o "$SPLIT/bad.out" "$SPLIT/raw.bin.lly.002"
+expect_rc 1 "x split .002 rejected"
+expect_absent "$SPLIT/bad.out" "x split .002 no output"
+
+GAP="$WORK/splitgap"
+mkdir "$GAP"
+for f in $(find "$SPLIT" -maxdepth 1 -name 'raw.bin.lly.[0-9]*' -type f -printf '%f\n' | sort); do
+  [ "$f" = "raw.bin.lly.002" ] && continue
+  cp "$SPLIT/$f" "$GAP/$f"
+done
+run t "$GAP/raw.bin.lly.001"
+expect_rc 1 "split gap rejected"
+expect_stderr_has "missing split part" "split gap message"
+expect_stderr_has ".002" "split gap names missing part"
+run x -o "$GAP/out.bin" "$GAP/raw.bin.lly.001"
+expect_rc 1 "x split gap rejected"
+expect_absent "$GAP/out.bin" "x split gap no output"
+
+# ambiguous numeric part name and symlink part refused
+cp "$SPLIT/raw.bin.lly.002" "$SPLIT/raw.bin.lly.0002"
+run t "$SPLIT/raw.bin.lly.001"
+expect_rc 1 "split ambiguous part rejected"
+expect_stderr_has "ambiguous or invalid split part name" "split ambiguous message"
+expect_stderr_has ".0002" "split ambiguous names file"
+rm -f "$SPLIT/raw.bin.lly.0002"
+
+mv "$SPLIT/raw.bin.lly.002" "$SPLIT/raw.bin.lly.002.save"
+ln -s raw.bin.lly.001 "$SPLIT/raw.bin.lly.002"
+run t "$SPLIT/raw.bin.lly.001"
+expect_rc 1 "split symlink part rejected"
+expect_stderr_has "not a regular file" "split symlink part message"
+mv "$SPLIT/raw.bin.lly.002.save" "$SPLIT/raw.bin.lly.002"
+
+# no-clobber, --force replacement and stale part removal
+FORCE="$WORK/splitforce"
+mkdir "$FORCE"
+cp "$WORK/split/raw.bin" "$FORCE/raw.bin"
+run a -q --split=1K "$FORCE/raw.bin"
+expect_rc 0 "split force fixture create"
+FPARTS=$(find "$FORCE" -maxdepth 1 -name 'raw.bin.lly.[0-9]*' -type f | wc -l | tr -d ' ')
+printf 'keep me\n' > "$FORCE/raw.bin.lly.keep"
+OLD_SHA=$(sha256sum "$FORCE/raw.bin.lly.001" | cut -d' ' -f1)
+run a --split=1K "$FORCE/raw.bin"
+expect_rc 1 "split existing parts no-clobber"
+expect_stderr_has "output already exists" "split no-clobber message"
+NEW_SHA=$(sha256sum "$FORCE/raw.bin.lly.001" | cut -d' ' -f1)
+if [ "$OLD_SHA" = "$NEW_SHA" ]; then ok; else fail "split no-clobber changed existing part"; fi
+expect_no_temps "$FORCE" "split no-clobber cleanup"
+
+run a -q -f --split=32K --json "$FORCE/raw.bin"
+expect_rc 0 "split force shrink"
+json_check "$OUT" "split force json"
+expect_stdout_has '"split_size":32768' "split force json size"
+expect_stdout_has '"split_parts":1' "split force json parts"
+expect_exists "$FORCE/raw.bin.lly.001" "split force keeps 001"
+expect_absent "$FORCE/raw.bin.lly.002" "split force removes stale 002"
+expect_absent "$FORCE/raw.bin.lly.010" "split force removes stale higher part"
+if [ -f "$FORCE/raw.bin.lly.keep" ] && [ "$(cat "$FORCE/raw.bin.lly.keep")" = "keep me" ]; then ok; else fail "split force touched unrelated file"; fi
+if [ "$FPARTS" -ge 10 ]; then ok; else fail "split force fixture had too few parts"; fi
+expect_no_temps "$FORCE" "split force cleanup"
+
+printf 'stale\n' > "$FORCE/raw.bin.lly.005"
+printf 'symlink target\n' > "$FORCE/sym-target"
+ln -s sym-target "$FORCE/raw.bin.lly.009"
+run a -q -f --split=32K "$FORCE/raw.bin"
+expect_rc 0 "split force stale cleanup run"
+expect_absent "$FORCE/raw.bin.lly.005" "split force removes stale regular 005"
+if [ -L "$FORCE/raw.bin.lly.009" ]; then ok; else fail "split force removed stale symlink part"; fi
+if [ "$(cat "$FORCE/sym-target")" = "symlink target" ]; then ok; else fail "split force followed stale symlink target"; fi
+rm -f "$FORCE/raw.bin.lly.009"
+
+# dry-run writes no parts, reports split count; still refuses existing part
+DRY="$WORK/splitdry"
+mkdir "$DRY"
+cp "$WORK/split/raw.bin" "$DRY/raw.bin"
+run a -n --split=1K --json "$DRY/raw.bin"
+expect_rc 0 "split dry-run"
+json_check "$OUT" "split dry-run json"
+expect_stdout_has '"dry_run":true' "split dry-run flag"
+expect_stdout_has '"output":"'"$DRY/raw.bin.lly.001"'"' "split dry-run output name"
+expect_stdout_has '"split_size":1024' "split dry-run json size"
+expect_stdout_has '"split_parts":'"$NPARTS" "split dry-run json parts"
+if [ -z "$(find "$DRY" -maxdepth 1 -name 'raw.bin.lly*' -print)" ]; then ok; else fail "split dry-run created output parts"; fi
+expect_no_temps "$DRY" "split dry-run cleanup"
+printf 'marker\n' > "$DRY/raw.bin.lly.001"
+run a -n --split=1K "$DRY/raw.bin"
+expect_rc 1 "split dry-run existing part refused"
+expect_stderr_has "output already exists" "split dry-run existing message"
+if [ "$(cat "$DRY/raw.bin.lly.001")" = "marker" ]; then ok; else fail "split dry-run changed existing part"; fi
+
+# single-part .001 set (unrelated raw stream treated as part set of length 1)
+cp "$WORK/split/raw.unsplit.lly" "$SPLIT/named.lly.001"
+run t "$SPLIT/named.lly.001"
+expect_rc 0 "single part .001 t"
+run info --json "$SPLIT/named.lly.001"
+expect_rc 0 "single part .001 info json"
+json_check "$OUT" "single part .001 json"
+expect_stdout_has '"parts":1' "single part .001 json parts"
+( cd "$SPLIT" && "$BIN" x -q named.lly.001 ) >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "single part .001 x default name"
+if [ -f "$SPLIT/named" ] && cmp -s "$SPLIT/named" "$SPLIT/raw.bin"; then ok; else fail "single part .001 x content differs"; fi
+
+# custom -o base: parts use the exact output path as base, no base file
+run a -q --split=1K -o "$SPLIT/custom.lly" "$SPLIT/raw.bin"
+expect_rc 0 "split custom output base"
+expect_absent "$SPLIT/custom.lly" "split custom no base file"
+expect_exists "$SPLIT/custom.lly.001" "split custom part 001"
+expect_exists "$SPLIT/custom.lly.010" "split custom part 010"
+
+# cancellation during split encode removes staging dirs and publishes nothing
+if command -v python3 >/dev/null 2>&1; then
+  CANCEL="$WORK/splitcancel"
+  mkdir "$CANCEL"
+  python3 -I - "$CANCEL/big.bin" <<'PYDATA'
+import os, sys
+with open(sys.argv[1], 'wb') as f:
+    for _ in range(64):
+        f.write(os.urandom(65536))
+PYDATA
+  "$BIN" a --split=1K --level=1 --progress=always -o "$CANCEL/big.lly" "$CANCEL/big.bin" >"$OUT" 2>"$ERR" &
+  CPID=$!
+  SAW=0
+  for i in $(seq 1 200); do
+    if [ -s "$ERR" ] && grep -Fq "encode" "$ERR"; then SAW=1; break; fi
+    if ! kill -0 "$CPID" 2>/dev/null; then break; fi
+    sleep 0.01
+  done
+  if [ "$SAW" -eq 1 ] && kill -0 "$CPID" 2>/dev/null; then
+    kill -INT "$CPID" 2>/dev/null
+    wait "$CPID"; CRC=$?
+    if [ "$CRC" -eq 130 ]; then ok; else fail "split cancel exit $CRC, wanted 130"; fi
+    if grep -Fq "interrupted" "$ERR"; then ok; else fail "split cancel stderr lacks interrupted"; fi
+    if [ -z "$(find "$CANCEL" -maxdepth 1 -name 'big.lly*' -print)" ]; then ok; else fail "split cancel left output parts"; fi
+    expect_no_temps "$CANCEL" "split cancel cleanup"
+  else
+    kill -INT "$CPID" 2>/dev/null
+    wait "$CPID" 2>/dev/null
+    fail "split cancel progress line never appeared"
+  fi
+else
+  ok; ok; ok; ok
+fi
+
+# --- streaming stdin/stdout + split-volume interactions -------------------
+SPLITPIPE_TMP="$WORK/splitpipe-tmp"
+SPLITPIPE_DIR="$WORK/splitpipe-out"
+mkdir "$SPLITPIPE_TMP" "$SPLITPIPE_DIR"
+cp "$ROOT/tests/fixtures/inputs/random_16k.bin" "$WORK/splitpipe.bin"
+
+# --split cannot target stdout (-o -), with a named input or stdin.
+run a --split=1K -o - "$WORK/splitpipe.bin"
+expect_rc 2 "split stdout named input rejected"
+expect_stderr_has "--split" "split stdout named message"
+expect_stderr_has "stdout" "split stdout named message stdout"
+expect_stdout_empty "split stdout named empty"
+TMPDIR="$SPLITPIPE_TMP" "$BIN" a --split=1K - -o - < "$WORK/splitpipe.bin" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 2 "split stdout stdin rejected"
+expect_stderr_has "stdout" "split stdout stdin message"
+expect_stdout_empty "split stdout stdin empty"
+expect_no_temps "$SPLITPIPE_TMP" "split stdout stdin no spool"
+run a --split=1K --json -o - "$WORK/splitpipe.bin"
+expect_rc 2 "split stdout json rejected"
+
+# stdin -> regular split output base (stdin spooled then encoded and split).
+TMPDIR="$SPLITPIPE_TMP" "$BIN" a -q --level=1 --split=1K - -o "$WORK/splitpipe.lly" < "$WORK/splitpipe.bin" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "split stdin to file"
+expect_stdout_empty "split stdin to file stdout"
+expect_absent "$WORK/splitpipe.lly" "split stdin no base file"
+expect_exists "$WORK/splitpipe.lly.001" "split stdin part 001"
+expect_exists "$WORK/splitpipe.lly.010" "split stdin part 010"
+expect_no_temps "$SPLITPIPE_TMP" "split stdin spool cleanup"
+expect_no_temps "$WORK" "split stdin staging cleanup"
+SPNP=$(find "$WORK" -maxdepth 1 -name 'splitpipe.lly.[0-9]*' -type f | wc -l | tr -d ' ')
+if [ "$SPNP" -ge 10 ]; then ok; else fail "split stdin produced only $SPNP parts"; fi
+run a -q --level=1 -o "$WORK/splitpipe.unsplit.lly" "$WORK/splitpipe.bin"
+expect_rc 0 "split stdin unsplit reference"
+: > "$WORK/splitpipe.joined.lly"
+for f in $(find "$WORK" -maxdepth 1 -name 'splitpipe.lly.[0-9]*' -type f -printf '%f\n' | sort); do
+  cat "$WORK/$f" >> "$WORK/splitpipe.joined.lly"
+done
+if cmp -s "$WORK/splitpipe.joined.lly" "$WORK/splitpipe.unsplit.lly"; then ok; else fail "stdin split concat differs from unsplit"; fi
+
+# stdin + --output-dir uses the stdin.lly base and writes parts inside it.
+TMPDIR="$SPLITPIPE_TMP" "$BIN" a -q --level=1 --split=1K - --output-dir "$SPLITPIPE_DIR" < "$WORK/splitpipe.bin" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "split stdin output-dir"
+expect_absent "$SPLITPIPE_DIR/stdin.lly" "split stdin output-dir no base file"
+expect_exists "$SPLITPIPE_DIR/stdin.lly.001" "split stdin output-dir part 001"
+expect_no_temps "$SPLITPIPE_DIR" "split stdin output-dir cleanup"
+expect_no_temps "$SPLITPIPE_TMP" "split stdin output-dir spool cleanup"
+
+# JSON and dry-run with stdin + split report split metadata, create nothing.
+TMPDIR="$SPLITPIPE_TMP" "$BIN" a --level=1 --json --split=1K - -o "$WORK/splitpipe_json.lly" < "$WORK/splitpipe.bin" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "split stdin json"
+json_check "$OUT" "split stdin json parse"
+expect_stdout_has '"split_size":1024' "split stdin json size"
+expect_stdout_has '"split_parts":'"$SPNP" "split stdin json parts"
+TMPDIR="$SPLITPIPE_TMP" "$BIN" a -n --level=1 --json --split=1K - -o "$WORK/splitpipe_dry.lly" < "$WORK/splitpipe.bin" >"$OUT" 2>"$ERR"
+RC=$?
+expect_rc 0 "split stdin dry-run"
+json_check "$OUT" "split stdin dry-run parse"
+expect_stdout_has '"dry_run":true' "split stdin dry-run flag"
+expect_stdout_has '"split_parts":'"$SPNP" "split stdin dry-run parts"
+if [ -z "$(find "$WORK" -maxdepth 1 -name 'splitpipe_dry.lly*' -print)" ]; then ok; else fail "split stdin dry-run created parts"; fi
+expect_no_temps "$SPLITPIPE_TMP" "split stdin dry-run spool cleanup"
+
+# split input auto-join via t/info/x, including raw decode streamed to stdout.
+run t "$WORK/splitpipe.lly.001"
+expect_rc 0 "split stdin t"
+expect_stdout_has "(input: $SPNP parts)" "split stdin t parts"
+run t --json "$WORK/splitpipe.lly.001"
+expect_rc 0 "split stdin t json"
+json_check "$OUT" "split stdin t json parse"
+expect_stdout_has '"parts":'"$SPNP" "split stdin t json parts"
+run info "$WORK/splitpipe.lly.001"
+expect_rc 0 "split stdin info"
+expect_stdout_has "parts: $SPNP" "split stdin info parts"
+run x -q -o "$WORK/splitpipe.dec" "$WORK/splitpipe.lly.001"
+expect_rc 0 "split stdin x"
+if cmp -s "$WORK/splitpipe.bin" "$WORK/splitpipe.dec"; then ok; else fail "split stdin x differs"; fi
+TMPDIR="$SPLITPIPE_TMP" "$BIN" x -q -o - "$WORK/splitpipe.lly.001" >"$WORK/splitpipe.stdout" 2>"$ERR"
+RC=$?
+expect_rc 0 "split input stdout decode"
+if cmp -s "$WORK/splitpipe.bin" "$WORK/splitpipe.stdout"; then ok; else fail "split input stdout decode differs"; fi
+expect_no_temps "$SPLITPIPE_TMP" "split input stdout decode spool cleanup"
+run x -n --json -o "$WORK/splitpipe.drydec" "$WORK/splitpipe.lly.001"
+expect_rc 0 "split input x dry-run json"
+json_check "$OUT" "split input x dry-run parse"
+expect_stdout_has '"parts":'"$SPNP" "split input x dry-run parts"
+expect_absent "$WORK/splitpipe.drydec" "split input x dry-run output absent"
+
+# split container to stdout is rejected (container extraction never stdout).
+mkdir "$WORK/splitctree"
+printf 'split container file\n' > "$WORK/splitctree/a.txt"
+run a -q --level=1 --split=1K -o "$WORK/splitctree.llyc" "$WORK/splitctree"
+expect_rc 0 "split container fixture"
+expect_exists "$WORK/splitctree.llyc.001" "split container part 001"
+run x -o - "$WORK/splitctree.llyc.001"
+expect_rc 2 "split container stdout rejected"
+expect_stderr_has "container extraction cannot be written to stdout" "split container stdout message"
 
 # --- final report ---------------------------------------------------------
 if [ "$FAILS" -ne 0 ]; then

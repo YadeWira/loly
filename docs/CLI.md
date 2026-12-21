@@ -47,8 +47,11 @@ Auto resolves to `min(CPUs, 16, floor(len / 2 MiB))`, at least 1, so small
 inputs stay single-stream; explicit thread counts split even small inputs.
 Output is deterministic for fixed input/options/effective thread count.
 Streams are readable by loly, the Python reference decoder and the original
-decoder (validated by the encode harness). `selftest` checks the FreePascal
-safety layer and passes. Codec modules (`src/c/`, `src/c/README.md`) fill in
+decoder (validated by the encode harness). `a --split=SIZE` writes a stream or
+container as contiguous `BASE.001`, `BASE.002`, ... parts (concatenating them
+is byte-identical to the unsplit output) and `x`/`t`/`info`/`list` read
+contiguous part sets automatically from their `.001` entry point (see Split
+volumes below). `selftest` checks the FreePascal safety layer and passes. Codec modules (`src/c/`, `src/c/README.md`) fill in
 behavior without changing this CLI. The legacy compatibility layer is
 implemented natively in `src/fpc/loly_compat.pas` (`loly compat ...` and
 `argv[0]` aliases) and calls the same C codec ABI directly (§ Legacy
@@ -142,6 +145,85 @@ loly --help, -h                help text
 - **Detection is by content, not extension**: `.llyc` magic is checked first;
   renaming a container still lets `x`/`t`/`info`/`list` process it and renaming
   a raw stream to `.llyc` still decodes as a raw stream.
+
+### Split volumes (`--split=SIZE`)
+
+- **Creation (`a` only)**: `--split=SIZE` (strict size parser; binary K/M/G
+  suffixes, range **1 KiB..1 TiB**, invalid/missing/`0`/out-of-range/option on
+  another command is usage error exit 2) applies to raw `.lly` output,
+  `.llyc` containers (folders and filtered single-file containers), `-o` and
+  `--output-dir` alike. Stdin input `-` with a regular output base is
+  supported (stdin is spooled first, then encoded and split); `--split` with
+  `-o -`/stdout is a usage error (exit 2), because a split part set cannot be
+  a binary stdout stream. Instead of a single file `base`, `a` writes contiguous
+  parts `base.001`, `base.002`, ..., each exactly `SIZE` bytes except the
+  last. Suffixes are zero-padded to at least three digits (`001`..`999`, then
+  `1000`, `1001`, ...) so lexicographic and numeric order agree; a set is
+  capped at **100000 parts**. No base file is created. Concatenating the parts
+  in numeric order yields bytes identical to the unsplit output: still one
+  valid v22c4b stream (original-decoder compatible) or one valid `.llyc`
+  container (same format/version/filters, no format change). A zero-byte raw
+  stream still emits its stream bytes in `.001`; an empty container still
+  produces one `.001` part; an output of exactly `k*SIZE` bytes produces
+  exactly `k` parts (no empty trailing part). For a split run the reported
+  output path names the first part (`base.001`, plus `(split: N parts)`).
+- **Atomic/staged writing**: parts are encoded into a private
+  `.loly-tmp-<pid>-<seq>` staging directory in the output directory; each part
+  is written through the normal atomic temp path, `fsync`ed (unless
+  `--no-sync`), closed and kept staged, and the concatenated staged set is
+  verified (unless `--no-verify`) before anything is published. Only then are
+  all parts published to `base.001..base.N`; on any encoding/verification
+  error, abort or signal stop the staging tree and its temp files are removed
+  and no part is published. Cancellation is checked between parts and before
+  publishing. `--dry-run`/`-n` performs the same validation/naming/existing
+  output checks and encodes without creating staging files or parts; JSON
+  reports `split_size` and `split_parts` (also on successful non-dry `a`).
+  Progress output can show `output N parts` and the human line shows
+  `(split: N parts)`.
+- **No clobber / stale part policy**: if any matching part for the exact
+  output base already exists, `a` without `-f` fails before codec work with
+  `output already exists (use -f to replace): PART`; existing parts are left
+  untouched. With `-f`, target parts are replaced and **stale higher-numbered
+  parts from a previous longer split are removed only when they match the exact
+  output base + canonical numeric part suffix and are regular files**
+  (lstat no-follow; unrelated files and symlinks matching the pattern are
+  never removed or followed). A matching noncanonical numeric name (e.g.
+  `base.0002`) or non-regular target part is refused with a clear error.
+  Outputs are still refused if they would overwrite an input file or an input
+  part of a split set.
+- **Reading (`x`, `t`, `info`, `list`)**: given a path whose basename ends in
+  `.NNN` (numeric part suffix after the last dot, with a non-empty base):
+  - **`.001` is the entry point** and is always treated as a split set, even
+    with a single part or an unrelated `.001` file (content magic still decides
+    raw stream vs container; a lone `.001` raw stream decodes normally).
+    Contiguous `base.001`, `base.002`, ... siblings are discovered and read
+    without creating a concatenated file in memory: container header/manifest/
+    entry reads seek across parts, and raw decode/`t`/`info`/`list` stream
+    sequentially across parts (only the codec's normal per-stream buffers and
+    container manifest/entry buffers are held). Output naming strips the part
+    suffix first, then applies the normal rule (`foo.lly.001` -> `foo`,
+    `foo.llyc.001` -> `foo`, `foo.bin.001` -> `foo.bin.out`); extraction output
+    itself is normal (never split).
+  - Every part must be a regular file (no symlinks/reparse points/special
+    files) of the same base; a missing part in the middle is a clean error
+    naming it (`missing split part "...002"`); duplicate/ambiguous numeric
+    names (e.g. both `.002` and `.0002`) and noncanonical numeric suffixes are
+    rejected (`ambiguous or invalid split part name`). `.002`+ given directly
+    is rejected with a message pointing to `base.001` (`part 2 of a split set;
+    give the first part "...001" instead`); `.000`/`.01`/noncanonical direct
+    inputs are rejected as invalid names. A path not ending in a numeric
+    suffix is an ordinary single file (siblings are ignored). Missing `.001`
+    is a file error; gaps are detected from the directory even when higher
+    parts exist.
+  - Split reading works on raw streams (v22c4b, `mtt0`/`mtt1`, ldmf), `.llyc`
+    v1/v2 containers and OSREP/SREP-filtered containers; container `x`
+    extraction, entry streams, SHA-256/manifest verification and filter
+    pipelines cross part boundaries transparently. SHA-256/CRC/progress and
+    JSON keys are otherwise unchanged; split input success adds
+    `"parts": N` in JSON and `parts: N` in human `info`/`list` (and
+    `(input: N parts)` on `x`/`t` lines). Decoder-only builds support reading
+    split raw streams and containers (`--split` creation remains `a`-only).
+    `compat` legacy commands do not read split sets.
 - **`-o PATH` / `--output=PATH`**: with one input, `PATH` is the exact output
   file unless it is an existing directory or ends in `/`, in which case the
   default base name is placed inside it. With several inputs, `PATH` must name
@@ -237,15 +319,23 @@ Policy (strict, validated in `ParseArgs`; violations are usage errors, exit 2):
     filter/entry selection or a directory input (`loly a --osrep f -o -`),
     and `x -o -` when the input is a `.llyc` container (detected by content
     magic for named files or the stdin spool; message: `container extraction
-    cannot be written to stdout (-o -)`). Raw unfiltered streams remain the
-    only `-o -` path.
+    cannot be written to stdout (-o -)`). `--split=SIZE` output with `-o -`
+    is also a usage error (exit 2; see "Split volumes"). Raw unfiltered
+    streams remain the only `-o -` path.
 - **Dry-run / clean-temps / signals**: `-n` still validates options/inputs,
   reads and spools stdin for `-` (when the command needs it), does no codec
   output/spool and creates no output; `--clean-temps` runs before work and
   includes the system temp dir for stdin/stdout runs; signal handlers cancel
   the codec/spool loops and remove every registered temporary before exiting.
-  There is no `--split` option yet; if added later, split-volume output to
-  stdout is reserved to be rejected (exit 2).
+- **Split volumes and pipes**: `--split=SIZE` (`a` only) is a usage error
+  (exit 2) with `-o -`/stdout, since a binary split part set cannot be
+  written to stdout. Stdin input `-` is supported with `--split` when the
+  output is a regular base (`a --split=SIZE - -o PATH` or
+  `--output-dir=DIR`): stdin is spooled first and then encoded/split like a
+  named input (`stdin.lly` base under `--output-dir`). Split input sets are
+  auto-detected for named paths (stdin is a single spooled file), and
+  `x -o -` on a split raw input streams decoded bytes to stdout with the
+  same partial-prefix caveat.
 - **Windows**: binary pipes use the Win32 stdin/stdout handles directly
   (`ReadFile`/`WriteFile`) for stdin reads and stdout writes, bypassing CRT
   text-mode CRLF translation, so binary streams are byte-identical; stdout
@@ -269,6 +359,7 @@ modern CLI (they belong to the legacy compatibility layer).
 | `--no-verify` | a | skip decoding the encoded temp stream and byte-comparing it with the input before publishing |
 | `--no-sync` | a, x | skip `fsync` of the temporary and the destination directory before/after publishing (faster, less durable) |
 | `--clean-temps` | a, x | before work, delete stale loly temporaries in directories this run writes to (see below) |
+| `--split=SIZE` | a | write split parts `BASE.001`, `BASE.002`, ... of `SIZE` bytes (1K..1T; max 100000 parts); concatenation is one valid stream/container; `x`/`t`/`info`/`list` auto-read contiguous parts from `.001` (see Split volumes) |
 | `-n`, `--dry-run` | a, x | run validation and the codec without creating a temp or publishing anything; for `a` the round-trip verification is also skipped because nothing is stored; for `x` the decoder runs in test-only mode (validates and obeys `--max-output`) |
 | `-q`, `--quiet` | all | suppress non-error human output (per-file lines, stats, progress, summary, selftest notes); errors (`ERROR:` on stderr) are still printed; `--json` still emits JSON |
 | `--progress=MODE` | a, x, t, bench | live progress on stderr: `auto` (default: only when stderr is a TTY), `always`, `never`; strict values, anything else is a usage error (2) |
@@ -348,8 +439,9 @@ behavior; last one wins), and repeatable `--include`/`--exclude` which append.
   `--stats`, `-q`, `--max-output` (on `x`/`t`, limits original bytes),
   `--threads`, encoder options, `--include`/`--exclude` entry selection and
   `--clean-temps` (stale temp files and stale `.loly-tmp-<pid>-<seq>`
-  staging directories). No solid/whole-container dedup mode or split volumes
-  yet. Progress includes container `read+hash`, OSREP encoder passes
+  staging directories) and `--split=SIZE` (split `.llyc` volumes, see Split
+  volumes). No solid/whole-container dedup mode yet. Progress includes
+  container `read+hash`, OSREP encoder passes
   (`pass p/3` for m6: filter/matches/blocks; `pass p/1` for v6 modes),
   `unfilter osrep` and `sha256` verification; an external SREP executable
   exposes no internal progress (static stage line refreshed while waiting)
@@ -486,29 +578,44 @@ Parser/option mapping:
   (reported unless quiet/JSON; `temps_removed` in JSON summary). Windows uses
   the same name/age/pid rules with `FindFirstFileW`, rejects reparse points,
   and has no uid check (see docs/PLATFORMS.md).
+- **Split volumes (`a --split=SIZE`)**: each part is staged as an atomically
+  committed file inside a private `.loly-tmp-<pid>-<seq>` staging directory
+  in the destination directory (or copied/moved there by the normal temp
+  pattern), fsynced/closed unless `--no-sync`, and the staged part set is
+  decoded/verified as one stream (or container) before any part is published.
+  Publication moves all staged parts to `BASE.NNN` (no-clobber unless `-f`);
+  with `-f`, stale higher-numbered parts that are regular files matching the
+  exact base + canonical numeric suffix are removed, while unrelated files and
+  symlinks are left alone. Failure, abort or signal removes the staging tree
+  and publishes no partial set; once publication starts it is not interrupted
+  mid-set. `--clean-temps` removes stale staging directories left by a hard
+  kill just like extraction staging trees.
 - **Verification**:
   - `a` (unless `--no-verify` or `--dry-run`): after encoding to the temp
-    file, the CLI decodes that temp file with `loly_decode` to a comparison
+    file (or staged split part set), the CLI decodes that temp stream with
+    `loly_decode` (staged parts via the streaming reader) to a comparison
     sink that streams the original input and rejects any byte or size
     mismatch, and requires the codec-reported decoded size to match. Only
-    then is the temp published. If verification fails, the temp is deleted
-    and the input file is unchanged.
+    then is the temp/set published. If verification fails, the temp/staging
+    is deleted and the input file is unchanged.
   - `x`: the decoder validates stream structure/integrity and honors
     `--max-output`; any error discards the temp before publishing. The CLI
     does not re-encode on extraction.
   - `t`: runs `loly_decode` in `LOLY_DEC_F_TEST_ONLY` mode (no sink,
     fully validated, `--max-output` enforced), writing nothing.
 - **`--dry-run`**: does input/output naming and policy checks (including
-  existing-output refusal), opens/validates the input, and calls the codec
+  existing-output/part refusal), opens/validates the input, and calls the codec
   with a discarding sink (`a`) or test-only mode (`x`), without creating any
-  temporary or output (stdin inputs are still spooled for validation and the
-  spool is removed; `-o -` dry runs leave stdout empty and report on stderr).
-  `a -n` does not run round-trip verification.
+  temporary, staging directory or output/part. `a -n` does not run round-trip
+  verification; stdin inputs are still spooled for validation and the spool is
+  removed; `-o -` dry runs leave stdout empty and report on stderr; with
+  `--split` it still reports the predicted `split_parts` count.
 - **Streaming stdout (`-o -`)**: encoding uses a verified temp spool before
   copying to stdout; decoding streams directly to stdout and may emit a
   partial decoded prefix if a late error occurs. Stdout is not atomic, has no
-  clobber concept, and is never mixed with `--json` or human/status lines
-  (those go to stderr). See "Streaming stdin and stdout (pipes)".
+  clobber concept, and is never mixed with `--json`, `--split` output or
+  human/status lines (those go to stderr). See "Streaming stdin and stdout
+  (pipes)".
 
 ## Progress display (`a`, `x`, `t`, `bench`)
 
@@ -522,7 +629,8 @@ also show container `read+hash`, OSREP filter passes (`pass 1/3` filter,
 `2/3` matches, `3/3` blocks), `unfilter osrep` and `unfilter osrep sha256`
 progress lines; codec stages of filtered containers are tagged `[osrep]` or
 `[srep]` in every progress line/bar by default; external SREP shows an
-indeterminate filter line while its child process runs.
+indeterminate filter line while its child process runs. Split-volume runs can
+show an `output N parts` stage before publication.
 
 - **Where**: progress is written only to **stderr**, so stdout (including
   `--json` lines and summaries) is never polluted. Final per-file lines,
@@ -581,6 +689,13 @@ indeterminate filter line while its child process runs.
   - on successful raw `info`/`list`: `format_version`, `original_size`,
     `stored_bytes`, `block_size`, `dict_size`, `ldmf` (0/1/2 unknown),
     `lmode` (0/1/2 unknown), `threads`, and `preview` when non-empty;
+  - for a split output (`a --split`, successful, including dry-run):
+    `split_size` (bytes per part) and `split_parts` (number of parts); when
+    reading a split input (`x`/`t`/`info`/`list`): `parts` (number of input
+    parts). These keys are added only for split runs, so existing JSON keys
+    and forms are unchanged; human `a` lines add `(split: N parts)`,
+    `x`/`t` lines add `(input: N parts)`, `info` and container `list` print
+    `parts: N`, and raw `list` appends `(N parts)`;
   - for containers (`a`/`x`/`t`/`info`/`list`): `container: true`,
     `entry_count`, `file_count`, `dir_count`; when a container manifest was
     read (`info`/`list`): `container_version`, `original_size` (sum of original
@@ -627,6 +742,11 @@ loly a --clean-temps -o out/ a.bin b.bin
 loly a --progress=always data.bin      # progress on stderr even when redirected
 loly x --no-progress pack.lly          # disable progress
 loly a --json --progress=always in.bin # JSON stdout stays clean, progress on stderr
+loly a --split=64M big.bin            # big.bin.lly.001, .002, ... (no base file)
+loly a --split=1M -q - -o big.lly < big.bin  # stdin spooled then split (not -o -)
+loly a --split=1M -f folder.llyc      # split container, replace/stale-clean with -f
+loly x big.bin.lly.001                # auto-join contiguous parts by .001 entry
+loly t --json --stats folder.llyc.001 # verify split container + input parts count
 loly a folder                          # folder tree -> folder.llyc container
 loly a -o out.llyc folder              # custom container path
 loly x folder.llyc                     # extract to folder/ (no clobber without -f)

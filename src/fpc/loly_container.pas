@@ -32,7 +32,8 @@ unit loly_container;
 interface
 
 uses
-  SysUtils, Classes, ctypes, loly_defs, loly_util, loly_sys, loly_sha256;
+  SysUtils, Classes, ctypes, loly_defs, loly_util, loly_sys, loly_sha256,
+  loly_parts;
 
 const
   CONTAINER_MAGIC: array[0..7] of Char =
@@ -105,6 +106,14 @@ type
     FilterVersion: string;
   end;
 
+  { Seekable container input: either a single descriptor or a virtual
+    contiguous multi-part reader (split volumes). }
+  TContainerSource = record
+    Parts: TPartReader;  { non-nil for split parts; Fd unused then }
+    Fd: cint;
+    Size: QWord;
+  end;
+
 function IsContainerMagic(const header: string): Boolean;
 function ValidateContainerPath(const name: string; out errMsg: string): Boolean;
 { Container entry-selection globs (--include/--exclude): case-sensitive,
@@ -116,8 +125,18 @@ function ValidateGlobPattern(const pattern: string; out errMsg: string): Boolean
 function GlobMatch(const pattern, path: string): Boolean;
 function ReadExactAtFd(fd: cint; offset, len: QWord; out data: string;
   out errMsg: string): Boolean;
+function ReadExactAtParts(reader: TPartReader; offset, len: QWord;
+  out data: string; out errMsg: string): Boolean;
+function ContainerSourceFromFd(fd: cint; fileSize: QWord): TContainerSource;
+function ContainerSourceFromParts(reader: TPartReader): TContainerSource;
+function SourceReadExactAt(const src: TContainerSource; offset, len: QWord;
+  out data: string; out errMsg: string): Boolean;
+function ReadContainerAtSource(const src: TContainerSource;
+  out cont: TContainer; out errMsg: string): Boolean;
 function ReadContainerAtFd(fd: cint; fileSize: QWord; out cont: TContainer;
   out errMsg: string): Boolean;
+function ReadContainerStreamSource(const src: TContainerSource;
+  const e: TContainerEntry; out data: string; out errMsg: string): Boolean;
 function ReadContainerStream(fd: cint; const e: TContainerEntry;
   out data: string; out errMsg: string): Boolean;
 function BuildContainerHeader(out data: string): Boolean;
@@ -367,6 +386,58 @@ begin
     Inc(total, QWord(got));
   end;
   Result := True;
+end;
+
+function ReadExactAtParts(reader: TPartReader; offset, len: QWord;
+  out data: string; out errMsg: string): Boolean;
+begin
+  Result := False;
+  errMsg := '';
+  data := '';
+  if reader = nil then
+  begin
+    errMsg := 'split input reader is missing';
+    Exit;
+  end;
+  if len > QWord(High(SizeInt)) then
+  begin
+    errMsg := 'container data is too large for this build';
+    Exit;
+  end;
+  if not reader.ReadAt(offset, len, data, errMsg) then
+  begin
+    if errMsg = '' then
+      errMsg := 'unexpected end of file (truncated container)';
+    data := '';
+    Exit;
+  end;
+  Result := True;
+end;
+
+function ContainerSourceFromFd(fd: cint; fileSize: QWord): TContainerSource;
+begin
+  Result.Parts := nil;
+  Result.Fd := fd;
+  Result.Size := fileSize;
+end;
+
+function ContainerSourceFromParts(reader: TPartReader): TContainerSource;
+begin
+  Result.Parts := reader;
+  Result.Fd := -1;
+  if reader <> nil then
+    Result.Size := reader.TotalSize
+  else
+    Result.Size := 0;
+end;
+
+function SourceReadExactAt(const src: TContainerSource; offset, len: QWord;
+  out data: string; out errMsg: string): Boolean;
+begin
+  if src.Parts <> nil then
+    Result := ReadExactAtParts(src.Parts, offset, len, data, errMsg)
+  else
+    Result := ReadExactAtFd(src.Fd, offset, len, data, errMsg);
 end;
 
 function TakeU32(const data: string; var pos: SizeInt; out v: LongWord): Boolean;
@@ -1019,13 +1090,14 @@ begin
   Result := True;
 end;
 
-function ReadContainerAtFd(fd: cint; fileSize: QWord; out cont: TContainer;
-  out errMsg: string): Boolean;
+function ReadContainerAtSource(const src: TContainerSource;
+  out cont: TContainer; out errMsg: string): Boolean;
 var
   hdr, trl, manifestData: string;
   pos: SizeInt;
   v32: LongWord;
   v64: QWord;
+  fileSize: QWord;
   version, flags, headerSize, reserved: QWord;
   manOff, manSize, totalSize, entryCount: QWord;
   manSha, digest: TSha256Digest;
@@ -1033,6 +1105,7 @@ var
 begin
   Result := False;
   errMsg := '';
+  fileSize := src.Size;
   cont.Version := 0;
   cont.Flags := 0;
   cont.FileSize := 0;
@@ -1050,7 +1123,7 @@ begin
     errMsg := 'truncated container';
     Exit;
   end;
-  if not ReadExactAtFd(fd, 0, CONTAINER_HEADER_SIZE, hdr, errMsg) then Exit;
+  if not SourceReadExactAt(src, 0, CONTAINER_HEADER_SIZE, hdr, errMsg) then Exit;
   if not IsContainerMagic(hdr) then
   begin
     errMsg := 'not a loly container';
@@ -1102,7 +1175,7 @@ begin
     Exit;
   end;
 
-  if not ReadExactAtFd(fd, fileSize - CONTAINER_TRAILER_SIZE,
+  if not SourceReadExactAt(src, fileSize - CONTAINER_TRAILER_SIZE,
                        CONTAINER_TRAILER_SIZE, trl, errMsg) then Exit;
   for i := 0 to 7 do
   begin
@@ -1172,7 +1245,7 @@ begin
     Exit;
   end;
 
-  if not ReadExactAtFd(fd, manOff, manSize, manifestData, errMsg) then Exit;
+  if not SourceReadExactAt(src, manOff, manSize, manifestData, errMsg) then Exit;
   digest := Sha256OfString(manifestData);
   if not DigestsEqual(digest, manSha) then
   begin
@@ -1196,8 +1269,14 @@ begin
   Result := True;
 end;
 
-function ReadContainerStream(fd: cint; const e: TContainerEntry;
-  out data: string; out errMsg: string): Boolean;
+function ReadContainerAtFd(fd: cint; fileSize: QWord; out cont: TContainer;
+  out errMsg: string): Boolean;
+begin
+  Result := ReadContainerAtSource(ContainerSourceFromFd(fd, fileSize), cont, errMsg);
+end;
+
+function ReadContainerStreamSource(const src: TContainerSource;
+  const e: TContainerEntry; out data: string; out errMsg: string): Boolean;
 begin
   Result := False;
   errMsg := '';
@@ -1212,13 +1291,19 @@ begin
     errMsg := 'malformed container: empty stored stream for ' + e.Name;
     Exit;
   end;
-  if not ReadExactAtFd(fd, e.StoredOffset, e.StoredSize, data, errMsg) then
+  if not SourceReadExactAt(src, e.StoredOffset, e.StoredSize, data, errMsg) then
   begin
     if errMsg = '' then
       errMsg := 'cannot read entry stream';
     Exit;
   end;
   Result := True;
+end;
+
+function ReadContainerStream(fd: cint; const e: TContainerEntry;
+  out data: string; out errMsg: string): Boolean;
+begin
+  Result := ReadContainerStreamSource(ContainerSourceFromFd(fd, 0), e, data, errMsg);
 end;
 
 function BuildContainerHeader(out data: string): Boolean;

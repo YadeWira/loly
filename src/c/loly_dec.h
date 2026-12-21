@@ -261,6 +261,30 @@ loly_status_t loly_decode(const loly_input_t *input,
                           loly_codec_stats_t *stats,
                           loly_error_t *error);
 
+/*
+ * Sequential streaming input (split volumes / virtual readers).
+ *
+ * `read_fn(user_data, data, len)` fills up to `len` bytes and returns the
+ * number of bytes supplied, 0 at end of input, or a negative value on read
+ * error.  It may return short counts; the codec calls it again until the
+ * requested bytes are available or end of input is reached.  `total_size` is
+ * an optional total stream length hint (0 = unknown).
+ *
+ * `loly_decode_stream` produces the same result as `loly_decode` on the
+ * concatenation of the stream, without requiring the caller to materialise
+ * the whole stream in memory first.  `loly_inspect_stream` reads only the
+ * 9-byte settings header (and reports `stored_bytes` from `total_size` when
+ * known, or by counting the stream when unknown).
+ */
+typedef long long (*loly_stream_read_fn)(void *user_data, loly_u8 *data,
+                                        size_t len);
+
+loly_status_t loly_decode_stream(loly_stream_read_fn read_fn, void *user_data,
+                                 loly_u64 total_size, const loly_sink_t *sink,
+                                 const loly_dec_options_t *options,
+                                 loly_codec_stats_t *stats,
+                                 loly_error_t *error);
+
 /* ------------------------------------------------------------------------- */
 /* Stream inspection (`info` / `list`)                                       */
 /* ------------------------------------------------------------------------- */
@@ -288,6 +312,12 @@ typedef struct loly_stream_info {
 loly_status_t loly_inspect(const loly_input_t *input,
                            loly_stream_info_t *info,
                            loly_error_t *error);
+
+loly_status_t loly_inspect_stream(loly_stream_read_fn read_fn,
+                                  void *user_data, loly_u64 total_size,
+                                  loly_stream_info_t *info,
+                                  loly_error_t *error);
+
 
 /* ------------------------------------------------------------------------- */
 /* Encoder options and entry point (for `loly a`)                            */

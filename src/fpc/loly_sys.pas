@@ -112,6 +112,14 @@ function AtomicCommit(var a: TAtomicOut; force, noSync: Boolean;
   out errMsg: string): Boolean;
 procedure AtomicAbort(var a: TAtomicOut);
 
+{ Publish an already fsynced/closed regular file `src` to `dest`: with
+  `force` replace an existing regular file/symlink atomically, otherwise
+  refuse to clobber (RENAME_NOREPLACE / link+unlink / MoveFileExW without
+  replace).  Syncs the destination directory unless `noSync`.  Used for split
+  volume parts staged inside a private staging directory. }
+function PublishFile(const src, dest: string; force, noSync: Boolean;
+  out errMsg: string): Boolean;
+
 { --clean-temps: delete stale loly temporaries in one directory.  Only names
   matching .loly-tmp-<pid>-<seq>, only regular files or real staging
   directories (lstat, never links/reparse points; directories are removed
@@ -1828,6 +1836,42 @@ end;
 procedure AtomicAbort(var a: TAtomicOut);
 begin
   DiscardAtomic(a);
+end;
+
+function PublishFile(const src, dest: string; force, noSync: Boolean;
+  out errMsg: string): Boolean;
+var
+  code: cint;
+begin
+  Result := False;
+  errMsg := '';
+  if (src = '') or (dest = '') then
+  begin
+    errMsg := 'empty output path';
+    Exit;
+  end;
+  if force then
+  begin
+    if not MovePathReplace(src, dest, errMsg) then Exit;
+  end
+  else
+  begin
+    if not MoveNoReplace(src, dest, code) then
+    begin
+      {$ifdef WINDOWS}
+      if code = WIN_EXISTS_ERR then
+      {$else}
+      if code = ESysEEXIST then
+      {$endif}
+        errMsg := 'output already exists (use -f to replace): ' + dest
+      else
+        errMsg := 'cannot publish output ' + dest + ': ' + SysErrorMessage(code);
+      Exit;
+    end;
+  end;
+  if not noSync then
+    SyncParentOf(dest);
+  Result := True;
 end;
 
 function ParseLolyTempName(const name: string; out pid, seq: QWord): Boolean;

@@ -128,9 +128,30 @@ Select exactly one source with `kind`:
 | `LOLY_IN_PATH` (4) | `path`, optional `size` hint | NUL-terminated path opened by the codec read-only and closed before returning. |
 
 `size` is a progress hint for fd/FILE/path inputs (0 = unknown); it is not a
-limit. The current implementation loads the entire input stream into an
-internal buffer for every entry point (buffer inputs are used zero-copy). The
-codec never retains caller pointers after returning.
+limit. `loly_decode` and `loly_inspect` currently load the entire input stream
+into an internal buffer (buffer inputs are used zero-copy); the sequential
+stream entry points below avoid that for raw v22c4b streams. The codec never
+retains caller pointers after returning.
+
+### `loly_stream_read_fn` (sequential input callback)
+
+```
+typedef long long (*loly_stream_read_fn)(void *user_data,
+                                        loly_u8 *data, size_t len);
+```
+
+Used by `loly_decode_stream` and `loly_inspect_stream` to read a stream
+without materialising it. Fill up to `len` bytes at `data`, return the number
+of bytes supplied (short counts are allowed; the codec calls again until the
+requested bytes are available or EOF), return `0` at end of input, or a
+negative value to report a read error (`LOLY_ERR_FILE`). Returning more than
+`len` bytes is treated as an I/O error. The callback is invoked synchronously
+on the calling thread, may be called many times, and must not retain `data`
+or re-enter the codec; the codec never seeks. `user_data` is passed through
+unchanged. `total_size` is an optional stream length hint: `0` means unknown;
+when nonzero it is used for progress/`stored_bytes` and as an upper bound for
+early truncation detection, so it must match the real stream length if the
+consumer supplies it.
 
 ### `loly_sink_t` (output callback)
 
@@ -217,6 +238,34 @@ with `LOLY_DEC_F_TEST_ONLY` it fully parses/decodes and validates without
 calling the sink (sink may be `NULL`) and still reports the total decoded size
 in `stats->output_bytes`. Output bytes are delivered via `sink->write` in order.
 
+### `loly_decode_stream`
+
+```
+loly_status_t loly_decode_stream(loly_stream_read_fn read_fn,
+                                 void *user_data, loly_u64 total_size,
+                                 const loly_sink_t *sink,
+                                 const loly_dec_options_t *options,
+                                 loly_codec_stats_t *stats,
+                                 loly_error_t *error);
+```
+
+Sequential-input counterpart of `loly_decode` for raw v22c4b streams (used by
+the CLI for split volumes). It consumes bytes only through `read_fn` in one
+pass, never requires seekability, and does not load the whole stream into
+memory (per-record/per-chunk buffers only; still bounded by the format's
+record/header sizes and `max_output`). Output, verification, error, stats,
+progress and cancellation semantics are identical to `loly_decode`: same
+`loly_sink_t`/`loly_dec_options_t` option validation and `LOLY_DEC_F_TEST_ONLY`
+behavior, same `max_output` cap, and the same `LOLY_ERR_FILE` for malformed/
+truncated input or read-callback failure. `read_fn` must be non-`NULL`
+(`LOLY_ERR_USAGE` otherwise); sink/options/stats struct rules are identical
+to `loly_decode`. `total_size` is the optional stream length hint described
+above (0 = unknown); `stats->input_bytes` reports `total_size` when nonzero
+or the bytes actually consumed otherwise. `stats->output_bytes` is the total
+decoded bytes delivered (or validated in TEST_ONLY mode). As with
+`loly_decode`, bytes delivered to the sink before a late error/cancel are the
+caller's responsibility.
+
 ### `loly_inspect`
 
 ```
@@ -233,6 +282,27 @@ implementation loads the complete input). Caller allocates `info` with
 unknown), `threads` (header stream/thread count hint) and a NUL-terminated
 `preview[256]`. Returns `LOLY_OK` or `LOLY_ERR_FILE` (`LOLY_ERR_USAGE` for bad
 arguments).
+
+### `loly_inspect_stream`
+
+```
+loly_status_t loly_inspect_stream(loly_stream_read_fn read_fn,
+                                  void *user_data, loly_u64 total_size,
+                                  loly_stream_info_t *info,
+                                  loly_error_t *error);
+```
+
+Sequential-input counterpart of `loly_inspect`: reads and validates only the
+9-byte v22c4b settings header through `read_fn` and fills `info` exactly like
+`loly_inspect` (`format_version` 22, `original_size` 0, `block_size`,
+`dict_size`, flags/ldmf/lmode/threads, `preview[256]`). `stored_bytes` is
+`total_size` when nonzero (no payload is read); when `total_size` is 0 the
+function drains the remaining stream in bounded 64 KiB chunks to count
+`stored_bytes` (it does not validate the payload). `read_fn` must be
+non-`NULL` and `info` must carry the matching `struct_size` (`LOLY_ERR_USAGE`);
+read-callback failure or a truncated/too-short/malformed header returns
+`LOLY_ERR_FILE`. Ownership/lifetime rules for `read_fn`/`user_data` are the
+same as `loly_decode_stream`.
 
 ### `loly_encode`
 
@@ -278,12 +348,14 @@ loly_u32 loly_codec_capabilities(void);    /* bitmask LOLY_CAP_DECODE|ENCODE|INS
   callback; copy them if you retain them.
 - The library never closes caller `fd` or `FILE *`, never retains pointers
   after return, and does not retain `user_data`.
-- Callbacks (`write`, `progress`) execute synchronously during the call on
-  the calling thread; in multithreaded encoder mode (`threads > 1` /
-  auto), progress callbacks are invoked from worker threads while serialized
-  under an internal mutex. Treat both callbacks as requiring their own
+- Callbacks (`write`, `progress`, and the sequential `read_fn` used by
+  `loly_decode_stream`/`loly_inspect_stream`) execute synchronously during
+  the call on the calling thread; in multithreaded encoder mode (`threads > 1`
+  / auto), progress callbacks are invoked from worker threads while serialized
+  under an internal mutex. Treat callbacks as requiring their own
   synchronization if they touch shared application state; keep them short and
-  do not block or re-enter the codec.
+  do not block or re-enter the codec. A stream `read_fn` must supply at most
+  `len` bytes per call and is called repeatedly on the same thread.
 - Use of a callback to cancel is cooperative: encoder workers check the
   shared cancellation flag and stop; decoder loops poll progress.
 
@@ -292,9 +364,10 @@ loly_u32 loly_codec_capabilities(void);    /* bitmask LOLY_CAP_DECODE|ENCODE|INS
 - Always check the returned `loly_status_t`; `error` is optional diagnostics.
 - `error->message` is stable-length English (<= 255 chars + NUL), no filename
   and no trailing newline; the caller adds context (e.g. input name).
-- `LOLY_ERR_USAGE` reports programming errors (NULL pointers, wrong
-  `struct_size`, nonzero reserved fields, unsupported flags, out-of-range
-  encoder options, missing sink for a non-TEST_ONLY decode). `LOLY_ERR_FILE`
+- `LOLY_ERR_USAGE` reports programming errors (NULL pointers including a NULL
+  stream reader, wrong `struct_size`, nonzero reserved fields, unsupported
+  flags, out-of-range encoder options, missing sink for a non-TEST_ONLY
+  decode). `LOLY_ERR_FILE`
   reports data/I/O/limit failures, including `--max-output` caps and sink
   failures. `LOLY_ERR_INTERNAL` usually indicates OOM or an invariant bug.
   `LOLY_ERR_CANCELLED` means a progress callback returned nonzero.
@@ -347,8 +420,10 @@ honours cancellation.
   32-byte prefix; callers compiled against the prefix remain source/binary
   compatible for that prefix. Any layout/signature change that is not an
   append-only extension bumps `LOLY_ABI_VERSION`. New symbols are additive
-  within an ABI version; consumers should compile the matching header and
-  check `LOLY_ABI_VERSION` at build time and `loly_codec_version()` /
+  within an ABI version (`loly_decode_stream` and `loly_inspect_stream` are
+  such additive entry points in ABI 2; existing structs and entry points are
+  unchanged); consumers should compile the matching header and check
+  `LOLY_ABI_VERSION` at build time and `loly_codec_version()` /
   `loly_codec_capabilities()` at runtime when diagnosis matters.
 - There is **no ABI checksum** beyond `struct_size` plus the version string;
   do not rely on the header version alone to assert bit-for-bit identical
@@ -367,7 +442,8 @@ Decoder-only builds compile only the decoder modules plus `loly_dec_only.c`:
 
 - `loly_codec_capabilities()` returns `LOLY_CAP_DECODE | LOLY_CAP_INSPECT`
   (`5`; no `LOLY_CAP_ENCODE`).
-- `loly_decode`, `loly_inspect`, `loly_codec_version` work normally.
+- `loly_decode`, `loly_inspect`, `loly_decode_stream`, `loly_inspect_stream`
+  and `loly_codec_version` work normally.
 - `loly_encode` is a stub: it validates nothing beyond the stub's own stats
   zeroing (when `stats` has a valid `struct_size`) and returns
   `LOLY_ERR_NOT_IMPLEMENTED` (`4`) with message
@@ -387,8 +463,11 @@ and `Tloly*` records matching `loly_dec.h` under `{$PACKRECORDS C}`). It is
 callable from FreePascal programs on the same platforms as the C ABI:
 
 - Functions: `loly_codec_version`, `loly_codec_capabilities`, `loly_decode`,
-  `loly_inspect`, `loly_encode` (`cdecl; external`, resolved from the C
-  objects/link units).
+  `loly_decode_stream`, `loly_inspect`, `loly_inspect_stream`,
+  `loly_encode` (`cdecl; external`, resolved from the C objects/link units).
+  `TlolyStreamReadFn = function(user_data: Pointer; data: PByte;
+  len: csize_t): Int64; cdecl;` mirrors `loly_stream_read_fn` (`Int64` bytes
+  supplied, 0 EOF, negative read error).
 - Helpers: `InitError`, `ErrorMessageOf`, `StatusText`, `StatusExitCode`,
   `InitInput`, `InitSink`, `InitStats`, `InitDecOptions`, `InitEncOptions`,
   `InitStreamInfo`, `StreamInfoPreview`.
@@ -458,11 +537,15 @@ end;
 
 ## Current limitations
 
-- The codec entry points load the whole input into memory before processing
-  (non-seekable `fd`/`FILE *` inputs are supported and read to EOF); output is
-  delivered incrementally through `loly_write_fn`. Streaming stdin/stdout in
-  the CLI is implemented above this API by spooling stdin and using the sink,
-  not by a streaming-input C API.
+- `loly_decode` and `loly_inspect` load the whole input into memory before
+  processing (non-seekable `fd`/`FILE *` inputs are supported and read to EOF);
+  output is delivered incrementally through `loly_write_fn`. For bounded-
+  memory sequential raw-stream decoding/inspection, use
+  `loly_decode_stream`/`loly_inspect_stream` with a `loly_stream_read_fn`
+  callback (used by the CLI for split volumes). The CLI's stdin/stdout
+  streaming still spools stdin to a temporary so inputs stay seekable for
+  container detection, `bench` reopens, verification and output naming, then
+  uses this API; container reading itself is a CLI-layer (`.llyc`) feature.
 - The C API handles raw v22c4b streams only; `.llyc` containers and
   OSREP/SREP filters are CLI-layer features (`docs/CONTAINER.md`,
   `docs/SREP.md`) and are not exposed as library entry points.

@@ -80,7 +80,7 @@ checked configuration is cross-compilation from Linux plus Wine verification.
 make windows-x64                 # -> build/windows-x64/loly.exe
 make clean                       # removes build/ (including build/windows-x64)
 make                             # Linux release -> build/loly
-make check                       # cli_smoke + container_smoke + srep_smoke (Linux)
+make check                       # cli_smoke + container_smoke + srep_smoke + api_smoke (Linux)
 ```
 
 The cross build uses completely separate objects, FPC units and output under
@@ -157,7 +157,7 @@ Implementation details:
 - Verification: `file` reports `statically linked`, `ldd` reports
   `not a dynamic executable` (exit non-zero), `readelf -l` has no `INTERP`
   program header and `readelf -d` reports no dynamic section; the binaries
-  run `selftest` (80/80 checks), static x64 full roundtrips a 1 MiB random
+  run `selftest` (83/83 checks), static x64 full roundtrips a 1 MiB random
   input with `--threads=4` byte-identically, and static x86 decodes a packed
   fixture byte-exactly.
 - Caveats: static glibc emits the known linker warning from FPC `cthreads`
@@ -273,7 +273,12 @@ two compile-time defines, in separate build directories:
 - **FPC (`-dLOLY_DECODER_ONLY`)**: commands and behavior:
   - `x`, `t`, `info`, `list`, `selftest`, `--help`/`-h`, `--version`/`-V`
     work normally; full-build output is byte-identical when the define is
-    absent.
+    absent. Split-volume reading (`x`/`t`/`info`/`list` on contiguous
+    `.001`, `.002`, ... raw or `.llyc` part sets) is also available in
+    decoder-only builds: the sequential streaming decoder
+    (`loly_decode_stream`/`loly_inspect_stream` in `loly_dec.c`) and the
+    FreePascal `loly_parts` reader compile into every decoder-only target
+    (creation `a --split` remains unavailable with the encoder).
   - `a` and `bench` are refused before any input/output work:
     `ERROR: command "a" requires the encoder, which is not included in this
     decoder-only build` (or `"bench"`), exit code `1` (same mapping as
@@ -302,6 +307,40 @@ two compile-time defines, in separate build directories:
   `build/linux-x64-decoder/` and `build/windows-x64-decoder/` trees.  They
   need no i386 toolchain.
 
+## Split volumes (0.4.0 wave 2, WP45)
+
+- **Where**: `a --split=SIZE` and automatic contiguous `.001`, `.002`, ...
+  part reading for `x`/`t`/`info`/`list` are implemented in the shared FPC
+  layer (`loly_parts.pas`, `loly_commands.pas`, `loly_sys.pas`) and the C
+  codec (`loly_dec.c` streaming reader; C ABI additive functions
+  `loly_decode_stream`/`loly_inspect_stream`, existing ABI structs unchanged).
+  Raw streams are decoded without materialising the whole split stream in
+  memory; container reads seek across part boundaries with the multi-part
+  reader. No codec/format change.
+- **Decoder-only**: every decoder-only target (`linux-x64-decoder`,
+  `windows-x64-decoder`, `linux-x86`, `windows-x86`) builds the same split
+  reader and streaming decode/inspect entry points and can read split raw
+  streams and split `.llyc` containers (OSREP-filtered ones too); creation
+  `a --split` is refused as part of the encoder-only `a` command. `--split`
+  is parsed/validated in every build (usage error on non-`a` commands).
+- **Streaming integration**: stdin `-` spooling and `-o -` stdout for
+  `a`/`x`/`t`/`info`/`list`/`bench` (Win32 binary `ReadFile`/`WriteFile`
+  handles on Windows) work in every build; stdin input `-` is supported with
+  `a --split=SIZE` when the output is a regular base (`-o PATH` or
+  `--output-dir=DIR`, spooled then split). `--split` with `-o -`/stdout is
+  rejected as a usage error (exit 2), container output to stdout is rejected
+  (exit 2), and split raw input to `x -o -` decodes sequentially across parts
+  through the streaming decoder. Stdin remains a single spooled file (split
+  part sets are auto-detected only for named `.001` paths).
+- **Verified in this worktree**: Linux x64 full (`make clean && make`,
+  `make check`: cli_smoke **503** checks incl. streaming+split interaction,
+  container_smoke **493** checks, srep_smoke **516** checks (up to 521 with
+  timing-dependent cancellation-progress checks), api_smoke 19); decoder diff
+  112/112; compat 277; Linux x64 decoder-only split raw + container roundtrip
+  and selftest (83/83, including WP46 stdin naming checks); Windows x64
+  `make windows-x64` + Wine selftest/split/stdin/stdout check; Windows x64 decoder-only, Linux x86 and
+  Windows x86 builds compile; 48 malformed/edge fixtures split into 7-byte
+  parts match single-file decode exit/messages.
 ## i386 (32-bit) toolchain for `linux-x86` and `windows-x86`
 
 The 32-bit targets use a local toolchain tree (no `sudo`, no system changes,
@@ -498,6 +537,14 @@ to OS glue:
   worker error propagation and deterministic joins keep the Linux semantics
   unchanged.  `lolz_num_cpus()` replaces `sysconf`.
 - `loly_dec.c` / `loly_enc.c`: monotonic timing uses `lolz_mono_us()`.
+  `loly_dec.c` also implements `loly_decode_stream` / `loly_inspect_stream`,
+  a sequential reader callback path used for split volumes; it is portable C
+  (calls the FPC callback which reads parts with CRT descriptors) and is
+  compiled in full and decoder-only builds. Container split reading and the
+  split staged writer in `src/fpc/loly_parts.pas`/`loly_commands.pas` use the
+  same `ReadFd`/`SeekFd`/`OpenInputFile` and `Atomic*`/`PublishFile` OS layer
+  on Unix and Windows (UTF-16 paths, no symlinks/reparse points followed for
+  parts, stale split parts removed only as regular no-follow files on force).
 - `lolz_common.c`: `LOLY_IN_FD` input reads use `read()` on POSIX and
   `_read()` (`<io.h>`) on Win32, clamping the request to `0x7fffffff`; the
   FPC layer supplies binary CRT descriptors.  `LOLY_IN_PATH` still uses

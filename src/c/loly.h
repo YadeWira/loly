@@ -4,6 +4,7 @@
  * The complete stable C ABI is declared in loly_dec.h (ABI version 2):
  * status codes, input/sink/progress/stats/error structs, decoder options,
  * stream inspection and encoder options, plus loly_decode, loly_inspect,
+ * loly_decode_stream, loly_inspect_stream (sequential callback readers),
  * loly_encode, loly_codec_version and loly_codec_capabilities.
  *
  * Include this header (or loly_dec.h directly) from C or C++ translation

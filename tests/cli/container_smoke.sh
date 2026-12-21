@@ -911,6 +911,194 @@ expect_rc 0 "clean-temps staging human"
 expect_stderr_has "removed 1 stale" "clean-temps staging human report"
 expect_absent "$CS/.loly-tmp-999999-5" "clean-temps second stale staging dir removed"
 
+# --- split volumes (.llyc containers and filtered containers) ---------------
+SC="$WORK/splitc"
+mkdir -p "$SC/tree/nested" "$SC/tree/empty-dir"
+cp "$ROOT/tests/fixtures/inputs/random_16k.bin" "$SC/tree/nested/random.bin"
+printf 'hello split\n' > "$SC/tree/hello.txt"
+printf 'unicode split\n' > "$SC/tree/nested/café.txt"
+
+in_dir "$SC" a -q --split=1K tree
+expect_rc 0 "split container a"
+expect_absent "$SC/tree.llyc" "split container no base file"
+expect_exists "$SC/tree.llyc.001" "split container part 001"
+expect_exists "$SC/tree.llyc.010" "split container part 010"
+SNPARTS=$(find "$SC" -maxdepth 1 -name 'tree.llyc.[0-9]*' -type f | wc -l | tr -d ' ')
+if [ "$SNPARTS" -ge 10 ]; then ok; else fail "split container produced only $SNPARTS parts"; fi
+expect_no_temps "$SC" "split container cleanup"
+
+in_dir "$SC" a -q -o "$SC/tree.unsplit.llyc" tree
+expect_rc 0 "split container unsplit reference"
+: > "$SC/joined.llyc"
+for f in $(find "$SC" -maxdepth 1 -name 'tree.llyc.[0-9]*' -type f -printf '%f\n' | sort); do
+  cat "$SC/$f" >> "$SC/joined.llyc"
+done
+if cmp -s "$SC/joined.llyc" "$SC/tree.unsplit.llyc"; then ok; else fail "split container concat differs from unsplit"; fi
+
+run t "$SC/joined.llyc"
+expect_rc 0 "t joined split container"
+run t "$SC/tree.llyc.001"
+expect_rc 0 "t split container"
+expect_stdout_has "(input: $SNPARTS parts)" "t split container parts"
+run t --json "$SC/tree.llyc.001"
+expect_rc 0 "t split container json"
+json_check "$OUT" "t split container json"
+expect_stdout_has '"parts":'"$SNPARTS" "t split container json parts"
+run list "$SC/tree.llyc.001"
+expect_rc 0 "list split container"
+expect_stdout_has "loly container, 5 entries (3 files, 2 directories)" "list split container entries"
+expect_stdout_has "parts: $SNPARTS" "list split container parts"
+run list --json "$SC/tree.llyc.001"
+expect_rc 0 "list split container json"
+json_check "$OUT" "list split container json"
+expect_stdout_has '"parts":'"$SNPARTS" "list split container json parts"
+expect_stdout_has '"entries":[' "list split container json entries"
+run info "$SC/tree.llyc.001"
+expect_rc 0 "info split container"
+expect_stdout_has "parts: $SNPARTS" "info split container parts"
+XAREA="$WORK/splitxarea"
+mkdir "$XAREA"
+run x -q -o "$XAREA/extract" "$SC/tree.llyc.001"
+expect_rc 0 "x split container"
+if diff -r "$SC/tree" "$XAREA/extract" >/dev/null 2>&1; then ok; else fail "x split container tree differs"; fi
+expect_no_temps "$XAREA" "x split container cleanup"
+run x -n --json -o "$XAREA/extract-dry" "$SC/tree.llyc.001"
+expect_rc 0 "x split container dry-run"
+json_check "$OUT" "x split container dry-run json"
+expect_stdout_has '"parts":'"$SNPARTS" "x split container dry-run parts"
+expect_absent "$XAREA/extract-dry" "x split container dry-run no dest"
+
+# .002 rejected pointing at .001; gaps name the missing part
+run t "$SC/tree.llyc.002"
+expect_rc 1 "split container .002 rejected"
+expect_stderr_has "first part" "split container .002 message"
+expect_stderr_has ".001" "split container .002 points at 001"
+run list "$SC/tree.llyc.002"
+expect_rc 1 "list split container .002 rejected"
+run info "$SC/tree.llyc.002"
+expect_rc 1 "info split container .002 rejected"
+SGAP="$WORK/splitc-gap"
+mkdir "$SGAP"
+for f in $(find "$SC" -maxdepth 1 -name 'tree.llyc.[0-9]*' -type f -printf '%f\n' | sort); do
+  [ "$f" = "tree.llyc.002" ] && continue
+  cp "$SC/$f" "$SGAP/$f"
+done
+run t "$SGAP/tree.llyc.001"
+expect_rc 1 "split container gap rejected"
+expect_stderr_has "missing split part" "split container gap message"
+expect_stderr_has ".002" "split container gap names missing part"
+run x -o "$SGAP/out" "$SGAP/tree.llyc.001"
+expect_rc 1 "x split container gap rejected"
+expect_absent "$SGAP/out" "x split container gap no dest"
+run x -n --json "$SGAP/tree.llyc.001"
+expect_rc 1 "x -n split container gap rejected"
+expect_absent "$SGAP/out" "x -n split container gap no dest"
+
+# symlink part refused
+mv "$SC/tree.llyc.002" "$SC/tree.llyc.002.save"
+ln -s tree.llyc.001 "$SC/tree.llyc.002"
+run t "$SC/tree.llyc.001"
+expect_rc 1 "split container symlink part rejected"
+expect_stderr_has "not a regular file" "split container symlink message"
+mv "$SC/tree.llyc.002.save" "$SC/tree.llyc.002"
+
+# filtered container split (OSREP) roundtrip matches unsplit container
+in_dir "$SC" a -q --osrep --split=1K -o "$SC/osrep.llyc" tree
+expect_rc 0 "split osrep container a"
+expect_exists "$SC/osrep.llyc.001" "split osrep container 001"
+expect_exists "$SC/osrep.llyc.010" "split osrep container 010"
+ONPARTS=$(find "$SC" -maxdepth 1 -name 'osrep.llyc.[0-9]*' -type f | wc -l | tr -d ' ')
+if [ "$ONPARTS" -ge 10 ]; then ok; else fail "split osrep container produced only $ONPARTS parts"; fi
+expect_absent "$SC/osrep.llyc" "split osrep no base file"
+expect_no_temps "$SC" "split osrep cleanup"
+in_dir "$SC" a -q --osrep -o "$SC/osrep.unsplit.llyc" tree
+expect_rc 0 "split osrep unsplit reference"
+: > "$SC/osrep-joined.llyc"
+for f in $(find "$SC" -maxdepth 1 -name 'osrep.llyc.[0-9]*' -type f -printf '%f\n' | sort); do
+  cat "$SC/$f" >> "$SC/osrep-joined.llyc"
+done
+if cmp -s "$SC/osrep-joined.llyc" "$SC/osrep.unsplit.llyc"; then ok; else fail "split osrep concat differs from unsplit"; fi
+run t "$SC/osrep.llyc.001"
+expect_rc 0 "t split osrep container"
+expect_stdout_has "(input: $ONPARTS parts)" "t split osrep parts"
+run list --json "$SC/osrep.llyc.001"
+expect_rc 0 "list split osrep json"
+json_check "$OUT" "list split osrep json"
+expect_stdout_has '"filter":"osrep"' "list split osrep filter"
+expect_stdout_has '"parts":'"$ONPARTS" "list split osrep parts"
+run x -q -o "$XAREA/osrep-extract" "$SC/osrep.llyc.001"
+expect_rc 0 "x split osrep container"
+if diff -r "$SC/tree" "$XAREA/osrep-extract" >/dev/null 2>&1; then ok; else fail "x split osrep tree differs"; fi
+expect_no_temps "$XAREA" "x split osrep cleanup"
+
+# single filtered regular file with --split
+in_dir "$SC" a -q --osrep --split=1K -o "$SC/single.llyc" tree/nested/random.bin
+expect_rc 0 "split single filtered file"
+expect_exists "$SC/single.llyc.001" "split single filtered 001"
+expect_exists "$SC/single.llyc.010" "split single filtered 010"
+run t "$SC/single.llyc.001"
+expect_rc 0 "t split single filtered"
+run list "$SC/single.llyc.001"
+expect_rc 0 "list split single filtered"
+expect_stdout_has "random.bin" "list split single filtered entry"
+
+# no-clobber, --force shrink and stale cleanup for containers
+SCF="$WORK/splitcforce"
+mkdir "$SCF"
+cp -R "$SC/tree" "$SCF/tree"
+in_dir "$SCF" a -q --split=1K -o "$SCF/force.llyc" tree
+expect_rc 0 "split container force fixture"
+printf 'keep\n' > "$SCF/force.llyc.keep"
+in_dir "$SCF" a --split=1K -o "$SCF/force.llyc" tree
+expect_rc 1 "split container no-clobber"
+expect_stderr_has "output already exists" "split container no-clobber message"
+in_dir "$SCF" a -q -f --split=64K --json -o "$SCF/force.llyc" tree
+expect_rc 0 "split container force shrink"
+json_check "$OUT" "split container force json"
+expect_stdout_has '"split_size":65536' "split container force json size"
+expect_stdout_has '"split_parts":1' "split container force json parts"
+expect_exists "$SCF/force.llyc.001" "split container force keeps 001"
+expect_absent "$SCF/force.llyc.010" "split container force removes stale part"
+if [ -f "$SCF/force.llyc.keep" ]; then ok; else fail "split container force removed unrelated file"; fi
+run t "$SCF/force.llyc.001"
+expect_rc 0 "t split container force result"
+expect_no_temps "$SCF" "split container force cleanup"
+
+# dry-run container split writes no parts and reports count
+SCD="$WORK/splitcdry"
+mkdir "$SCD"
+cp -R "$SC/tree" "$SCD/tree"
+in_dir "$SCD" a -n --split=1K --json -o "$SCD/dry.llyc" tree
+expect_rc 0 "split container dry-run"
+json_check "$OUT" "split container dry-run json"
+expect_stdout_has '"dry_run":true' "split container dry-run flag"
+expect_stdout_has '"split_parts":'"$SNPARTS" "split container dry-run parts"
+if [ -z "$(find "$SCD" -maxdepth 1 -name 'dry.llyc*' -print)" ]; then ok; else fail "split container dry-run created parts"; fi
+expect_no_temps "$SCD" "split container dry-run cleanup"
+printf 'marker\n' > "$SCD/dry.llyc.001"
+in_dir "$SCD" a -n --split=1K -o "$SCD/dry.llyc" tree
+expect_rc 1 "split container dry-run existing part refused"
+expect_stderr_has "output already exists" "split container dry-run existing message"
+if [ "$(cat "$SCD/dry.llyc.001")" = "marker" ]; then ok; else fail "split container dry-run changed existing part"; fi
+
+# empty container split still produces one .001 part
+SCE="$WORK/splitcempty"
+mkdir -p "$SCE/empty"
+in_dir "$SCE" a -q --split=1K -o "$SCE/empty.llyc" empty
+expect_rc 0 "split empty container"
+expect_exists "$SCE/empty.llyc.001" "split empty container part 001"
+expect_absent "$SCE/empty.llyc.002" "split empty container no part 002"
+EMPTY_SZ=$(stat -c%s "$SCE/empty.llyc.001")
+if [ "$EMPTY_SZ" -eq 192 ]; then ok; else fail "split empty container part size $EMPTY_SZ, wanted 192"; fi
+run list "$SCE/empty.llyc.001"
+expect_rc 0 "list split empty container"
+expect_stdout_has "0 entries (0 files, 0 directories)" "list split empty container header"
+run t "$SCE/empty.llyc.001"
+expect_rc 0 "t split empty container"
+run x -q -o "$SCE/extracted" "$SCE/empty.llyc.001"
+expect_rc 0 "x split empty container"
+expect_dir "$SCE/extracted" "x split empty container dir"
+
 # --- final report ---------------------------------------------------------
 if [ "$FAILS" -ne 0 ]; then
 

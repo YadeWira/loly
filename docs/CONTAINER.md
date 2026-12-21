@@ -36,6 +36,13 @@ SREP) are documented in [SREP.md](SREP.md).
 - The container is identified by **content magic**, not by extension, for
   `x`, `t`, `info` and `list`. Renaming a container to `file.bin` still works;
   renaming a raw `.lly` to `.llyc` still decodes as a raw stream.
+- **Split volumes**: a container can be stored as contiguous `BASE.llyc.001`,
+  `BASE.llyc.002`, ... parts (`a --split=SIZE`) using the same `.llyc` bytes
+  split at arbitrary offsets; concatenating the parts is byte-for-byte one
+  valid container (version/header/manifest/trailer/filters unchanged). `x`,
+  `t`, `info` and `list` auto-read contiguous part sets from `.001`, seeking
+  across part boundaries for container header/manifest/entry streams; see
+  "Split volumes" below. Decoder-only builds support split reading.
 - Encoder method/options (level, threads, lmode, parser-paths, dict/block sizes,
   ldmf/detect/oh/os) are recorded in the manifest header for information and
   `info` output; the per-entry v22c4b stream header remains authoritative for
@@ -311,6 +318,18 @@ validation before publishing).
   discarding sink, checks output policy, reports the predicted container size
   in `out_bytes`, and creates no temp or output. `--stats` and `--json` work
   as in raw mode; filter time is counted in `codec_ms`.
+- With `--split=SIZE` (1K..1T, max 100000 parts), the same container bytes are
+  written to staged parts `BASE.llyc.001`, `BASE.llyc.002`, ... in a private
+  `.loly-tmp-<pid>-<seq>` staging directory in the output directory, each part
+  fsynced/closed (unless `--no-sync`) and the staged part set reopened/verified
+  as a container before publication. No base `BASE.llyc` file is created.
+  `--force` replaces existing target parts and removes stale higher-numbered
+  regular parts matching the exact base + canonical numeric suffix; unrelated
+  files/symlinks are untouched. Failure/cancel/signal removes staging and
+  publishes nothing. Positional output naming and `--dry-run` (no parts;
+  `split_parts` reported) are shared with the raw CLI; a dry-run/verification
+  failure leaves no parts or temps. Split creation is `a`-only.
+
 - Container `a --json` result adds `"container":true`, `"entry_count"`,
   `"file_count"`, `"dir_count"`; filtered containers also report
   `"filter"`, `"filter_params"` and `"filter_version"` (for `info`/`list`/`x`/`t`
@@ -409,6 +428,8 @@ using them with `x`, `t`, `info`, `list`, `bench` or `selftest` is a usage error
 - `--json` for `info`/`list` adds `container`, `container_version`,
   `entry_count`, `file_count`, `dir_count`, `original_size`, `stored_bytes`,
   `manifest_bytes`, `filter`, `filter_params`, `filter_version`, `options`;
+  a split-input run also adds `"parts": N` (and human output `parts: N`), and
+  `a --split` adds `"split_size"`/`"split_parts"`;
   `list --json` also includes the `entries` array (`path`, `kind`, `size`,
   `stored_size`, `method`, `sha256`, `filter`, `filter_params`,
   `filter_version`). v1 containers report `container_version: 1`,
@@ -426,6 +447,39 @@ using them with `x`, `t`, `info`, `list`, `bench` or `selftest` is a usage error
   stage line (the driver exposes no internal progress). Ctrl+C/SIGINT/TERM/HUP
   is checked while reading/hashing and at OSREP safe points; cancellation exits
   128+sig promptly and cleans temporaries/staging, publishing nothing.
+
+### Split volumes
+
+- **Writing**: `loly a --split=SIZE DIR` writes `DIR.llyc.001`, `.002`, ... (or
+  the exact `-o BASE` path with `.NNN` suffixes). Every part except the last is
+  exactly `SIZE` bytes; naming is zero-padded to at least three digits and
+  `1000` follows `999`; sets are capped at 100000 parts. Concatenation in
+  numeric order is byte-identical to an unsplit `DIR.llyc`, including entry
+  stream offsets, manifest SHA-256, trailer total size, OSREP/SREP filter
+  metadata and per-entry SHA-256. An empty container still produces a single
+  `.001` part (192 bytes for filter none). `--osrep`/`--srep` and
+  `--include`/`--exclude` work unchanged. Output/part naming, dry-run, JSON
+  fields, staging and stale cleanup are the same policy as the raw CLI
+  (`docs/CLI.md` § Split volumes).
+- **Reading**: `.llyc.001` is the entry point for a split container; `x`, `t`,
+  `info`, `list` discover contiguous same-base `.001`... siblings, require
+  each part to be a regular non-symlink file, reject gaps naming the missing
+  part, reject noncanonical/duplicate numeric suffixes (`base.0002` alongside
+  `base.002`), and reject `.002`+ passed directly with a hint to use `.001`.
+  Content magic still determines container vs raw stream (a lone `.001` is a
+  one-part set; an unrelated file ending in `.001` decodes according to its
+  actual content). A non-numeric-suffix path is treated as a normal single
+  file. Container reading uses `TPartReader` offset reads across part
+  boundaries rather than creating a concatenated in-memory or on-disk file:
+  header, trailer, manifest, per-entry compressed streams and residual data all
+  cross boundaries transparently; extraction stages/verifies entries and
+  publishes the normal destination directory, never split output. Filtered
+  containers decode through the same OSREP/SREP inverse paths and SHA-256
+  checks; `--max-output`, `--threads`, `-n`, `--json`, `--stats`, `--progress`
+  and cancellation behave as for single containers. Output defaults strip the
+  part suffix first (`tree.llyc.001` -> `tree/`; an unrenamed extension uses
+  the normal `.out` rule). Split reading is available in decoder-only builds;
+  legacy `compat` commands do not read split sets.
 
 ### Exit codes, output and temp safety
 
@@ -482,11 +536,17 @@ embedded (e.g. corrupt stream) or external SREP driver are file errors
   external process or one in-process library call per entry and also stages
   the file in memory/temp.
 - Entry selection (`--include`/`--exclude`) is per-entry path globbing only;
-  no size/age/content-based excludes, no solid mode, split volumes,
-  timestamps/modes, or streaming stdin/stdout yet. Mixed filters within one
-  container are not supported (v2 enforces one filter per container). Both
-  OSREP stream formats (v7 `-m6` and v6 `-m0..-m5`) are supported; SREP runs
-  from an executable or an in-process shared library (`libsrep.so`/`srep.dll`).
+  no size/age/content-based excludes, no solid mode, or timestamps/modes.
+  Streaming stdin/stdout is supported by the CLI for raw streams and for
+  container input from stdin (`t -`, `info -`, `list -`, `x - -o DIR` through
+  the stdin spool); container output/extraction to stdout (`-o -`) is rejected
+  (exit 2), as is `--split` output to stdout. Split volumes (`--split`
+  creation and automatic contiguous `.001` part reading for raw streams and
+  containers, including decoder-only builds) are supported. Mixed filters
+  within one container are not supported (v2 enforces one filter per
+  container). Both OSREP stream formats (v7 `-m6` and v6 `-m0..-m5`) are
+  supported; SREP runs from an executable or an in-process shared library
+  (`libsrep.so`/`srep.dll`).
 - A future format version may add entry metadata/solid blocks; v2 readers
   reject unknown flags/kinds/methods/filter ids and metadata mismatches rather
   than guessing. Version 1 containers remain supported for reading.

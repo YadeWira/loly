@@ -22,10 +22,11 @@ function RunCommand(const opts: TOptions): Integer;
 implementation
 
 uses
-  ctypes, Classes, loly_sha256, loly_filter;
+  ctypes, Classes, loly_sha256, loly_filter, loly_parts;
 
 type
   TStrArray = array of string;
+  TQWordArray = array of QWord;
 
   TCounts = record
     Files: Integer;
@@ -72,15 +73,22 @@ type
     EntryCount: Integer;
     FileCount: Integer;
     DirCount: Integer;
+    { Split volumes: output split size/part count and input part-set count. }
+    SplitSize: QWord;
+    SplitParts: Integer;
+    InputParts: Integer;
   end;
 
-  TSinkMode = (smDiscard, smAtomic, smCompare, smMemory, smStdout);
+  TSinkMode = (smDiscard, smAtomic, smCompare, smMemory, smStdout, smSplit);
+
+  TSplitWriter = class;
 
   PSinkState = ^TSinkState;
   TAtomicOutPtr = ^TAtomicOut;
   TSinkState = record
     Mode: TSinkMode;
     AtomicPtr: TAtomicOutPtr;
+    SplitPtr: TSplitWriter;
     CompareFd: cint;
     CompareOffset: QWord;
     OutCount: QWord;
@@ -89,6 +97,39 @@ type
     ErrMsg: string;
     HashEnabled: Boolean;
     HashCtx: TSha256Ctx;
+  end;
+
+  { Staged split-volume writer: writes contiguous BASE.NNN parts into a
+    private .loly-tmp-<pid>-<seq> staging directory in the output directory,
+    fsyncs/closes each part, verifies the staged set, publishes all parts
+    (no-clobber unless --force) and removes stale higher-numbered regular
+    parts on --force.  Abort removes the staging tree. }
+  TSplitWriter = class
+  private
+    FBase: string;
+    FSplitSize: QWord;
+    FNoSync: Boolean;
+    FStaging: string;
+    FCur: TAtomicOut;
+    FCurActive: Boolean;
+    FCurIndex: Integer;
+    FCurBytes: QWord;
+    FPartCount: Integer;
+    FPartPaths: TStrArray;
+    FPartSizes: TQWordArray;
+    FFinished: Boolean;
+    procedure StorePart(idx: Integer; const path: string; sz: QWord);
+  public
+    constructor Create(const baseDest: string; splitSize: QWord; noSync: Boolean);
+    destructor Destroy; override;
+    function BeginWrite(out errMsg: string): Boolean;
+    function Write(const data; len: csize_t; out errMsg: string): Boolean;
+    function FinishStaging(out errMsg: string): Boolean;
+    function StageReader(out errMsg: string): TPartReader;
+    function Publish(force: Boolean; out errMsg: string): Boolean;
+    procedure Abort;
+    property PartCount: Integer read FPartCount;
+    property BasePath: string read FBase;
   end;
 
 { ------------------------------------------------------------------------- }{ Codec callbacks (cdecl, called synchronously by the C core)               }
@@ -584,6 +625,23 @@ begin
         end;
         Result := cint(LOLY_OK);
       end;
+    smSplit:
+      begin
+        if st^.SplitPtr = nil then
+        begin
+          st^.ErrMsg := 'internal error: split sink without writer';
+          Exit(cint(LOLY_ERR_INTERNAL));
+        end;
+        if not st^.SplitPtr.Write(data^, len, errMsg) then
+        begin
+          st^.ErrMsg := errMsg;
+          Exit(cint(LOLY_ERR_FILE));
+        end;
+        Inc(st^.OutCount, QWord(len));
+        if st^.HashEnabled then
+          Sha256Update(st^.HashCtx, data, QWord(len));
+        Result := cint(LOLY_OK);
+      end;
     smMemory:
       begin
         if (st^.MemCap <> 0) and
@@ -625,10 +683,11 @@ end;
 
 procedure SetupSink(var sink: TlolySink; var st: TSinkState; mode: TSinkMode;
   atomicPtr: TAtomicOutPtr; hashEnabled: Boolean = False;
-  memCap: QWord = 0);
+  memCap: QWord = 0; splitPtr: TSplitWriter = nil);
 begin
   st.Mode := mode;
   st.AtomicPtr := atomicPtr;
+  st.SplitPtr := splitPtr;
   st.CompareFd := -1;
   st.CompareOffset := 0;
   st.OutCount := 0;
@@ -719,9 +778,10 @@ begin
   Result := -1;
 end;
 
-function ResolveDest(const opts: TOptions; const input: string): string;
+function ResolveDest(const opts: TOptions; const input: string;
+  const extractBase: string = ''): string;
 var
-  base, dir: string;
+  base, dir, nameInput: string;
 begin
   if opts.Command = cmdAdd then
   begin
@@ -732,7 +792,12 @@ begin
       base := AOutputName(input);
   end
   else
-    base := XOutputName(input);
+  begin
+    nameInput := input;
+    if extractBase <> '' then
+      nameInput := extractBase;
+    base := XOutputName(nameInput);
+  end;
   if opts.OutputDirGiven then
     Result := JoinPath(opts.OutputDir, base)
   else if opts.OutputGiven then
@@ -802,6 +867,92 @@ begin
     if (not EntryIsRegularNoFollow(dest)) and (not EntryIsSymlinkNoFollow(dest)) then
     begin
       errMsg := 'output exists and is not a regular file: ' + dest;
+      Exit;
+    end;
+  end;
+  SetLength(state.OutputKeys, Length(state.OutputKeys) + 1);
+  state.OutputKeys[Length(state.OutputKeys) - 1] := key;
+  SetLength(state.OutputSources, Length(state.OutputSources) + 1);
+  state.OutputSources[Length(state.OutputSources) - 1] := input;
+  Result := True;
+end;
+
+function PathIsPartOfBase(const path, basePath: string): Boolean;
+var
+  info: TPartSuffixInfo;
+begin
+  Result := False;
+  if not ParsePartSuffixPath(path, info) then Exit;
+  if not info.IsNumeric then Exit;
+  Result := PathKey(info.BasePath) = PathKey(basePath);
+end;
+
+function ClaimSplitOutput(var state: TRunState; const opts: TOptions;
+  const input, base: string; out errMsg: string): Boolean;
+var
+  i, k, j: Integer;
+  key, parent, scanErr, part1: string;
+  cands: TPartCandidates;
+begin
+  Result := False;
+  errMsg := '';
+  if base = '' then
+  begin
+    errMsg := 'empty output path';
+    Exit;
+  end;
+  if Pos(#0, base) > 0 then
+  begin
+    errMsg := 'output path contains NUL';
+    Exit;
+  end;
+  part1 := SplitPartPath(base, 1);
+  for i := 0 to opts.InputCount - 1 do
+  begin
+    if opts.Inputs[i] = '-' then Continue;
+    if SameFilePath(base, opts.Inputs[i]) or
+       SameFilePath(part1, opts.Inputs[i]) or
+       PathIsPartOfBase(opts.Inputs[i], base) then
+    begin
+      errMsg := 'output would overwrite input ' + opts.Inputs[i] + ': ' + base;
+      Exit;
+    end;
+  end;
+  key := PathKey(base);
+  k := KeyIndex(state.OutputKeys, key);
+  if k >= 0 then
+  begin
+    errMsg := 'output ' + base + ' is also produced by ' + state.OutputSources[k];
+    Exit;
+  end;
+  parent := ExtractFileDir(base);
+  if parent = '' then parent := '.';
+  if not EntryIsDirectory(parent) then
+  begin
+    errMsg := 'output directory does not exist: ' + parent;
+    Exit;
+  end;
+  if not ScanPartCandidates(base, cands, scanErr) then
+  begin
+    errMsg := scanErr;
+    Exit;
+  end;
+  for j := 0 to Length(cands) - 1 do
+  begin
+    if not cands[j].Canonical then
+    begin
+      errMsg := 'ambiguous or invalid split part name: ' + cands[j].Path;
+      Exit;
+    end;
+    if not opts.Force then
+    begin
+      errMsg := 'output already exists (use -f to replace): ' + cands[j].Path;
+      Exit;
+    end;
+    if (cands[j].Value = 1) and (not cands[j].IsRegular) and
+       (not cands[j].IsSymlink) then
+    begin
+      errMsg := 'output exists and is not a regular file: ' + cands[j].Path;
       Exit;
     end;
   end;
@@ -994,18 +1145,135 @@ begin
   end;
 end;
 
+function VerifyEncodedReader(reader: TPartReader; const origPath: string;
+  expectedSize: QWord; threads: Integer; out errMsg: string): Boolean;
+var
+  origFd: cint;
+  origSize: QWord;
+  sink: TlolySink;
+  st: TSinkState;
+  decOpts: TlolyDecOptions;
+  stats: TlolyCodecStats;
+  cerr: TlolyError;
+  res: cint;
+  maxCap: QWord;
+  one: Byte;
+  got: csize_t;
+  readErr: string;
+begin
+  Result := False;
+  errMsg := '';
+  origFd := -1;
+  if reader = nil then
+  begin
+    errMsg := 'internal error: split verification reader is missing';
+    Exit;
+  end;
+  if not OpenInputFile(origPath, origFd, origSize, errMsg) then Exit;
+  try
+    if origSize <> expectedSize then
+    begin
+      errMsg := 'input file size changed during encoding';
+      Exit;
+    end;
+    SetupSink(sink, st, smCompare, nil);
+    st.CompareFd := origFd;
+    if expectedSize < High(QWord) then
+      maxCap := expectedSize + 1
+    else
+      maxCap := 0;
+    FillDecOptions(threads, False, maxCap, decOpts);
+    InitStats(stats);
+    InitError(cerr);
+    GProg.VerifyMode := True;
+    GProg.VerifyTotal := expectedSize;
+    try
+      res := loly_decode_stream(@PartStreamReadCb, reader, reader.TotalSize,
+        @sink, @decOpts, @stats, @cerr);
+      GProg.VerifyMode := False;
+      if res <> LOLY_OK then
+      begin
+        errMsg := CErrorText(cerr, res, st.ErrMsg);
+        Exit;
+      end;
+      if st.OutCount <> expectedSize then
+      begin
+        errMsg := 'decoded size ' + IntToStr(st.OutCount) +
+          ' B differs from input size ' + IntToStr(expectedSize) + ' B';
+        Exit;
+      end;
+      if stats.output_bytes <> expectedSize then
+      begin
+        errMsg := 'codec reported decoded size ' + IntToStr(stats.output_bytes) +
+          ' B, input size is ' + IntToStr(expectedSize) + ' B';
+        Exit;
+      end;
+      if not ReadFd(origFd, one, 1, got, readErr) then
+      begin
+        errMsg := 'verification read failed: ' + readErr;
+        Exit;
+      end;
+      if got > 0 then
+      begin
+        errMsg := 'decoded output is shorter than the input';
+        Exit;
+      end;
+      Result := True;
+    finally
+      GProg.VerifyMode := False;
+    end;
+  finally
+    if origFd >= 0 then CloseFd(origFd);
+  end;
+end;
+
 { ------------------------------------------------------------------------- }{ Container (.llyc) helpers                                                 }
 { ------------------------------------------------------------------------- }
 function FileIsContainer(fd: cint; fileSize: QWord): Boolean;
 var
+  src: TContainerSource;
   hdr, err: string;
 begin
   Result := False;
   if fileSize < 8 then Exit;
-  if not ReadExactAtFd(fd, 0, 8, hdr, err) then Exit;
+  src := ContainerSourceFromFd(fd, fileSize);
+  if not SourceReadExactAt(src, 0, 8, hdr, err) then Exit;
   Result := IsContainerMagic(hdr);
   if not SeekFd(fd, 0, err) then
     Result := False;
+end;
+
+function FileIsContainerSource(const src: TContainerSource): Boolean;
+var
+  hdr, err: string;
+begin
+  Result := False;
+  if src.Size < 8 then Exit;
+  if not SourceReadExactAt(src, 0, 8, hdr, err) then Exit;
+  Result := IsContainerMagic(hdr);
+  if (src.Parts = nil) and (src.Fd >= 0) then
+    if not SeekFd(src.Fd, 0, err) then
+      Result := False;
+end;
+
+function OpenStreamInput(const input: string; out parts: TPartReader;
+  out fd: cint; out size: QWord; out isSplit: Boolean;
+  out errMsg: string): Boolean;
+begin
+  Result := False;
+  parts := nil;
+  fd := -1;
+  size := 0;
+  isSplit := False;
+  errMsg := '';
+  if not OpenInputParts(input, parts, size, isSplit, errMsg) then Exit;
+  if isSplit then
+  begin
+    Result := True;
+    Exit;
+  end;
+  if not OpenInputFile(input, fd, size, errMsg) then Exit;
+  Result := True;
 end;
 
 procedure ResetSinkHash(var st: TSinkState; enabled: Boolean);
@@ -1367,7 +1635,7 @@ begin
   Result := True;
 end;
 
-function CheckContainerEntries(fd: cint; const cont: TContainer;
+function CheckContainerEntries(const src: TContainerSource; const cont: TContainer;
   const opts: TOptions; maxTotal: QWord; out totalOut, codecUs: QWord;
   out errMsg: string): Boolean;
 var
@@ -1393,7 +1661,7 @@ begin
     end;
     e := cont.Entries[i];
     if e.Kind <> CONTAINER_KIND_FILE then Continue;
-    if not ReadContainerStream(fd, e, data, derr) then
+    if not ReadContainerStreamSource(src, e, data, derr) then
     begin
       errMsg := 'entry "' + e.Name + '": ' + derr;
       Exit;
@@ -1452,43 +1720,59 @@ begin
   Result := True;
 end;
 
+function VerifyContainerSource(const src: TContainerSource; const opts: TOptions;
+  out errMsg: string): Boolean;
+var
+  totalOut, codecUs: QWord;
+  cont: TContainer;
+  derr: string;
+begin
+  Result := False;
+  errMsg := '';
+  if not ReadContainerAtSource(src, cont, derr) then
+  begin
+    errMsg := derr;
+    Exit;
+  end;
+  if not CheckContainerEntries(src, cont, opts, 0, totalOut, codecUs, derr) then
+  begin
+    errMsg := derr;
+    Exit;
+  end;
+  Result := True;
+end;
+
 function VerifyContainerFile(const path: string; const opts: TOptions;
   out errMsg: string): Boolean;
 var
   fd: cint;
-  size, totalOut, codecUs: QWord;
-  cont: TContainer;
-  derr: string;
+  size: QWord;
+  src: TContainerSource;
 begin
   Result := False;
   errMsg := '';
   fd := -1;
   if not OpenInputFile(path, fd, size, errMsg) then Exit;
   try
-    if not ReadContainerAtFd(fd, size, cont, derr) then
-    begin
-      errMsg := derr;
-      Exit;
-    end;
-    if not CheckContainerEntries(fd, cont, opts, 0, totalOut, codecUs, derr) then
-    begin
-      errMsg := derr;
-      Exit;
-    end;
-    Result := True;
+    src := ContainerSourceFromFd(fd, size);
+    Result := VerifyContainerSource(src, opts, errMsg);
   finally
     if fd >= 0 then CloseFd(fd);
   end;
 end;
 
-function ResolveContainerDest(const opts: TOptions; const input: string): string;
+function ResolveContainerDest(const opts: TOptions; const input: string;
+  const nameInput: string = ''): string;
 var
-  base, dir: string;
+  base, dir, disp: string;
 begin
-  if input = '-' then
+  disp := input;
+  if nameInput <> '' then
+    disp := nameInput;
+  if disp = '-' then
     base := 'stdin'
   else
-    base := XOutputName(input);
+    base := XOutputName(disp);
   if opts.OutputDirGiven then
     Result := JoinPath(opts.OutputDir, base)
   else if opts.OutputGiven then
@@ -1621,6 +1905,308 @@ begin
   errMsg := 'cannot allocate a temporary directory name in ' + parent;
 end;
 
+constructor TSplitWriter.Create(const baseDest: string; splitSize: QWord;
+  noSync: Boolean);
+begin
+  inherited Create;
+  FBase := baseDest;
+  FSplitSize := splitSize;
+  FNoSync := noSync;
+  FStaging := '';
+  FillChar(FCur, SizeOf(FCur), 0);
+  FCur.Fd := -1;
+  FCurActive := False;
+  FCurIndex := 0;
+  FCurBytes := 0;
+  FPartCount := 0;
+  FPartPaths := nil;
+  FPartSizes := nil;
+  FFinished := False;
+end;
+
+destructor TSplitWriter.Destroy;
+begin
+  Abort;
+  inherited Destroy;
+end;
+
+procedure TSplitWriter.StorePart(idx: Integer; const path: string; sz: QWord);
+begin
+  if idx < 1 then Exit;
+  if Length(FPartPaths) < idx then
+  begin
+    SetLength(FPartPaths, idx);
+    SetLength(FPartSizes, idx);
+  end;
+  FPartPaths[idx - 1] := path;
+  FPartSizes[idx - 1] := sz;
+end;
+
+function TSplitWriter.BeginWrite(out errMsg: string): Boolean;
+var
+  parent: string;
+begin
+  Result := False;
+  errMsg := '';
+  if FSplitSize < SPLIT_MIN_SIZE then
+  begin
+    errMsg := 'invalid split size';
+    Exit;
+  end;
+  if FStaging <> '' then
+  begin
+    Result := True;
+    Exit;
+  end;
+  parent := ExtractFileDir(FBase);
+  if parent = '' then parent := '.';
+  if not BeginStagingDir(parent, FStaging, errMsg) then Exit;
+  FPartCount := 0;
+  FCurActive := False;
+  FCurIndex := 0;
+  FCurBytes := 0;
+  FPartPaths := nil;
+  FPartSizes := nil;
+  FFinished := False;
+  Result := True;
+end;
+
+function TSplitWriter.Write(const data; len: csize_t; out errMsg: string): Boolean;
+var
+  p: PByte;
+  off, take, space: QWord;
+  chunkPtr: PByte;
+  tpath: string;
+begin
+  Result := False;
+  errMsg := '';
+  if FStaging = '' then
+  begin
+    errMsg := 'internal error: split writer is not staged';
+    Exit;
+  end;
+  if len = 0 then
+  begin
+    Result := True;
+    Exit;
+  end;
+  p := @data;
+  off := 0;
+  while off < QWord(len) do
+  begin
+    if StopRequested then
+    begin
+      errMsg := 'interrupted';
+      Exit;
+    end;
+    if not FCurActive then
+    begin
+      FCurIndex := FPartCount + 1;
+      if FCurIndex > SPLIT_MAX_PARTS then
+      begin
+        errMsg := 'split output needs more than ' + IntToStr(SPLIT_MAX_PARTS) + ' parts';
+        Exit;
+      end;
+      tpath := JoinPath(FStaging, FormatPartSuffix(QWord(FCurIndex)));
+      FillChar(FCur, SizeOf(FCur), 0);
+      FCur.Fd := -1;
+      if not AtomicBegin(FCur, tpath, errMsg) then Exit;
+      FCurActive := True;
+      FCurBytes := 0;
+    end;
+    space := FSplitSize - FCurBytes;
+    take := QWord(len) - off;
+    if take > space then take := space;
+    chunkPtr := p + off;
+    if not AtomicWrite(FCur, chunkPtr^, csize_t(take), errMsg) then Exit;
+    Inc(FCurBytes, take);
+    Inc(off, take);
+    if FCurBytes = FSplitSize then
+    begin
+      tpath := JoinPath(FStaging, FormatPartSuffix(QWord(FCurIndex)));
+      if not AtomicCommit(FCur, True, FNoSync, errMsg) then
+      begin
+        FCurActive := False;
+        Exit;
+      end;
+      FCurActive := False;
+      FPartCount := FCurIndex;
+      StorePart(FCurIndex, tpath, FCurBytes);
+      FCurBytes := 0;
+    end;
+  end;
+  Result := True;
+end;
+
+function TSplitWriter.FinishStaging(out errMsg: string): Boolean;
+var
+  tpath: string;
+begin
+  Result := False;
+  errMsg := '';
+  if FFinished then
+  begin
+    Result := True;
+    Exit;
+  end;
+  if FStaging = '' then
+  begin
+    errMsg := 'internal error: split writer is not staged';
+    Exit;
+  end;
+  if FCurActive then
+  begin
+    tpath := JoinPath(FStaging, FormatPartSuffix(QWord(FCurIndex)));
+    if not AtomicCommit(FCur, True, FNoSync, errMsg) then
+    begin
+      FCurActive := False;
+      Exit;
+    end;
+    FCurActive := False;
+    FPartCount := FCurIndex;
+    StorePart(FCurIndex, tpath, FCurBytes);
+    FCurBytes := 0;
+  end;
+  if FPartCount = 0 then
+  begin
+    FCurIndex := 1;
+    tpath := JoinPath(FStaging, FormatPartSuffix(1));
+    FillChar(FCur, SizeOf(FCur), 0);
+    FCur.Fd := -1;
+    if not AtomicBegin(FCur, tpath, errMsg) then Exit;
+    FCurActive := True;
+    FCurBytes := 0;
+    if not AtomicCommit(FCur, True, FNoSync, errMsg) then
+    begin
+      FCurActive := False;
+      Exit;
+    end;
+    FCurActive := False;
+    FPartCount := 1;
+    StorePart(1, tpath, 0);
+  end;
+  FFinished := True;
+  Result := True;
+end;
+
+function TSplitWriter.StageReader(out errMsg: string): TPartReader;
+var
+  paths: TPartPathArray;
+  sizes: TPartSizeArray;
+  i: Integer;
+begin
+  Result := nil;
+  errMsg := '';
+  if not FFinished then
+  begin
+    errMsg := 'internal error: split output is not finished';
+    Exit;
+  end;
+  SetLength(paths, FPartCount);
+  SetLength(sizes, FPartCount);
+  for i := 0 to FPartCount - 1 do
+  begin
+    paths[i] := FPartPaths[i];
+    sizes[i] := FPartSizes[i];
+  end;
+  Result := NewExplicitPartReader(FBase, paths, sizes);
+  if Result = nil then
+    errMsg := 'internal error: cannot build staged split reader';
+end;
+
+function TSplitWriter.Publish(force: Boolean; out errMsg: string): Boolean;
+var
+  i, j, published: Integer;
+  src, dst, scanErr: string;
+  cands: TPartCandidates;
+begin
+  Result := False;
+  errMsg := '';
+  if not FFinished then
+  begin
+    errMsg := 'internal error: split output is not finished';
+    Exit;
+  end;
+  if StopRequested then
+  begin
+    errMsg := 'interrupted';
+    Exit;
+  end;
+  { Preflight target part paths so a replace failure does not leave a partly
+    published set (e.g. a directory or special file named like a target part). }
+  for i := 1 to FPartCount do
+  begin
+    dst := SplitPartPath(FBase, QWord(i));
+    if EntryExists(dst) and (not EntryIsRegularNoFollow(dst)) and
+       (not EntryIsSymlinkNoFollow(dst)) then
+    begin
+      errMsg := 'output exists and is not a regular file: ' + dst;
+      Exit;
+    end;
+  end;
+  published := 0;
+  for i := 1 to FPartCount do
+  begin
+    src := FPartPaths[i - 1];
+    dst := SplitPartPath(FBase, QWord(i));
+    if not PublishFile(src, dst, force, True, errMsg) then
+    begin
+      if not force then
+      begin
+        for j := 1 to published do
+          RemoveFileQuiet(SplitPartPath(FBase, QWord(j)));
+      end;
+      Exit;
+    end;
+    Inc(published);
+  end;
+  if force then
+  begin
+    if not ScanPartCandidates(FBase, cands, scanErr) then
+    begin
+      errMsg := scanErr;
+      Exit;
+    end;
+    for i := 0 to Length(cands) - 1 do
+      if cands[i].Canonical and (cands[i].Value > QWord(FPartCount)) and
+         cands[i].IsRegular then
+      begin
+        RemoveFileQuiet(cands[i].Path);
+        if EntryExists(cands[i].Path) then
+        begin
+          errMsg := 'cannot remove stale split part: ' + cands[i].Path;
+          Exit;
+        end;
+      end;
+  end;
+  if FStaging <> '' then
+  begin
+    RemoveTreeQuiet(FStaging);
+    UnregisterTempDir(FStaging);
+    FStaging := '';
+  end;
+  if not FNoSync then
+    SyncParentOf(SplitPartPath(FBase, 1));
+  FFinished := False;
+  Result := True;
+end;
+
+procedure TSplitWriter.Abort;
+begin
+  if FCurActive then
+  begin
+    AtomicAbort(FCur);
+    FCurActive := False;
+  end;
+  if FStaging <> '' then
+  begin
+    RemoveTreeQuiet(FStaging);
+    UnregisterTempDir(FStaging);
+    FStaging := '';
+  end;
+  FFinished := False;
+end;
+
 procedure SortDirEntries(var entries: TDirEntries; lo, hi: Integer);
 var
   i, j: Integer;
@@ -1723,10 +2309,33 @@ var
   files, dirs, i: Integer;
   seenNames, neededDirs: TStringList;
   filterInfo: TFilterInfo;
-  filterActive, singleFile: Boolean;
+  filterActive, singleFile, splitActive: Boolean;
   srepResolved, srepVersion, singleRel, singleLname, errTmp: string;
   idxSingle: Integer;
   filterSeq: Integer;
+  splitW: TSplitWriter;
+  verifyReader: TPartReader;
+
+  procedure AbortOutput;
+  begin
+    if a.Active then AtomicAbort(a);
+    if splitW <> nil then splitW.Abort;
+  end;
+
+  function OutWrite(const data: string; out err: string): Boolean;
+  begin
+    Result := False;
+    err := '';
+    if Length(data) = 0 then
+    begin
+      Result := True;
+      Exit;
+    end;
+    if splitActive then
+      Result := splitW.Write(data[1], csize_t(Length(data)), err)
+    else
+      Result := AtomicWrite(a, data[1], csize_t(Length(data)), err);
+  end;
 
   procedure AddEntry(const e: TContainerEntry);
   begin
@@ -1841,6 +2450,8 @@ var
 
       if opts.DryRun then
         SetupSink(encSink, encState, smDiscard, nil)
+      else if splitActive then
+        SetupSink(encSink, encState, smSplit, nil, False, 0, splitW)
       else
         SetupSink(encSink, encState, smAtomic, @a);
       InitInput(inp);
@@ -2076,13 +2687,28 @@ begin
     end;
   end;
   dest := ResolveDest(opts, input);
-  res.OutputName := dest;
+  splitActive := opts.SplitSize > 0;
+  if splitActive then
+  begin
+    res.SplitSize := opts.SplitSize;
+    res.OutputName := SplitPartPath(dest, 1);
+  end
+  else
+    res.OutputName := dest;
   if (not singleFile) and PathIsWithin(dest, input) then
   begin
     res.ErrorMsg := 'output path is inside the input directory: ' + dest;
     Exit;
   end;
-  if not ClaimOutput(state, opts, input, dest, errMsg) then
+  if splitActive then
+  begin
+    if not ClaimSplitOutput(state, opts, input, dest, errMsg) then
+    begin
+      res.ErrorMsg := errMsg;
+      Exit;
+    end;
+  end
+  else if not ClaimOutput(state, opts, input, dest, errMsg) then
   begin
     res.ErrorMsg := errMsg;
     Exit;
@@ -2090,6 +2716,7 @@ begin
   FillContainerOptions(opts, opt);
   FillChar(a, SizeOf(a), 0);
   a.Fd := -1;
+  splitW := nil;
   seenNames := TStringList.Create;
   seenNames.Sorted := True;
   seenNames.CaseSensitive := True;
@@ -2115,14 +2742,23 @@ begin
     BuildContainerHeader(headerData);
     if not opts.DryRun then
     begin
-      if not AtomicBegin(a, dest, errMsg) then
+      if splitActive then
+      begin
+        splitW := TSplitWriter.Create(dest, opts.SplitSize, opts.NoSync);
+        if not splitW.BeginWrite(errMsg) then
+        begin
+          res.ErrorMsg := errMsg;
+          Exit;
+        end;
+      end
+      else if not AtomicBegin(a, dest, errMsg) then
       begin
         res.ErrorMsg := errMsg;
         Exit;
       end;
-      if not AtomicWrite(a, headerData[1], csize_t(Length(headerData)), errMsg) then
+      if not OutWrite(headerData, errMsg) then
       begin
-        AtomicAbort(a);
+        AbortOutput;
         res.ErrorMsg := errMsg;
         Exit;
       end;
@@ -2157,21 +2793,21 @@ begin
     if StopRequested then HaltIfStopped;
     if failMsg <> '' then
     begin
-      if a.Active then AtomicAbort(a);
+      AbortOutput;
       res.ErrorMsg := failMsg;
       Exit;
     end;
     SetLength(entries, entryCount);
     if not SerializeManifest(entries, opt, filterInfo, manifestData, errMsg) then
     begin
-      if a.Active then AtomicAbort(a);
+      AbortOutput;
       res.ErrorMsg := errMsg;
       Exit;
     end;
     manifestSha := Sha256OfString(manifestData);
     if QWord(Length(manifestData)) > High(QWord) - currentOffset then
     begin
-      if a.Active then AtomicAbort(a);
+      AbortOutput;
       res.ErrorMsg := 'container is too large';
       Exit;
     end;
@@ -2180,15 +2816,15 @@ begin
       totalSize, QWord(entryCount), manifestSha, trailerData);
     if not opts.DryRun then
     begin
-      if not AtomicWrite(a, manifestData[1], csize_t(Length(manifestData)), errMsg) then
+      if not OutWrite(manifestData, errMsg) then
       begin
-        AtomicAbort(a);
+        AbortOutput;
         res.ErrorMsg := errMsg;
         Exit;
       end;
-      if not AtomicWrite(a, trailerData[1], csize_t(Length(trailerData)), errMsg) then
+      if not OutWrite(trailerData, errMsg) then
       begin
-        AtomicAbort(a);
+        AbortOutput;
         res.ErrorMsg := errMsg;
         Exit;
       end;
@@ -2217,20 +2853,58 @@ begin
     res.Cont.FilterVersion := filterInfo.Version;
     if opts.DryRun then
     begin
+      if splitActive then
+      begin
+        if not SplitPartCount(totalSize, opts.SplitSize, res.SplitParts, errMsg) then
+        begin
+          res.ErrorMsg := errMsg;
+          Exit;
+        end;
+      end;
       res.Ok := True;
       Exit;
     end;
+    if splitActive then
+    begin
+      if not splitW.FinishStaging(errMsg) then
+      begin
+        res.ErrorMsg := errMsg;
+        Exit;
+      end;
+      res.SplitParts := splitW.PartCount;
+    end;
     if StopRequested then
     begin
-      AtomicAbort(a);
+      AbortOutput;
       HaltIfStopped;
     end;
     if not opts.NoVerify then
     begin
       verifyStart := MonoUs;
-      if not VerifyContainerFile(a.TmpPath, opts, errMsg) then
+      if splitActive then
       begin
-        AtomicAbort(a);
+        verifyReader := splitW.StageReader(errMsg);
+        if verifyReader = nil then
+        begin
+          AbortOutput;
+          res.ErrorMsg := errMsg;
+          Exit;
+        end;
+        try
+          if not VerifyContainerSource(ContainerSourceFromParts(verifyReader),
+            opts, errMsg) then
+          begin
+            AbortOutput;
+            res.ErrorMsg := 'verification failed: ' + errMsg;
+            Exit;
+          end;
+        finally
+          verifyReader.Free;
+        end;
+      end
+      else if not VerifyContainerFile(a.TmpPath, opts, errMsg) then
+      begin
+        AbortOutput;
         res.ErrorMsg := 'verification failed: ' + errMsg;
         Exit;
       end;
@@ -2238,11 +2912,19 @@ begin
     end;
     if StopRequested then
     begin
-      AtomicAbort(a);
+      AbortOutput;
       HaltIfStopped;
     end;
     t0 := MonoUs;
-    if not AtomicCommit(a, opts.Force, opts.NoSync, errMsg) then
+    if splitActive then
+    begin
+      if not splitW.Publish(opts.Force, errMsg) then
+      begin
+        res.ErrorMsg := errMsg;
+        Exit;
+      end;
+    end
+    else if not AtomicCommit(a, opts.Force, opts.NoSync, errMsg) then
     begin
       res.ErrorMsg := errMsg;
       Exit;
@@ -2250,15 +2932,20 @@ begin
     Inc(res.WriteUs, MonoUs - t0);
     res.Ok := True;
   finally
-    if a.Active then
-      AtomicAbort(a);
+    AbortOutput;
+    if splitW <> nil then
+    begin
+      splitW.Free;
+      splitW := nil;
+    end;
     neededDirs.Free;
     seenNames.Free;
   end;
 end;
 
 procedure ProcessExtractContainer(const opts: TOptions; var state: TRunState;
-  const input: string; inFd: cint; inSize: QWord; var res: TFileResult);
+  const input: string; const nameInput: string; const src: TContainerSource;
+  var res: TFileResult);
 var
   cont: TContainer;
   errMsg, err2, dest, staging, target, streamData: string;
@@ -2280,14 +2967,22 @@ var
   srcPath, dstPath, origData: string;
 begin
   res.IsContainer := True;
-  dest := ResolveContainerDest(opts, input);
+  dest := ResolveContainerDest(opts, input, nameInput);
   res.OutputName := dest;
+  if src.Parts <> nil then
+    for i := 0 to src.Parts.Count - 1 do
+      if SameFilePath(dest, src.Parts.PathOf(i)) then
+      begin
+        res.ErrorMsg := 'output would overwrite input ' + src.Parts.PathOf(i) +
+          ': ' + dest;
+        Exit;
+      end;
   if not ClaimContainerOutput(state, opts, input, dest, errMsg) then
   begin
     res.ErrorMsg := errMsg;
     Exit;
   end;
-  if not ReadContainerAtFd(inFd, inSize, cont, errMsg) then
+  if not ReadContainerAtSource(src, cont, errMsg) then
   begin
     res.ErrorMsg := errMsg;
     Exit;
@@ -2313,7 +3008,7 @@ begin
 
   if opts.DryRun then
   begin
-    if not CheckContainerEntries(inFd, cont, opts, opts.MaxOutput, outTotal,
+    if not CheckContainerEntries(src, cont, opts, opts.MaxOutput, outTotal,
       cUs, errMsg) then
     begin
       res.ErrorMsg := errMsg;
@@ -2359,7 +3054,7 @@ begin
         res.ErrorMsg := 'entry "' + e.Name + '": ' + err2;
         Exit;
       end;
-      if not ReadContainerStream(inFd, e, streamData, errMsg) then
+      if not ReadContainerStreamSource(src, e, streamData, errMsg) then
       begin
         res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
         Exit;
@@ -2571,8 +3266,8 @@ begin
   end;
 end;
 
-procedure ProcessTestContainer(const opts: TOptions; inFd: cint;
-  inSize: QWord; var res: TFileResult);
+procedure ProcessTestContainer(const opts: TOptions;
+  const src: TContainerSource; var res: TFileResult);
 var
   cont: TContainer;
   errMsg: string;
@@ -2580,7 +3275,7 @@ var
   files, dirs: Integer;
 begin
   res.IsContainer := True;
-  if not ReadContainerAtFd(inFd, inSize, cont, errMsg) then
+  if not ReadContainerAtSource(src, cont, errMsg) then
   begin
     res.ErrorMsg := errMsg;
     Exit;
@@ -2603,7 +3298,7 @@ begin
       IntToStr(totalSize) + ' B, limit ' + IntToStr(opts.MaxOutput) + ' B';
     Exit;
   end;
-  if not CheckContainerEntries(inFd, cont, opts, opts.MaxOutput, outTotal,
+  if not CheckContainerEntries(src, cont, opts, opts.MaxOutput, outTotal,
     cUs, errMsg) then
   begin
     res.ErrorMsg := errMsg;
@@ -2614,7 +3309,7 @@ begin
   res.Ok := True;
 end;
 
-procedure ProcessInspectContainer(inFd: cint; inSize: QWord;
+procedure ProcessInspectContainer(const src: TContainerSource;
   var res: TFileResult);
 var
   cont: TContainer;
@@ -2623,7 +3318,7 @@ var
   totalSize: QWord;
 begin
   res.IsContainer := True;
-  if not ReadContainerAtFd(inFd, inSize, cont, errMsg) then
+  if not ReadContainerAtSource(src, cont, errMsg) then
   begin
     res.ErrorMsg := errMsg;
     Exit;
@@ -2763,8 +3458,14 @@ var
   st: cint;
   t0: QWord;
   stdoutMode: Boolean;
+  splitActive: Boolean;
+  splitW: TSplitWriter;
+  verifyReader: TPartReader;
 begin
   inFd := -1;
+  splitW := nil;
+  splitActive := False;
+  verifyReader := nil;
   FillChar(a, SizeOf(a), 0);
   a.Fd := -1;
   FillChar(outSpool, SizeOf(outSpool), 0);
@@ -2803,10 +3504,22 @@ begin
   end;
   res.InBytes := inSize;
   try
+    splitActive := opts.SplitSize > 0;
     if stdoutMode then
     begin
       dest := '-';
       res.OutputName := '-';
+    end
+    else if splitActive then
+    begin
+      dest := ResolveDest(opts, input);
+      res.SplitSize := opts.SplitSize;
+      res.OutputName := SplitPartPath(dest, 1);
+      if not ClaimSplitOutput(state, opts, input, dest, errMsg) then
+      begin
+        res.ErrorMsg := errMsg;
+        Exit;
+      end;
     end
     else
     begin
@@ -2838,6 +3551,14 @@ begin
         Exit;
       end;
       res.OutBytes := sinkState.OutCount;
+      if splitActive then
+      begin
+        if not SplitPartCount(res.OutBytes, opts.SplitSize, res.SplitParts, errMsg) then
+        begin
+          res.ErrorMsg := errMsg;
+          Exit;
+        end;
+      end;
       res.Ok := True;
       Exit;
     end;
@@ -2914,12 +3635,25 @@ begin
       end;
     end;
 
-    if not AtomicBegin(a, dest, errMsg) then
+    if splitActive then
     begin
-      res.ErrorMsg := errMsg;
-      Exit;
+      splitW := TSplitWriter.Create(dest, opts.SplitSize, opts.NoSync);
+      if not splitW.BeginWrite(errMsg) then
+      begin
+        res.ErrorMsg := errMsg;
+        Exit;
+      end;
+      SetupSink(sink, sinkState, smSplit, nil, False, 0, splitW);
+    end
+    else
+    begin
+      if not AtomicBegin(a, dest, errMsg) then
+      begin
+        res.ErrorMsg := errMsg;
+        Exit;
+      end;
+      SetupSink(sink, sinkState, smAtomic, @a);
     end;
-    SetupSink(sink, sinkState, smAtomic, @a);
     InitInput(inp);
     inp.kind := LOLY_IN_FD;
     inp.fd := inFd;
@@ -2933,21 +3667,50 @@ begin
     if st <> LOLY_OK then
     begin
       errMsg := CErrorText(cerr, st, sinkState.ErrMsg);
-      AtomicAbort(a);
+      if splitW <> nil then splitW.Abort else AtomicAbort(a);
       SetCodecFailure(res, st, errMsg);
       Exit;
     end;
     if StopRequested then
     begin
-      AtomicAbort(a);
+      if splitW <> nil then splitW.Abort else AtomicAbort(a);
       StopNow;
     end;
     res.OutBytes := sinkState.OutCount;
+    if splitActive then
+    begin
+      if not splitW.FinishStaging(errMsg) then
+      begin
+        res.ErrorMsg := errMsg;
+        Exit;
+      end;
+      res.SplitParts := splitW.PartCount;
+    end;
 
     if not opts.NoVerify then
     begin
       t0 := MonoUs;
-      if not VerifyEncoded(a.TmpPath, actualInput, inSize, opts.Threads, errMsg) then
+      if splitActive then
+      begin
+        verifyReader := splitW.StageReader(errMsg);
+        if verifyReader = nil then
+        begin
+          res.ErrorMsg := errMsg;
+          Exit;
+        end;
+        try
+          if not VerifyEncodedReader(verifyReader, actualInput, inSize, opts.Threads,
+            errMsg) then
+          begin
+            res.ErrorMsg := 'verification failed: ' + errMsg;
+            Exit;
+          end;
+        finally
+          verifyReader.Free;
+          verifyReader := nil;
+        end;
+      end
+      else if not VerifyEncoded(a.TmpPath, actualInput, inSize, opts.Threads, errMsg) then
       begin
         AtomicAbort(a);
         res.ErrorMsg := 'verification failed: ' + errMsg;
@@ -2957,12 +3720,22 @@ begin
     end;
     if StopRequested then
     begin
-      AtomicAbort(a);
+      if splitW <> nil then splitW.Abort else AtomicAbort(a);
       StopNow;
     end;
 
     t0 := MonoUs;
-    if not AtomicCommit(a, opts.Force, opts.NoSync, errMsg) then
+    if splitActive then
+    begin
+      if GProg.Enabled then
+        StageProgress('output ' + IntToStr(splitW.PartCount) + ' parts', 0, 0, False);
+      if not splitW.Publish(opts.Force, errMsg) then
+      begin
+        res.ErrorMsg := errMsg;
+        Exit;
+      end;
+    end
+    else if not AtomicCommit(a, opts.Force, opts.NoSync, errMsg) then
     begin
       res.ErrorMsg := errMsg;
       Exit;
@@ -2970,6 +3743,12 @@ begin
     Inc(res.WriteUs, MonoUs - t0);
     res.Ok := True;
   finally
+    if splitW <> nil then
+    begin
+      splitW.Abort;
+      splitW.Free;
+      splitW := nil;
+    end;
     if a.Active then
       AtomicAbort(a);
     if inFd >= 0 then
@@ -2982,7 +3761,7 @@ procedure ProcessExtract(const opts: TOptions; var state: TRunState;
 var
   inFd: cint;
   inSize: QWord;
-  errMsg, dest, actualInput: string;
+  errMsg, dest, actualInput, nameInput: string;
   a: TAtomicOut;
   sink: TlolySink;
   sinkState: TSinkState;
@@ -2993,27 +3772,44 @@ var
   st: cint;
   t0: QWord;
   stdoutMode: Boolean;
+  parts: TPartReader;
+  isSplit: Boolean;
+  src: TContainerSource;
+  i: Integer;
 begin
   inFd := -1;
+  parts := nil;
   FillChar(a, SizeOf(a), 0);
   a.Fd := -1;
   stdoutMode := OutputIsStdout(opts);
   actualInput := ActualInputPath(input);
-  if not OpenInputFile(actualInput, inFd, inSize, errMsg) then
+  parts := nil;
+  if not OpenStreamInput(actualInput, parts, inFd, inSize, isSplit, errMsg) then
   begin
     res.ErrorMsg := errMsg;
     Exit;
   end;
   res.InBytes := inSize;
+  if parts <> nil then
+  begin
+    res.InputParts := parts.Count;
+    nameInput := parts.BasePath;
+  end
+  else
+    nameInput := input;
   try
-    if FileIsContainer(inFd, inSize) then
+    if parts <> nil then
+      src := ContainerSourceFromParts(parts)
+    else
+      src := ContainerSourceFromFd(inFd, inSize);
+    if FileIsContainerSource(src) then
     begin
       if stdoutMode then
       begin
         res.ErrorMsg := 'container extraction cannot be written to stdout (-o -)';
         Exit;
       end;
-      ProcessExtractContainer(opts, state, input, inFd, inSize, res);
+      ProcessExtractContainer(opts, state, input, nameInput, src, res);
       Exit;
     end;
     if stdoutMode then
@@ -3023,8 +3819,16 @@ begin
     end
     else
     begin
-      dest := ResolveDest(opts, input);
+      dest := ResolveDest(opts, input, nameInput);
       res.OutputName := dest;
+      if parts <> nil then
+        for i := 0 to parts.Count - 1 do
+          if SameFilePath(dest, parts.PathOf(i)) then
+          begin
+            res.ErrorMsg := 'output would overwrite input ' + parts.PathOf(i) +
+              ': ' + dest;
+            Exit;
+          end;
       if not ClaimOutput(state, opts, input, dest, errMsg) then
       begin
         res.ErrorMsg := errMsg;
@@ -3042,7 +3846,11 @@ begin
     begin
       FillDecOptions(opts.Threads, True, opts.MaxOutput, decOpts);
       t0 := MonoUs;
-      st := loly_decode(@inp, nil, @decOpts, @stats, @cerr);
+      if parts <> nil then
+        st := loly_decode_stream(@PartStreamReadCb, parts, inSize, nil,
+          @decOpts, @stats, @cerr)
+      else
+        st := loly_decode(@inp, nil, @decOpts, @stats, @cerr);
       Inc(res.CodecUs, MonoUs - t0);
       if st <> LOLY_OK then
       begin
@@ -3061,7 +3869,11 @@ begin
       SetupSink(sink, sinkState, smStdout, nil);
       FillDecOptions(opts.Threads, False, opts.MaxOutput, decOpts);
       t0 := MonoUs;
-      st := loly_decode(@inp, @sink, @decOpts, @stats, @cerr);
+      if parts <> nil then
+        st := loly_decode_stream(@PartStreamReadCb, parts, inSize, @sink,
+          @decOpts, @stats, @cerr)
+      else
+        st := loly_decode(@inp, @sink, @decOpts, @stats, @cerr);
       Inc(res.CodecUs, MonoUs - t0);
       res.OutBytes := sinkState.OutCount;
       if st <> LOLY_OK then
@@ -3083,7 +3895,11 @@ begin
     SetupSink(sink, sinkState, smAtomic, @a);
     FillDecOptions(opts.Threads, False, opts.MaxOutput, decOpts);
     t0 := MonoUs;
-    st := loly_decode(@inp, @sink, @decOpts, @stats, @cerr);
+    if parts <> nil then
+      st := loly_decode_stream(@PartStreamReadCb, parts, inSize, @sink,
+        @decOpts, @stats, @cerr)
+    else
+      st := loly_decode(@inp, @sink, @decOpts, @stats, @cerr);
     Inc(res.CodecUs, MonoUs - t0);
     if st <> LOLY_OK then
     begin
@@ -3111,6 +3927,8 @@ begin
       AtomicAbort(a);
     if inFd >= 0 then
       CloseFd(inFd);
+    if parts <> nil then
+      parts.Free;
   end;
 end;
 
@@ -3125,18 +3943,28 @@ var
   cerr: TlolyError;
   st: cint;
   t0: QWord;
+  parts: TPartReader;
+  isSplit: Boolean;
+  src: TContainerSource;
 begin
   inFd := -1;
-  if not OpenInputFile(ActualInputPath(input), inFd, inSize, errMsg) then
+  parts := nil;
+  if not OpenStreamInput(ActualInputPath(input), parts, inFd, inSize, isSplit, errMsg) then
   begin
     res.ErrorMsg := errMsg;
     Exit;
   end;
   res.InBytes := inSize;
+  if parts <> nil then
+    res.InputParts := parts.Count;
   try
-    if FileIsContainer(inFd, inSize) then
+    if parts <> nil then
+      src := ContainerSourceFromParts(parts)
+    else
+      src := ContainerSourceFromFd(inFd, inSize);
+    if FileIsContainerSource(src) then
     begin
-      ProcessTestContainer(opts, inFd, inSize, res);
+      ProcessTestContainer(opts, src, res);
       Exit;
     end;
     InitInput(inp);
@@ -3147,7 +3975,11 @@ begin
     InitStats(stats);
     InitError(cerr);
     t0 := MonoUs;
-    st := loly_decode(@inp, nil, @decOpts, @stats, @cerr);
+    if parts <> nil then
+      st := loly_decode_stream(@PartStreamReadCb, parts, inSize, nil,
+        @decOpts, @stats, @cerr)
+    else
+      st := loly_decode(@inp, nil, @decOpts, @stats, @cerr);
     Inc(res.CodecUs, MonoUs - t0);
     if st <> LOLY_OK then
     begin
@@ -3158,6 +3990,7 @@ begin
     res.Ok := True;
   finally
     if inFd >= 0 then CloseFd(inFd);
+    if parts <> nil then parts.Free;
   end;
 end;
 
@@ -3171,18 +4004,28 @@ var
   cerr: TlolyError;
   st: cint;
   t0: QWord;
+  parts: TPartReader;
+  isSplit: Boolean;
+  src: TContainerSource;
 begin
   inFd := -1;
-  if not OpenInputFile(ActualInputPath(input), inFd, inSize, errMsg) then
+  parts := nil;
+  if not OpenStreamInput(ActualInputPath(input), parts, inFd, inSize, isSplit, errMsg) then
   begin
     res.ErrorMsg := errMsg;
     Exit;
   end;
   res.InBytes := inSize;
+  if parts <> nil then
+    res.InputParts := parts.Count;
   try
-    if FileIsContainer(inFd, inSize) then
+    if parts <> nil then
+      src := ContainerSourceFromParts(parts)
+    else
+      src := ContainerSourceFromFd(inFd, inSize);
+    if FileIsContainerSource(src) then
     begin
-      ProcessInspectContainer(inFd, inSize, res);
+      ProcessInspectContainer(src, res);
       Exit;
     end;
     InitInput(inp);
@@ -3192,7 +4035,10 @@ begin
     InitStreamInfo(info);
     InitError(cerr);
     t0 := MonoUs;
-    st := loly_inspect(@inp, @info, @cerr);
+    if parts <> nil then
+      st := loly_inspect_stream(@PartStreamReadCb, parts, inSize, @info, @cerr)
+    else
+      st := loly_inspect(@inp, @info, @cerr);
     Inc(res.CodecUs, MonoUs - t0);
     if st <> LOLY_OK then
     begin
@@ -3205,6 +4051,7 @@ begin
     res.Ok := True;
   finally
     if inFd >= 0 then CloseFd(inFd);
+    if parts <> nil then parts.Free;
   end;
 end;
 
@@ -3411,6 +4258,8 @@ procedure PrintContainerInfoHuman(const res: TFileResult);
 begin
   OutWriteLn(res.FileName);
   OutWriteLn('  format: loly container (version ' + IntToStr(res.Cont.Version) + ')');
+  if res.InputParts > 0 then
+    OutWriteLn('  parts: ' + IntToStr(res.InputParts));
   OutWriteLn('  entries: ' + IntToStr(res.EntryCount) + ' (' +
     IntToStr(res.FileCount) + ' files, ' + IntToStr(res.DirCount) + ' directories)');
   OutWriteLn('  original_size: ' + IntToStr(res.OriginalSize) + ' B (' +
@@ -3443,6 +4292,8 @@ begin
     ' entries (' + IntToStr(res.FileCount) + ' files, ' +
     IntToStr(res.DirCount) + ' directories), filter ' +
     FilterName(res.Cont.FilterKind));
+  if res.InputParts > 0 then
+    OutWriteLn('  parts: ' + IntToStr(res.InputParts));
   for i := 0 to Length(res.Cont.Entries) - 1 do
   begin
     e := res.Cont.Entries[i];
@@ -3464,6 +4315,8 @@ begin
   OutWriteLn(res.FileName);
   OutWriteLn('  format: ' + LOLY_FORMAT_NAME + ' ' + LOLY_FORMAT_TAG + ' (version ' +
     IntToStr(res.Info.format_version) + ')');
+  if res.InputParts > 0 then
+    OutWriteLn('  parts: ' + IntToStr(res.InputParts));
   OutWriteLn('  original_size: ' + IntToStr(res.Info.original_size) + ' B (' +
     FormatSize(res.Info.original_size) + ')');
   OutWriteLn('  stored_bytes: ' + IntToStr(res.Info.stored_bytes) + ' B (' +
@@ -3480,9 +4333,15 @@ end;
 
 procedure PrintListHuman(const res: TFileResult);
 begin
-  OutWriteLn(res.FileName + '  original ' + IntToStr(res.Info.original_size) +
-    ' B, stored ' + IntToStr(res.Info.stored_bytes) + ' B, ldmf ' +
-    LdmfText(res.Info.ldmf) + ', mode ' + LmodeText(res.Info.lmode));
+  if res.InputParts > 0 then
+    OutWriteLn(res.FileName + '  original ' + IntToStr(res.Info.original_size) +
+      ' B, stored ' + IntToStr(res.Info.stored_bytes) + ' B, ldmf ' +
+      LdmfText(res.Info.ldmf) + ', mode ' + LmodeText(res.Info.lmode) +
+      '  (' + IntToStr(res.InputParts) + ' parts)')
+  else
+    OutWriteLn(res.FileName + '  original ' + IntToStr(res.Info.original_size) +
+      ' B, stored ' + IntToStr(res.Info.stored_bytes) + ' B, ldmf ' +
+      LdmfText(res.Info.ldmf) + ', mode ' + LmodeText(res.Info.lmode));
 end;
 
 procedure PrintBenchHuman(const res: TFileResult);
@@ -3515,6 +4374,13 @@ begin
     JsonAddStr(o, 'error', res.ErrorMsg)
   else
   begin
+    if res.SplitSize > 0 then
+    begin
+      JsonAddQWord(o, 'split_size', res.SplitSize);
+      JsonAddInt(o, 'split_parts', res.SplitParts);
+    end;
+    if res.InputParts > 0 then
+      JsonAddInt(o, 'parts', res.InputParts);
     if res.InfoValid then
     begin
       i := res.Info;
@@ -3599,14 +4465,22 @@ begin
           line := res.FileName + ' -> ' + res.OutputName + ': OK';
           if res.DryRun then line := line + ' (dry run)';
           if res.IsContainer then
+          if res.IsContainer then
             line := line + '  (container: ' + IntToStr(res.EntryCount) + ' entries)';
+          if res.SplitSize > 0 then
+            line := line + '  (split: ' + IntToStr(res.SplitParts) + ' parts)';
+          if res.InputParts > 0 then
+            line := line + '  (input: ' + IntToStr(res.InputParts) + ' parts)';
           OutWriteLn(line);
         end;
       cmdTest:
         begin
           line := res.FileName + ': OK  ' + IntToStr(res.OutBytes) + ' B decoded';
           if res.IsContainer then
+          if res.IsContainer then
             line := line + '  (container: ' + IntToStr(res.EntryCount) + ' entries)';
+          if res.InputParts > 0 then
+            line := line + '  (input: ' + IntToStr(res.InputParts) + ' parts)';
           OutWriteLn(line);
         end;
       cmdInfo:

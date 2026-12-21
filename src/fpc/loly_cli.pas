@@ -47,7 +47,7 @@ begin
   WriteLn('common options:');
   WriteLn('  -o PATH                output path with one input, or a directory');
   WriteLn('  --output=PATH          same as -o PATH');
-  WriteLn('  -o -                   write the raw stream to stdout (a, x; not with --json/containers)');
+  WriteLn('  -o -                   write the raw stream to stdout (a, x; not with --json/containers/--split)');
   WriteLn('  -                      read input from stdin (a/x need -o; no mixing with files)');
   WriteLn('  --output-dir=DIR       output directory (created outputs keep their base name)');
   WriteLn('  -f, --force            replace an existing output (a, x)');
@@ -61,6 +61,10 @@ begin
   WriteLn('  --no-verify            a: skip decoding the encoded stream to verify it');
   WriteLn('  --no-sync              a, x: do not fsync the output before publishing');
   WriteLn('  --clean-temps          a, x: remove stale loly temporaries in output directories');
+  WriteLn('  --split=SIZE           a: write split parts BASE.001, BASE.002, ... of SIZE bytes');
+  WriteLn('                         (1K..1T; concatenated parts are one valid stream/container;');
+  WriteLn('                         x/t/info/list auto-read contiguous .001, .002, ... parts;');
+  WriteLn('                         stdin - works with a regular output base, not with -o -)');
   WriteLn('  --                     everything after it is an input file');
   WriteLn;
   WriteLn('folders / containers (docs/CONTAINER.md):');
@@ -373,6 +377,16 @@ begin
     else if a = '--no-verify' then opts.NoVerify := True
     else if a = '--no-sync' then opts.NoSync := True
     else if a = '--clean-temps' then opts.CleanTemps := True
+    else if MatchValue('--split', v) then
+    begin
+      if not ParseSize(v, sv) then
+        UsageError('--split: a size like 1K, 64M or 1G, not "' + v + '"');
+      if (sv < SPLIT_MIN_SIZE) or (sv > SPLIT_MAX_SIZE) then
+        UsageError('--split: must be ' + FormatSize(SPLIT_MIN_SIZE) + ' to ' +
+          FormatSize(SPLIT_MAX_SIZE) + ', not "' + v + '"');
+      opts.SplitSize := sv;
+      opts.SplitGiven := True;
+    end
     else if MatchValue('--include', v) then
     begin
       if not ValidateGlobPattern(v, errTmp) then
@@ -591,6 +605,8 @@ begin
   if opts.RunsGiven and (opts.Command <> cmdBench) then
     UsageError('-r/--runs is for bench');
 
+  if opts.SplitGiven and (opts.Command <> cmdAdd) then
+    UsageError('--split is for a');
   if opts.Codec.AnyGiven and (opts.Command <> cmdAdd) then
     UsageError('encoder parameter options are for a');
   if opts.FilterSet and (opts.Command <> cmdAdd) then
@@ -649,6 +665,8 @@ begin
       UsageError('-o - (stdout) requires a single input');
     if opts.JsonOut then
       UsageError('--json cannot be combined with stdout output (-o -)');
+    if opts.SplitGiven then
+      UsageError('--split output cannot be written to stdout (-o -); use a file base or --output-dir');
     if opts.Command = cmdAdd then
     begin
       if opts.FilterSet or (opts.Filter.Kind <> FILTER_NONE) or

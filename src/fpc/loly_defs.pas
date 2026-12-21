@@ -53,6 +53,13 @@ const
   DEFAULT_LEVEL = 3;
   MAX_BENCH_RUNS = 1000;
 
+  { Split streams (volumes, WP45, docs/CLI.md).  Part suffixes use at least
+    three decimal digits (001..999, then 1000...) and contiguous numbering.
+    --split accepts 1 KiB..1 TiB; a part set is capped at 100000 parts. }
+  SPLIT_MIN_SIZE = QWord(1024);
+  SPLIT_MAX_SIZE = QWord(1024) * 1024 * 1024 * 1024;
+  SPLIT_MAX_PARTS = 100000;
+
   { Optional .llyc container dedup filters (WP40, docs/SREP.md). }
   FILTER_NONE = 0;
   FILTER_OSREP = 1;
@@ -112,6 +119,10 @@ type
     OutputGiven: Boolean;
     OutputDir: string;       { --output-dir=DIR }
     OutputDirGiven: Boolean;
+
+    { a: --split=SIZE (0 = disabled) writes BASE.001, BASE.002, ... parts. }
+    SplitSize: QWord;
+    SplitGiven: Boolean;
 
     Threads: Integer;        { 0 = auto }
     ThreadsGiven: Boolean;

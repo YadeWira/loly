@@ -93,6 +93,11 @@ type
 
   TlolyProgressFn = function(user_data: Pointer; progress: PlolyProgress): cint; cdecl;
 
+  { Sequential stream reader callback for split volumes (loly_decode_stream /
+    loly_inspect_stream); returns bytes supplied, 0 at EOF, or -1 on error. }
+  TlolyStreamReadFn = function(user_data: Pointer; data: PByte;
+    len: csize_t): Int64; cdecl;
+
   TlolyCodecStats = record
     struct_size: cuint;
     reserved: cuint;
@@ -160,8 +165,13 @@ function loly_codec_version: PAnsiChar; cdecl; external;
 function loly_codec_capabilities: cuint; cdecl; external;
 function loly_decode(input: PlolyInput; sink: PlolySink; options: PlolyDecOptions;
   stats: PlolyCodecStats; error: PlolyError): cint; cdecl; external;
+function loly_decode_stream(read_fn: TlolyStreamReadFn; user_data: Pointer;
+  total_size: QWord; sink: PlolySink; options: PlolyDecOptions;
+  stats: PlolyCodecStats; error: PlolyError): cint; cdecl; external;
 function loly_inspect(input: PlolyInput; info: PlolyStreamInfo;
   error: PlolyError): cint; cdecl; external;
+function loly_inspect_stream(read_fn: TlolyStreamReadFn; user_data: Pointer;
+  total_size: QWord; info: PlolyStreamInfo; error: PlolyError): cint; cdecl; external;
 function loly_encode(input: PlolyInput; sink: PlolySink; options: PlolyEncOptions;
   stats: PlolyCodecStats; error: PlolyError): cint; cdecl; external;
 
