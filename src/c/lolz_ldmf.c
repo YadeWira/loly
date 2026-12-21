@@ -1181,13 +1181,24 @@ int lolz_ldmf_advance(lolz_ldmf_state *s, lolz_ring *ring, uint64_t abs_pos,
                 return lolz_fail(ctx, LOLY_ERR_FILE,
                                  "ldmf history too large");
             }
-            data = (uint8_t *)malloc((size_t)flen);
-            if (data == NULL) {
-                return lolz_fail(ctx, LOLY_ERR_INTERNAL, "out of memory");
+            {
+                uint8_t stackbuf[1024];
+                int heap = 0;
+                if (flen <= (uint64_t)sizeof(stackbuf)) {
+                    data = stackbuf;
+                } else {
+                    data = (uint8_t *)malloc((size_t)flen);
+                    heap = 1;
+                }
+                if (data == NULL) {
+                    return lolz_fail(ctx, LOLY_ERR_INTERNAL, "out of memory");
+                }
+                lolz_ring_read_range(ring, start, flen, data);
+                ldmf_vm_write(s, va, data, flen, ctx);
+                if (heap) {
+                    free(data);
+                }
             }
-            lolz_ring_read_range(ring, start, flen, data);
-            ldmf_vm_write(s, va, data, flen, ctx);
-            free(data);
             if (ctx->failed) {
                 return 0;
             }
@@ -1195,7 +1206,7 @@ int lolz_ldmf_advance(lolz_ldmf_state *s, lolz_ring *ring, uint64_t abs_pos,
         if (!ldmf_step(s, ctx)) {
             return 0;
         }
-        if (!lolz_tick(ctx)) {
+        if (!lolz_tick_fast(ctx)) {
             return 0;
         }
     }
@@ -1232,27 +1243,38 @@ int lolz_ldmf_take_match(lolz_ldmf_state *s, lolz_ring *ring,
     va = (s->values[vid] & 0xFFFFFFFFFFULL) + (uint64_t)delta;
     *has_last = 0;
     if (C > 0u) {
-        uint8_t *data = (uint8_t *)malloc((size_t)C);
-        uint32_t i;
+        uint8_t stackbuf[512];
+        uint8_t *data;
+        int heap = 0;
+        if (C <= (uint32_t)sizeof(stackbuf)) {
+            data = stackbuf;
+        } else {
+            data = (uint8_t *)malloc((size_t)C);
+            heap = 1;
+        }
         if (data == NULL) {
             return lolz_fail(ctx, LOLY_ERR_INTERNAL, "out of memory");
         }
         ldmf_vm_read(s, va, data, (uint64_t)C, ctx);
         if (ctx->failed) {
-            free(data);
+            if (heap) {
+                free(data);
+            }
             return 0;
         }
-        for (i = 0; i < C; i++) {
-            lolz_ring_write_u(ring, *cur + (uint64_t)i, data[i]);
-        }
+        lolz_ring_write_bytes(ring, *cur, data, (uint64_t)C);
         if (!lolz_out_bytes(ctx, data, (size_t)C)) {
-            free(data);
+            if (heap) {
+                free(data);
+            }
             return 0;
         }
         *last = data[C - 1u];
         *has_last = 1;
         *cur = (*cur + (uint64_t)C) % s->dict_size;
-        free(data);
+        if (heap) {
+            free(data);
+        }
     }
     *abs_pos += (uint64_t)C;
     nxt = e.next;

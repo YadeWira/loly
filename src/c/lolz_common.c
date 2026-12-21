@@ -118,10 +118,36 @@ static uint8_t *ring_page_get(lolz_ring *r, uint64_t page, int create)
     return pg;
 }
 
+uint8_t *lolz_ring_page_ensure(lolz_ring *r, uint64_t page)
+{
+    uint8_t *pg;
+    if (page >= (uint64_t)r->npages) {
+        return NULL;
+    }
+    pg = r->pages[page];
+    if (pg == NULL) {
+        pg = (uint8_t *)calloc(1u, RING_PAGE_SIZE);
+        if (pg == NULL) {
+            return NULL;
+        }
+        r->pages[page] = pg;
+    }
+    return pg;
+}
+
 uint8_t lolz_ring_read(lolz_ring *r, int64_t idx)
 {
-    uint64_t m = ring_idx_mod(r, idx);
-    uint8_t *pg = ring_page_get(r, m >> RING_PAGE_SHIFT, 0);
+    uint64_t m;
+    uint8_t *pg;
+    if (idx >= 0) {
+        m = (uint64_t)idx;
+        if (m >= r->size) {
+            m %= r->size;
+        }
+    } else {
+        m = ring_idx_mod(r, idx);
+    }
+    pg = ring_page_get(r, m >> RING_PAGE_SHIFT, 0);
     if (pg == NULL) {
         return 0;
     }
@@ -130,8 +156,17 @@ uint8_t lolz_ring_read(lolz_ring *r, int64_t idx)
 
 void lolz_ring_write(lolz_ring *r, int64_t idx, uint8_t v)
 {
-    uint64_t m = ring_idx_mod(r, idx);
-    uint8_t *pg = ring_page_get(r, m >> RING_PAGE_SHIFT, 1);
+    uint64_t m;
+    uint8_t *pg;
+    if (idx >= 0) {
+        m = (uint64_t)idx;
+        if (m >= r->size) {
+            m %= r->size;
+        }
+    } else {
+        m = ring_idx_mod(r, idx);
+    }
+    pg = ring_page_get(r, m >> RING_PAGE_SHIFT, 1);
     if (pg != NULL) {
         pg[m & RING_PAGE_MASK] = v;
     }
@@ -139,7 +174,7 @@ void lolz_ring_write(lolz_ring *r, int64_t idx, uint8_t v)
 
 uint8_t lolz_ring_read_u(lolz_ring *r, uint64_t idx)
 {
-    uint64_t m = idx % r->size;
+    uint64_t m = (idx < r->size) ? idx : (idx % r->size);
     uint8_t *pg = ring_page_get(r, m >> RING_PAGE_SHIFT, 0);
     if (pg == NULL) {
         return 0;
@@ -149,10 +184,35 @@ uint8_t lolz_ring_read_u(lolz_ring *r, uint64_t idx)
 
 void lolz_ring_write_u(lolz_ring *r, uint64_t idx, uint8_t v)
 {
-    uint64_t m = idx % r->size;
+    uint64_t m = (idx < r->size) ? idx : (idx % r->size);
     uint8_t *pg = ring_page_get(r, m >> RING_PAGE_SHIFT, 1);
     if (pg != NULL) {
         pg[m & RING_PAGE_MASK] = v;
+    }
+}
+
+void lolz_ring_write_bytes(lolz_ring *r, uint64_t start, const uint8_t *data,
+                           uint64_t len)
+{
+    uint64_t pos = (start < r->size) ? start : (start % r->size);
+    uint64_t done = 0u;
+    while (done < len) {
+        uint64_t page = pos >> RING_PAGE_SHIFT;
+        uint64_t poff = pos & RING_PAGE_MASK;
+        uint64_t n = (uint64_t)RING_PAGE_SIZE - poff;
+        uint8_t *pg;
+        if (n > len - done) {
+            n = len - done;
+        }
+        pg = ring_page_get(r, page, 1);
+        if (pg != NULL) {
+            memcpy(pg + poff, data + done, (size_t)n);
+        }
+        done += n;
+        pos += n;
+        if (pos == r->size) {
+            pos = 0u;
+        }
     }
 }
 
@@ -498,6 +558,22 @@ int lolz_out_bytes(lolz_ctx *c, const uint8_t *data, size_t len)
     if (c->test_only) {
         return 1;
     }
+    if (len >= (size_t)LOLZ_OBUF_SIZE) {
+        loly_status_t st;
+        if (c->obuf_len != 0u) {
+            if (!lolz_out_flush(c)) {
+                return 0;
+            }
+        }
+        if (c->write == NULL) {
+            return lolz_fail(c, LOLY_ERR_FILE, "output sink is missing");
+        }
+        st = c->write(c->write_user, data, len);
+        if (st != LOLY_OK) {
+            return lolz_fail(c, st, "output sink failed");
+        }
+        return 1;
+    }
     while (len > 0u) {
         size_t space = (size_t)LOLZ_OBUF_SIZE - c->obuf_len;
         size_t take = len < space ? len : space;
@@ -576,6 +652,44 @@ void lolz_progress_complete(lolz_ctx *c)
     if (c->total_input != 0u) {
         lolz_progress_set_processed(c, c->total_input);
     }
+}
+
+int lolz_out_fill(lolz_ctx *c, uint8_t b, uint64_t len)
+{
+    if (c->failed) {
+        return 0;
+    }
+    if (len == 0u) {
+        return 1;
+    }
+    if (c->max_output != 0u &&
+        (c->out_total > c->max_output ||
+         len > c->max_output - c->out_total)) {
+        uint64_t i;
+        for (i = 0; i < len; i++) {
+            if (!lolz_out_byte(c, b)) {
+                return 0;
+            }
+        }
+        return 1;
+    }
+    c->out_total += len;
+    if (c->test_only) {
+        return 1;
+    }
+    while (len > 0u) {
+        size_t space = (size_t)LOLZ_OBUF_SIZE - c->obuf_len;
+        size_t take = (len < (uint64_t)space) ? (size_t)len : space;
+        memset(c->obuf + c->obuf_len, b, take);
+        c->obuf_len += take;
+        len -= (uint64_t)take;
+        if (c->obuf_len == (size_t)LOLZ_OBUF_SIZE) {
+            if (!lolz_out_flush(c)) {
+                return 0;
+            }
+        }
+    }
+    return 1;
 }
 
 int lolz_progress(lolz_ctx *c, uint32_t stage)

@@ -81,7 +81,7 @@ static int cdf9(uint16_t *m, uint32_t off, lolz_rans *r, int *ctz_out)
         wrw(m, off + (uint32_t)(2 * k), (uint32_t)(uint16_t)(old + d));
     }
     r->x = nx;
-    lolz_rans_renorm(r);
+    lolz_rans_renorm_fast(r);
     if (ctz_out != NULL) {
         *ctz_out = (int)ctz;
     }
@@ -126,7 +126,7 @@ static int cdf16(uint16_t *m, uint32_t off, lolz_rans *r, int shift,
         wrw(m, off + (uint32_t)(2 * k), (uint32_t)(uint16_t)(old + d));
     }
     r->x = nx;
-    lolz_rans_renorm(r);
+    lolz_rans_renorm_fast(r);
     if (ctz_out != NULL) {
         *ctz_out = (int)ctz;
     }
@@ -168,7 +168,7 @@ static int cdf8(uint16_t *m, uint32_t off, lolz_rans *r, int *ctz_out)
         wrw(m, off + (uint32_t)(2 * k), (uint32_t)(uint16_t)(old + d));
     }
     r->x = nx;
-    lolz_rans_renorm(r);
+    lolz_rans_renorm_fast(r);
     if (ctz_out != NULL) {
         *ctz_out = (int)ctz;
     }
@@ -213,7 +213,7 @@ static int cdf9_p(uint16_t *m, uint32_t off, lolz_rans *r, int *ctz_out,
         wrw(m, off + (uint32_t)(2 * k), (uint32_t)(uint16_t)(old + d));
     }
     r->x = nx;
-    lolz_rans_renorm(r);
+    lolz_rans_renorm_fast(r);
     if (ctz_out != NULL) {
         *ctz_out = (int)ctz;
     }
@@ -261,7 +261,7 @@ static int cdf16_p(uint16_t *m, uint32_t off, lolz_rans *r, int shift,
         wrw(m, off + (uint32_t)(2 * k), (uint32_t)(uint16_t)(old + d));
     }
     r->x = nx;
-    lolz_rans_renorm(r);
+    lolz_rans_renorm_fast(r);
     if (ctz_out != NULL) {
         *ctz_out = (int)ctz;
     }
@@ -351,7 +351,7 @@ static int dec4_2d40(lolz_rans *r, uint16_t *m, uint32_t off, uint32_t *lo_out,
     delta = hi - lo;
     nx = (uint32_t)(slot - lo) + delta * (x >> 15);
     r->x = nx;
-    lolz_rans_renorm(r);
+    lolz_rans_renorm_fast(r);
     row = lolz_target4_step32_2d40[sym >= 0 ? sym : 0];
     for (k = 0; k < 8; k++) {
         uint16_t old = m[wi + (size_t)k];
@@ -1000,8 +1000,8 @@ static int state0_recB(lolz_dec_state *st, lolz_rans *r, const alpha_ds *DS,
             int lev;
             for (lev = 0; lev < ctz - 1; lev++) {
                 uint32_t po = tbase + (uint32_t)lev * 0x20u + node * 8u;
-                int bitA = lolz_rans_bin(r, m70, po, 14, 4);
-                int bitB = lolz_rans_bin(r, m70, po + 2u + 2u * (uint32_t)bitA,
+                int bitA = lolz_rans_bin_fast(r, m70, po, 14, 4);
+                int bitB = lolz_rans_bin_fast(r, m70, po + 2u + 2u * (uint32_t)bitA,
                                          14, 4);
                 accA = (uint32_t)bitA + 2u * accA;
                 accB = (uint32_t)bitB + 2u * accB;
@@ -1027,7 +1027,7 @@ static int state0_recB(lolz_dec_state *st, lolz_rans *r, const alpha_ds *DS,
         int64_t comb = (int64_t)((ctzA << 4) + ctzB - 0x11);
         uint32_t bl = lolz_bitlen32(S >> 2);
         uint32_t boff = 0xE2020u + bl * 4u + (C <= D ? 2u : 0u);
-        int b = lolz_rans_bin(r, m70, boff, 15, 6);
+        int b = lolz_rans_bin_fast(r, m70, boff, 15, 6);
         int symD = cdf16(m70, 0x126040u + (uint32_t)(comb * 0x44) +
                                   (uint32_t)b * 0x22u,
                          r, 7, TGT16_1C00, &ctzD);
@@ -1047,7 +1047,7 @@ static int state0_recB(lolz_dec_state *st, lolz_rans *r, const alpha_ds *DS,
         int absCD = abs_i32((int)C - (int)D);
         uint32_t bl1 = lolz_bitlen32((uint32_t)absCD);
         uint32_t flag = (C <= D) ? 1u : 0u;
-        int b = lolz_rans_bin(r, m70, 0x12A440u + bl1 * 4u + flag * 2u, 15,
+        int b = lolz_rans_bin_fast(r, m70, 0x12A440u + bl1 * 4u + flag * 2u, 15,
                               6);
         uint32_t h = lolz_bitlen32((A + B) >> 2);
         uint32_t base0 = bl1 * 0x220u + (uint32_t)b * 0x22u + h * 0x44u;
@@ -2103,7 +2103,7 @@ static int state4(lolz_dec_state *st, lolz_rans *r, int64_t cur, int64_t stride,
         t = (int)feat_tbl[i][2];
         C = (t < 8) ? vals[t] : n[t - 16];
         cell = 0x285C00u + A * 0x2200u + B * 0x220u + C * 0x22u;
-        sym = lolz_rans_sym16(r, m70, cell, TGT16_1F00, 6, NULL);
+        sym = lolz_rans_sym16_fast(r, m70, cell, TGT16_1F00, 6);
         if (r->error) {
             return 0;
         }
@@ -2768,7 +2768,7 @@ static int raw_sym16_dec(lolz_rans *r, uint16_t *m78, uint32_t cell,
         sym = lolz_rans_sym16_price(r, m78, cell, TGT16_1C00, 7, 1, NULL,
                                     &pr);
     } else {
-        sym = lolz_rans_sym16(r, m78, cell, TGT16_1C00, 7, NULL);
+        sym = lolz_rans_sym16_fast(r, m78, cell, TGT16_1C00, 7);
     }
     if (price_out != NULL) {
         *price_out = pr;
@@ -2783,7 +2783,7 @@ static int32_t raw_code_res(lolz_rans *r, int sym)
     uint32_t code = base;
     uint32_t vv;
     if (bits > 0u) {
-        code += lolz_rans_low_bits(r, (int)bits);
+        code += lolz_rans_low_bits_fast(r, (int)bits);
     }
     if (code & 1u) {
         vv = (~(code >> 1)) & 0xFFu;
@@ -2815,7 +2815,7 @@ static int bin16_dec(lolz_rans *r, uint16_t *m78, uint32_t off,
         sel = (0x10000u - p) & 0xFFFFu;
     }
     r->x = x;
-    lolz_rans_renorm(r);
+    lolz_rans_renorm_fast(r);
     if (price_out != NULL) {
         *price_out = want_price ? (uint32_t)lolz_price_table_5e60[(sel >> 3) &
                                                                   0x1FFFu]

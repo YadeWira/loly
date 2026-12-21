@@ -59,38 +59,55 @@ static inline uint32_t lolz_le32(const uint8_t *p)
 
 static inline int32_t lolz_s16(uint32_t v)
 {
-    uint16_t u = (uint16_t)v;
-    return (u & 0x8000u) ? (int32_t)u - 0x10000 : (int32_t)u;
+    return (int32_t)(((uint32_t)(uint16_t)v ^ 0x8000u) - 0x8000u);
+}
+
+/* Signed 16-bit comparison against a 15-bit non-negative slot (0..0x7fff).
+   Equivalent to (int16_t)th > (int16_t)slot without signed casts. */
+static inline int lolz_s16_gt_slot(uint16_t th, uint32_t slot)
+{
+    return (uint32_t)(th ^ 0x8000u) > slot + 0x8000u;
 }
 
 static inline int32_t lolz_s8(uint32_t v)
 {
-    uint32_t u = v & 0xFFu;
-    return (u & 0x80u) ? (int32_t)u - 0x100 : (int32_t)u;
+    return (int32_t)((((uint32_t)v & 0xFFu) ^ 0x80u) - 0x80u);
 }
 
 static inline uint32_t lolz_bitlen32(uint32_t v)
 {
+#if defined(__GNUC__) || defined(__clang__)
+    return (v != 0u) ? (uint32_t)(32 - __builtin_clz((unsigned int)v)) : 0u;
+#else
     uint32_t n = 0;
     while (v != 0u) {
         n++;
         v >>= 1;
     }
     return n;
+#endif
 }
 
 static inline uint32_t lolz_bitlen64(uint64_t v)
 {
+#if defined(__GNUC__) || defined(__clang__)
+    return (v != 0u) ? (uint32_t)(64 - __builtin_clzll((unsigned long long)v))
+                     : 0u;
+#else
     uint32_t n = 0;
     while (v != 0u) {
         n++;
         v >>= 1;
     }
     return n;
+#endif
 }
 
 static inline uint32_t lolz_ctz32(uint32_t v)
 {
+#if defined(__GNUC__) || defined(__clang__)
+    return (v != 0u) ? (uint32_t)__builtin_ctz((unsigned int)v) : 32u;
+#else
     uint32_t n = 0;
     if (v == 0u) {
         return 32u;
@@ -100,6 +117,7 @@ static inline uint32_t lolz_ctz32(uint32_t v)
         v >>= 1;
     }
     return n;
+#endif
 }
 
 static inline uint8_t lolz_zigzag_s8(uint32_t v)
@@ -120,14 +138,52 @@ typedef struct lolz_ring {
 
 int lolz_ring_init(lolz_ring *r, uint64_t size, lolz_ctx *c);
 void lolz_ring_free(lolz_ring *r);
+uint8_t *lolz_ring_page_ensure(lolz_ring *r, uint64_t page);
 uint8_t lolz_ring_read(lolz_ring *r, int64_t idx);
 void lolz_ring_write(lolz_ring *r, int64_t idx, uint8_t v);
 uint8_t lolz_ring_read_u(lolz_ring *r, uint64_t idx);
 void lolz_ring_write_u(lolz_ring *r, uint64_t idx, uint8_t v);
+void lolz_ring_write_bytes(lolz_ring *r, uint64_t start, const uint8_t *data,
+                           uint64_t len);
 void lolz_ring_read_range(lolz_ring *r, uint64_t start, uint64_t len,
                           uint8_t *out);
 void lolz_ring_fill(lolz_ring *r, int64_t start, uint64_t len, uint8_t v);
 uint64_t lolz_ring_mod_sub(uint64_t size, uint64_t a, uint64_t b);
+
+/* Inline fast accessors for hot decode loops.  Indices are normalized to
+   [0, size); unwritten pages read as zero and are allocated on write. */
+static inline uint64_t lolz_ring_norm(const lolz_ring *r, uint64_t idx)
+{
+    return (idx < r->size) ? idx : (idx % r->size);
+}
+
+static inline uint8_t lolz_ring_get_u_fast(lolz_ring *r, uint64_t idx)
+{
+    uint64_t m = lolz_ring_norm(r, idx);
+    uint8_t *pg = r->pages[m >> 16];
+    return (pg != NULL) ? pg[m & 0xFFFFu] : 0u;
+}
+
+static inline void lolz_ring_set_u_fast(lolz_ring *r, uint64_t idx, uint8_t v)
+{
+    uint64_t m = lolz_ring_norm(r, idx);
+    uint8_t *pg = r->pages[m >> 16];
+    if (pg == NULL) {
+        pg = lolz_ring_page_ensure(r, m >> 16);
+        if (pg == NULL) {
+            return;
+        }
+    }
+    pg[m & 0xFFFFu] = v;
+}
+
+static inline uint8_t lolz_ring_read_fast(lolz_ring *r, int64_t idx)
+{
+    if (idx >= 0 && (uint64_t)idx < r->size) {
+        return lolz_ring_get_u_fast(r, (uint64_t)idx);
+    }
+    return lolz_ring_read(r, idx);
+}
 
 /* Input loading. */
 int lolz_input_validate(const loly_input_t *in, char *msg);
@@ -143,11 +199,41 @@ void lolz_out_init(lolz_ctx *c, loly_write_fn write, void *user,
 int lolz_out_flush(lolz_ctx *c);
 int lolz_out_bytes(lolz_ctx *c, const uint8_t *data, size_t len);
 int lolz_out_byte(lolz_ctx *c, uint8_t b);
+int lolz_out_fill(lolz_ctx *c, uint8_t b, uint64_t len);
 int lolz_progress(lolz_ctx *c, uint32_t stage);
 int lolz_tick(lolz_ctx *c);
 void lolz_progress_set_total(lolz_ctx *c, uint64_t total);
 void lolz_progress_set_processed(lolz_ctx *c, uint64_t processed);
 void lolz_progress_advance(lolz_ctx *c, uint64_t delta);
 void lolz_progress_complete(lolz_ctx *c);
+
+static inline int lolz_tick_fast(lolz_ctx *c)
+{
+    if (!c->failed && c->steps < 32767u) {
+        c->steps++;
+        return 1;
+    }
+    return lolz_tick(c);
+}
+
+static inline int lolz_out_byte_fast(lolz_ctx *c, uint8_t b)
+{
+    if (c->failed) {
+        return 0;
+    }
+    if (c->max_output != 0u && c->out_total >= c->max_output) {
+        return lolz_out_byte(c, b);
+    }
+    if (c->test_only) {
+        c->out_total++;
+        return 1;
+    }
+    if (c->obuf_len < (size_t)LOLZ_OBUF_SIZE - 1u) {
+        c->obuf[c->obuf_len++] = b;
+        c->out_total++;
+        return 1;
+    }
+    return lolz_out_byte(c, b);
+}
 
 #endif /* LOLZ_COMMON_H */

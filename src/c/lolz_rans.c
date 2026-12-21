@@ -53,7 +53,7 @@ int lolz_rans_bin(lolz_rans *r, uint16_t *mv, uint32_t off, int k, int shift)
         bit = 1;
     }
     r->x = x;
-    lolz_rans_renorm(r);
+    lolz_rans_renorm_fast(r);
     return bit;
 }
 
@@ -84,7 +84,7 @@ int lolz_rans_bin_price(lolz_rans *r, uint16_t *mv, uint32_t off, int bits,
         bit = 1;
     }
     r->x = x;
-    lolz_rans_renorm(r);
+    lolz_rans_renorm_fast(r);
     return bit;
 }
 
@@ -102,7 +102,7 @@ uint32_t lolz_rans_low_bits(lolz_rans *r, int k)
         v = x & ((1u << k) - 1u);
         r->x = x >> k;
     }
-    lolz_rans_renorm(r);
+    lolz_rans_renorm_fast(r);
     return v;
 }
 
@@ -192,7 +192,7 @@ static int sym7_core(lolz_rans *r, uint16_t *mv, uint32_t off,
     uint32_t x = r->x;
     uint32_t slot = x & 0x7FFFu;
     size_t wi = (size_t)(off >> 1);
-    uint32_t mask = 0;
+    uint32_t mask;
     uint32_t m;
     uint32_t ctz;
     int sym;
@@ -200,12 +200,7 @@ static int sym7_core(lolz_rans *r, uint16_t *mv, uint32_t off,
     uint32_t hi;
     uint32_t width;
     const uint16_t *row;
-    int k;
-    for (k = 0; k < 8; k++) {
-        if (lolz_s16(mv[wi + (size_t)k]) > (int32_t)slot) {
-            mask |= 1u << k;
-        }
-    }
+    mask = lolz_thr_gt_mask8(mv + wi, slot);
     m = (mask | (mask << 8)) + 0x80u;
     ctz = lolz_ctz32(m);
     sym = (int)ctz - 1;
@@ -214,13 +209,9 @@ static int sym7_core(lolz_rans *r, uint16_t *mv, uint32_t off,
     width = (hi - lo) & 0xFFFFu;
     x = (slot - lo) + width * (x >> 15);
     r->x = x;
-    lolz_rans_renorm(r);
+    lolz_rans_renorm_fast(r);
     row = lolz_target7_step9_10e0[sym >= 0 ? sym : 7];
-    for (k = 0; k < 8; k++) {
-        uint16_t old = mv[wi + (size_t)k];
-        int32_t d = lolz_s16((uint16_t)(row[k] - old));
-        mv[wi + (size_t)k] = (uint16_t)(old + (d >> 6));
-    }
+    lolz_thr_update8(mv + wi, row, 6);
     if (lo_out != NULL) {
         *lo_out = lo;
     }
@@ -244,20 +235,14 @@ static int sym8_core(lolz_rans *r, uint16_t *mv, uint32_t off,
     uint32_t x = r->x;
     uint32_t slot = x & 0x7FFFu;
     size_t wi = (size_t)(off >> 1);
-    uint32_t mask = 0;
+    uint32_t mask;
     uint32_t ctz;
     int sym;
     uint32_t lo;
     uint32_t hi;
     uint32_t width;
     const uint16_t *row;
-    int k;
-    for (k = 0; k < 8; k++) {
-        if (lolz_s16(mv[wi + (size_t)k]) > (int32_t)slot) {
-            mask |= 1u << k;
-        }
-    }
-    mask |= 0x100u;
+    mask = lolz_thr_gt_mask8(mv + wi, slot) | 0x100u;
     ctz = lolz_ctz32(mask);
     sym = (int)ctz - 1;
     lo = (sym >= 0) ? mv[wi + (size_t)sym] : 0u;
@@ -265,13 +250,9 @@ static int sym8_core(lolz_rans *r, uint16_t *mv, uint32_t off,
     width = (hi - lo) & 0xFFFFu;
     x = (slot - lo) + width * (x >> 15);
     r->x = x;
-    lolz_rans_renorm(r);
+    lolz_rans_renorm_fast(r);
     row = tgt8 + (size_t)(sym >= 0 ? sym : 7) * 8u;
-    for (k = 0; k < 8; k++) {
-        uint16_t old = mv[wi + (size_t)k];
-        int32_t d = lolz_s16((uint16_t)(row[k] - old));
-        mv[wi + (size_t)k] = (uint16_t)(old + (d >> shift));
-    }
+    lolz_thr_update8(mv + wi, row, shift);
     if (ctz_out != NULL) {
         *ctz_out = (int)ctz;
     }
@@ -321,20 +302,14 @@ static int sym16_core(lolz_rans *r, uint16_t *mv, uint32_t off,
     uint32_t x = r->x;
     uint32_t slot = x & 0x7FFFu;
     size_t wi = (size_t)(off >> 1);
-    uint32_t mask = 0;
+    uint32_t mask;
     uint32_t ctz;
     int sym;
     uint32_t lo;
     uint32_t hi;
     uint32_t width;
     const uint16_t *row;
-    int k;
-    for (k = 0; k < 16; k++) {
-        if (lolz_s16(mv[wi + (size_t)k]) > (int32_t)slot) {
-            mask |= 1u << k;
-        }
-    }
-    mask |= 0x10000u;
+    mask = lolz_thr_gt_mask16(mv + wi, slot) | 0x10000u;
     ctz = lolz_ctz32(mask);
     sym = (int)ctz - 1;
     lo = (sym >= 0) ? mv[wi + (size_t)sym] : 0u;
@@ -342,13 +317,9 @@ static int sym16_core(lolz_rans *r, uint16_t *mv, uint32_t off,
     width = (hi - lo) & 0xFFFFu;
     x = (slot - lo) + width * (x >> 15);
     r->x = x;
-    lolz_rans_renorm(r);
+    lolz_rans_renorm_fast(r);
     row = tgt16 + (size_t)(sym >= 0 ? sym : 15) * 16u;
-    for (k = 0; k < 16; k++) {
-        uint16_t old = mv[wi + (size_t)k];
-        int32_t d = lolz_s16((uint16_t)(row[k] - old));
-        mv[wi + (size_t)k] = (uint16_t)(old + (d >> shift));
-    }
+    lolz_thr_update16(mv + wi, row, shift);
     if (ctz_out != NULL) {
         *ctz_out = (int)ctz;
     }
@@ -410,12 +381,7 @@ int lolz_rans_sym9_price(lolz_rans *r, uint16_t *mv, uint32_t off,
     uint32_t hi;
     uint32_t width;
     const uint16_t *row;
-    int k;
-    for (k = 0; k < 9; k++) {
-        if (lolz_s16(mv[wi + (size_t)k]) > (int32_t)slot) {
-            mask |= 1u << k;
-        }
-    }
+    mask |= lolz_thr_gt_mask16(mv + wi, slot);
     ctz = lolz_ctz32(mask);
     sym = (int)ctz - 1;
     lo = (sym >= 0) ? mv[wi + (size_t)sym] : 0u;
@@ -423,13 +389,9 @@ int lolz_rans_sym9_price(lolz_rans *r, uint16_t *mv, uint32_t off,
     width = (hi - lo) & 0xFFFFu;
     x = (slot - lo) + width * (x >> 15);
     r->x = x;
-    lolz_rans_renorm(r);
+    lolz_rans_renorm_fast(r);
     row = lolz_target9_step7_1aa0[sym >= 0 ? sym : 8];
-    for (k = 0; k < 16; k++) {
-        uint16_t old = mv[wi + (size_t)k];
-        int32_t d = lolz_s16((uint16_t)(row[k] - old));
-        mv[wi + (size_t)k] = (uint16_t)(old + (d >> 6));
-    }
+    lolz_thr_update16(mv + wi, row, 6);
     if (ctz_out != NULL) {
         *ctz_out = (int)ctz;
     }
@@ -447,7 +409,7 @@ static int sym32_core(lolz_rans *r, uint16_t *mv, uint32_t off,
     uint32_t x = r->x;
     uint32_t slot = x & 0x7FFFu;
     size_t wi = (size_t)(off >> 1);
-    uint32_t mask = 0;
+    uint32_t mask;
     uint32_t ctz;
     int sym;
     uint32_t lo;
@@ -455,11 +417,7 @@ static int sym32_core(lolz_rans *r, uint16_t *mv, uint32_t off,
     uint32_t width;
     const uint16_t *row;
     int k;
-    for (k = 0; k < 32; k++) {
-        if (lolz_s16(mv[wi + (size_t)k]) > (int32_t)slot) {
-            mask |= 1u << k;
-        }
-    }
+    mask = lolz_thr_gt_mask32(mv + wi, slot);
     if (mask == 0u) {
         sym = 31;
         ctz = 32u;
@@ -479,12 +437,10 @@ static int sym32_core(lolz_rans *r, uint16_t *mv, uint32_t off,
     width = (hi - lo) & 0xFFFFu;
     x = (slot - lo) + width * (x >> 15);
     r->x = x;
-    lolz_rans_renorm(r);
+    lolz_rans_renorm_fast(r);
     row = tgt32 + (size_t)(sym >= 0 ? sym : 31) * 32u;
-    for (k = 0; k < 32; k++) {
-        uint16_t old = mv[wi + (size_t)k];
-        int32_t d = lolz_s16((uint16_t)(row[k] - old));
-        mv[wi + (size_t)k] = (uint16_t)(old + (d >> shift));
+    for (k = 0; k < 32; k += 8) {
+        lolz_thr_update8(mv + wi + (size_t)k, row + k, shift);
     }
     if (lo_out != NULL) {
         *lo_out = lo;
@@ -516,7 +472,7 @@ int lolz_rans_mixed16(lolz_rans *r, uint16_t *A, uint32_t aoff,
     uint16_t th[17];
     uint32_t x = r->x;
     uint32_t slot = x & 0x7FFFu;
-    uint32_t mask = 0;
+    uint32_t mask;
     uint32_t ctz;
     int sym;
     uint32_t lo;
@@ -535,12 +491,7 @@ int lolz_rans_mixed16(lolz_rans *r, uint16_t *A, uint32_t aoff,
         th[k] = (uint16_t)((t1 + t2) & 0xFFFFu);
     }
     th[16] = 0x8000u;
-    for (k = 0; k < 16; k++) {
-        if (lolz_s16(th[k]) > (int32_t)slot) {
-            mask |= 1u << k;
-        }
-    }
-    mask |= 0x10000u;
+    mask = lolz_thr_gt_mask16(th, slot) | 0x10000u;
     ctz = lolz_ctz32(mask);
     sym = (int)ctz - 1;
     lo = (sym >= 0) ? th[sym] : 0u;
@@ -548,7 +499,7 @@ int lolz_rans_mixed16(lolz_rans *r, uint16_t *A, uint32_t aoff,
     width = (hi - lo) & 0xFFFFu;
     x = (slot - lo) + width * (x >> 15);
     r->x = x;
-    lolz_rans_renorm(r);
+    lolz_rans_renorm_fast(r);
     wa = (uint32_t)(A[aw + ctz] - A[aw + ctz - 1u]) & 0xFFFFu;
     wb = (uint32_t)(B[bw + ctz] - B[bw + ctz - 1u]) & 0xFFFFu;
     nw = ((uint32_t)w - ((uint32_t)w >> 4)) & 0xFFFFu;
@@ -556,14 +507,7 @@ int lolz_rans_mixed16(lolz_rans *r, uint16_t *A, uint32_t aoff,
         nw = (nw + 0xFFFu) & 0xFFFFu;
     }
     row = tgt16 + (size_t)(sym >= 0 ? sym : 15) * 16u;
-    for (k = 0; k < 16; k++) {
-        uint16_t oa = A[aw + (size_t)k];
-        uint16_t ob = B[bw + (size_t)k];
-        int32_t da = lolz_s16((uint16_t)(row[k] - oa));
-        int32_t db = lolz_s16((uint16_t)(row[k] - ob));
-        A[aw + (size_t)k] = (uint16_t)(oa + (da >> shift));
-        B[bw + (size_t)k] = (uint16_t)(ob + (db >> shift));
-    }
+    lolz_thr_update16_pair(A + aw, B + bw, row, shift);
     if (ctz_out != NULL) {
         *ctz_out = (int)ctz;
     }
