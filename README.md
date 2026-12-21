@@ -36,15 +36,19 @@ Encoding status: `loly a` now compresses on `main` with a real C codec core: typ
 literals + LZ (greedy/lazy/optimal DP with exact price model, `auto` selection, presets
 `--level 1..5`, `--parser-paths/--oh/--os/--fba/--fbb`), `cm=0`/`cm=1`, rANS chunk-header
 encoding, raw `0x3F` fallback with model rollback, multi-block/multi-chunk, `mtt0`/`mtt1`
-framing, and **special-model detection in C** (DXT1/3/5, raw 8/16/24/32, o1 position
-contexts with conservative per-chunk auto-selection). Verified: 71/71 encoder corpus
-(8.51 MB -> 1.58 MB, **ratio 0.1854**), 20/20 quick cases decoded byte-exact by the
-original oracle (ratio 0.7088), 112/112 decoder fixtures, 133 CLI checks; text category
--5.9 %, exe -2.4 % from the C optimal parser, zero regressions. A Python **ldmf encoder
-prototype** (`tools/ref/lolz_refenc_ldmf.py`) is validated against both decoders (12/12
-streams; no-match blobs byte-identical; 21 MiB repeat 1,054,104 B vs original 1,054,527 B).
-Remaining: C port of `ldmf`, multithreading/`--threads`, legacy compatibility. Details:
-[[Progress|wiki Progress]].
+framing, **special-model detection in C** (DXT1/3/5, raw 8/16/24/32, o1 position contexts
+with conservative per-chunk auto-selection) and a **C ldmf encoder** (blobs plus active
+long-distance spans; `--ldmf=on/off/min-len/memory/parser`; `mtt1` forces it off).
+Verified: 71/71 encoder corpus (8.51 MB -> 1.58 MB, **ratio 0.1855** with ldmf on; 0.1854
+with ldmf off), 20/20 quick cases decoded byte-exact by the original oracle (ratio
+0.7090), 112/112 decoder fixtures, 133 CLI checks. On a 21 MiB repeat: 1.064 MB at L3 vs
+1.054 MB oracle (L1 detect-off 1.054.104 B, 423 B below oracle). The 35-case benchmark
+suite (`tools/bench/`, [docs/BENCHMARKS.md](docs/BENCHMARKS.md)) measures L3/L5 ratios
+24.69/24.14 % and documents ratio/speed vs the original. A legacy compatibility prototype
+(`tools/compat/`, [docs/compat.md](docs/compat.md)) maps original CLI/`CLS.ini`/`arc.ini`
+and mocks the CLS protocol (109/109 checks). Remaining: true multithreading
+(`--threads`/`mt>1`, multi-stream `mtt1`), production integration of the compat layer,
+then final polish and release. Details: [[Progress|wiki Progress]].
 
 ```sh
 make                        # build/loly (FreePascal + C, no external libraries)
