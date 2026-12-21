@@ -68,7 +68,14 @@ void lolz_enc_state_restore(lolz_enc_state *st, const lolz_enc_snap *snap);
 void lolz_enc_state_rollback_raw(lolz_enc_state *st,
                                  const lolz_enc_snap *snap, uint64_t clen);
 
-/* Greedy hash-chain matchfinder over one input slice. */
+/* Hash-chain matchfinder over one input slice. */
+typedef struct lolz_enc_cand {
+    uint32_t len;
+    uint32_t dm1;
+} lolz_enc_cand;
+
+struct lolz_enc_parser;
+
 typedef struct lolz_enc_matcher {
     const uint8_t *data;
     size_t n;
@@ -82,14 +89,34 @@ typedef struct lolz_enc_matcher {
     size_t inserted;
     size_t chunk_start;
     size_t chunk_end;
+    /* Parser configuration set by lolz_enc_parser_init. */
+    int parser_mode;
+    uint32_t parser_paths;
+    uint32_t parser_oh;
+    uint32_t parser_os;
+    uint32_t parser_long_skip;
+    int parser_short_lens;
+    struct lolz_enc_parser *parser; /* optimal-parser workspace (lazy) */
 } lolz_enc_matcher;
 
 #define LOLZ_ENC_H3_BUCKETS 262144u
+#define LOLZ_ENC_MAX_CANDS 1026u
 
 int lolz_enc_matcher_init(lolz_enc_matcher *m, const uint8_t *data,
                           size_t n, uint64_t dict_bytes, uint32_t max_chain,
                           int no_lz, uint64_t *hist, lolz_ctx *c);
 void lolz_enc_matcher_free(lolz_enc_matcher *m);
+
+/*
+ * Fill out[0..cap) with new-match candidates (length, dm1) with strictly
+ * increasing lengths, mirroring the original MatchList / WP22 MatchFinder:
+ * a 2-byte class-1 candidate first when available, then chain matches that
+ * strictly improve the best length.  Positions are inserted monotonically up
+ * to (but not including) pos.  Returns the candidate count.
+ */
+int lolz_enc_matcher_candidates(lolz_enc_matcher *m, size_t pos,
+                                uint32_t maxlen_cap, lolz_enc_cand *out,
+                                int cap);
 
 /* Snapshot of matcher hash-chain state for candidate model trials. */
 typedef struct lolz_enc_msnap {

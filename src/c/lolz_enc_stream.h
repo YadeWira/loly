@@ -15,6 +15,12 @@ typedef struct lolz_enc_cfg {
     uint32_t dict_field;  /* settings dictionary units (1..127, *16 MiB) */
     uint32_t blockbyte;   /* settings blockbyte (block = (v+1)*2 MiB)    */
     uint32_t max_chain;   /* matchfinder hash-chain depth                */
+    int parser_mode;      /* LOLZ_ENC_PARSER_* (AUTO resolved here)      */
+    uint32_t parser_paths;/* optimal-parser DP arrivals per row (-tt)    */
+    uint32_t parser_oh;   /* hard lookahead exponent 8..14 (-oh)         */
+    uint32_t parser_os;   /* soft slice exponent 0..oh (-os)             */
+    uint32_t parser_long_skip; /* long-match jump threshold (fba/fbb)    */
+    int parser_short_lens;/* relax truncated match lengths (internal)    */
     uint32_t chunk_max;   /* max uncompressed bytes per coded chunk      */
     int raw_fallback;     /* emit raw type-0x3f chunk if coded not smaller */
     int lmode;            /* 0 = mtt0 shared stream, 1 = mtt1 blocks     */

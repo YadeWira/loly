@@ -36,25 +36,39 @@ it into the link.
   - `loly_dec.c` — ABI orchestration: `mtt0`/`mtt1` framing, round-robin record
     order, inspect header fields, `LOLY_DEC_F_TEST_ONLY`, stats and errors.
   - `lolz_tables.c/.h` — generated static tables (WP12; do not edit).
-- Encoder modules (Wave 6, port of `tools/ref/lolz_refenc.py`; Wave 7 adds
-  special models and detection):
+- Encoder modules (Wave 6 port of `tools/ref/lolz_refenc.py`; Wave 7 adds
+  special models and detection; Wave 8 adds the WP22 price model and
+  greedy/lazy/optimal/auto parser):
   - `lolz_enc_rans.c/.h` — generic forward event recorders (14/15-bit binary
     models, 8/16-symbol threshold CDFs with signed target updates, cm=1 mixed
     16-symbol model with weight update, raw low-bit events; event frequencies
     up to 16-bit scale), backward rANS `flush`, and the chunk-header `H`
     state/encoder (`b90` template, same-type flag, type alphabet + escape,
     value tree `val(T, value)` for A/B/C).
+  - `lolz_enc_parser.c/.h` — exact pre-update price model reading the live
+    `b50`/`b58` model buffers without mutation (literal outcome + nibbles,
+    match class, new classes 1/2/3, rep classes 4..10/12..15, length codes,
+    distance slots/tails, cm=0/cm=1 mixed CDF prices, raw low-bit cost
+    `bits<<12`; context offsets generalised for o1/0x3e ctx values), plus
+    token selection: `greedy` (candidate list), `lazy` (one-step lookahead),
+    `optimal` (receding-horizon DP with `tt` arrivals per row, hard/soft
+    windows `-oh`/`-os`, sorted arrivals, stable node arena, exact 22-word
+    history MTF, long-match jump threshold from `-fba`/`-fbb`, bounded
+    memory/work), and the stream-level `auto` comparison.  Also exposes
+    price helpers used by the validation harness.
   - `lolz_enc_lz.c/.h` — decoder-identical `b50`/`b58`/`b70`/`b78` templates,
     token state (lazy-page ring, 22-word history MTF, `lit_state`,
     `ppos`/`abs_pos`, `ctx_mask`, `predictor_state`, `raw_last`), full
-    snapshot/restore and raw rollback, greedy hash-chain matchfinder (3-byte
-    hash chain + 2-byte latest-position map, rep candidates for slots
-    0..3/17/18/4..21, chain depth budget, class length/distance limits) with
-    matcher state snapshot/restore for candidate trials, length/dist/class
-    encoders, context-aware LZ token event encoding for types 0 and 12..15
-    (position-context rows/masks), and special chunk loops for types 1..7
-    (per-state match guards/phase-alignment truncation, special/literal/
-    match outcomes, aux->row stride).
+    snapshot/restore and raw rollback, hash-chain matchfinder (3-byte hash
+    chain + 2-byte latest-position map, strictly increasing candidate list
+    with prefix/prune checks and class length/distance limits, rep candidates
+    for slots 0..3/17/18/4..21) with matcher state snapshot/restore for
+    candidate trials, length/dist/class encoders, context-aware LZ token
+    event encoding for types 0 and 12..15 (position-context rows/masks), and
+    special chunk loops for types 1..7 (per-state match guards/phase-
+    alignment truncation, special/literal/match outcomes, aux->row stride).
+    LZ token loops call `lolz_enc_parser_choose`; special loops keep the
+    guarded greedy matchfinder.
   - `lolz_enc_models.c/.h` — forward encoders for DXT1/3/5 special states
     0..4 (DXT5 alpha endpoints dmY 0..4 with adaptive selector, alpha index
     bits, colour endpoints dmX 0..3 with adaptive selector, colour index
@@ -63,23 +77,27 @@ it into the link.
     code table low bits, adaptive selectors); reuses decoder-identical cost
     helpers to update non-selected models during adaptive selection.
   - `lolz_enc_stream.c/.h` — block/chunk partition (`blockbyte` in 2 MiB
-    units, internal chunk cap 2 MiB), practical per-chunk detector (raw lag
-    smoothness, positional periodicity/o1, DXT block endpoint smoothness /
-    DDS signature), conservative candidate trial selection (snapshot/restore
-    of models + matcher; special candidate must beat type-0/raw stored cost
-    by a margin), per-chunk coded/raw fallback decision, settings header
-    emission (`dmX`/`dmY`/`gm`/`cm`/`mtt`/dict/blockbyte), `mtt0`
+    units, internal per-level chunk cap), practical per-chunk detector (raw
+    lag smoothness, positional periodicity/o1, DXT block endpoint smoothness
+    / DDS signature), conservative candidate trial selection (snapshot/
+    restore of models + matcher; special candidate must beat type-0/raw
+    stored cost by a margin), per-chunk coded/raw fallback decision,
+    whole-stream `auto` selection (captures the greedy and optimal complete
+    streams in memory; returns the smaller one and skips the optimal run if
+    greedy falls back to raw for every chunk, or for empty input), settings
+    header emission (`dmX`/`dmY`/`gm`/`cm`/`mtt`/dict/blockbyte), `mtt0`
     shared-stream records and `mtt1` independent-block framing, end-marker
-    chunk header, H stream flush, record capacity `A16`, sink output and
-    progress stages.
+    chunk header, H stream flush, record capacity `A16`, raw/chunk counters,
+    sink output and progress stages.
   - `loly_enc.c` — `loly_encode`: ABI validation (unchanged ranges/errors),
-    input loading via `lolz_common`, level/option resolution (detect on
+    input loading via `lolz_common`, level/option resolution (parser mode,
+    chain depth, chunk cap, tt paths, oh/os, fba/fbb long-skip, detect on
     unless `--detect=off`, special-model defaults `gm=2`, `dmX=0`, `dmY=0`),
     internal verification env hooks (`LOLY_ENC_FORCE_TYPE`, `FORCE_AUX`,
     `GM`, `DMX`, `DMY`, `MATCH_MIN`, `NO_LZ`, `NO_RAW_FALLBACK`,
-    `CHUNK_MAX`), progress/cancel, stats (`input_bytes`, encoded
-    `output_bytes`, `blocks` = records/blocks, `elapsed_us`), sink callbacks
-    and error mapping.
+    `CHUNK_MAX`, `PARSER`, `CHAIN`, `MATCH_LENS`), progress/cancel, stats
+    (`input_bytes`, encoded `output_bytes`, `blocks` = records/blocks,
+    `elapsed_us`), sink callbacks and error mapping.
 
 ### Encoder algorithm mapping
 
@@ -100,6 +118,38 @@ weight updates, adaptive selectors in `predictor_state`/`b50+0xe5fe4`) are
 produced by `lolz_enc_models.c`; non-selected records during adaptive
 selection use decoder-identical cost helpers on `b70`/`b78`, and raw catch-up
 (`gm` Y bit) runs the same skipped-pixel costs.
+
+Token selection (Wave 8) uses the exact pre-update price model in
+`lolz_enc_parser.c`: binary outcomes and nibble/length/distance symbols are
+priced from the live `b50`/`b58` model buffers with `PRICE_TABLE[8192]`
+(14-bit binary `freq>>1`, 15-bit CDF `width>>2`, cm=1 mixed A/B weight
+threshold interpolation, raw low bits `bits<<12`) without mutating the models.
+Prices cover literal outcomes/nibbles, new-match classes 1/2/3, rep classes
+4..10/12..15, length codes, distance slots/tails and rep history lengths;
+ctx terms generalise the type-0 formulas to o1 (12..15) and 0x3e ctx rows.
+The DP parser is a receding-horizon forward DP: each slice starts with a
+`soft = min(hard, 1<<os)` row horizon (`hard = min(chunk_remaining, 1<<oh)`),
+keeps up to `tt = parser-paths` arrivals per row sorted by cumulative price,
+extends the horizon when an insertion lands past it, propagates `lit_state`
+and the exact 22-word history MTF (including `hist[21]=max(ctx_mask,7)`), and
+backtracks predecessor links from the cheapest arrival in the endpoint row.
+New-match candidates come from the strictly-increasing candidate list at each
+position; rep candidates scan the 22 slots in decoder MTF order.  Long matches
+of length `>= max(effective fba, fbb)` jump straight to their destination row
+(shortcut approximating the original big-match path; `0` disables).  Nodes
+live in a stable numbered arena (realloc-safe), rows are capped at 1,048,576
+entries (clamping effective `tt` by `hard`), the node arena at 524,288 nodes,
+and each plan has a 20M-transition work cap; hitting a guard ends the slice at
+the current reachable row so a valid token path is always returned.  Greedy
+uses the candidate list directly (2-byte class-1 candidate, chain candidates
+with class encodability limits, rep slots ties prefer rep/smaller index);
+lazy is greedy with a one-step `pos+1` length comparison.  `auto` (default
+levels 3..5) runs the encoder twice at stream level with parser mode greedy and
+optimal, captures both complete streams and emits the smaller one; it skips
+the optimal run when greedy falls back to raw for every chunk (or empty input),
+so it cannot regress against the greedy stream.  Internal verification hooks
+`LOLY_ENC_PARSER` (0..3), `LOLY_ENC_CHAIN` (1..1024) and
+`LOLY_ENC_MATCH_LENS=short` force parser experiments without CLI changes.
 
 Raw fallback restores the full snapshot (`b50`, `b58`, `b70`, `b78`, `hist`,
 `lit_state`, `ctx_mask`, `predictor_state`, `raw_last`) and advances
@@ -141,85 +191,101 @@ effective parameters are resolved there:
 
 | option | mapping in the encoder |
 |---|---|
-| `--level=N` (default 3) | preset dict/block/parser paths from `docs/CLI.md` (1:16M/16M/1/ldmf off; 2:32M/32M/2/off; 3:64M/32M/4/on; 4:256M/64M/8/on/parser1; 5:1024M/128M/16/on/parser2) |
+| `--level=N` (default 3) | preset `dict`/`block size`/`chunk cap`/`parser mode`/`max_chain`/`parser_paths`/ldmf/ldmf_parser: 1:16M/16M/256K/greedy/64/1/off/0; 2:32M/32M/512K/lazy/80/2/off/0; 3:64M/32M/2M/auto/64/4/on/0; 4:256M/64M/2M/auto/128/8/on/1; 5:1024M/128M/2M/auto/192/16/on/2 |
 | `--dict=SIZE` | caps dictionary units: `min(ceil(len/16M), floor(SIZE/16M))`, clamped 1..127 (header dict field; ring is lazy-paged) |
 | `--block-size=SIZE` | caps block units: `min(ceil(len/2M), floor(SIZE/2M))`, clamped 1..255; `blockbyte=units-1` |
-| `--parser-paths=N` | greedy matchfinder hash-chain depth `clamp(N*16, 8, 1024)` (level 3 default 4 -> 64) |
-| `--lmode=0\|1` | 0 = `mtt0` shared stream (one record per block, shared models/H); 1 = `mtt1` independent blocks (fresh state/matcher/header/H per block) |
-| internal | chunk split cap 2 MiB; raw fallback always enabled; cm=1 from CLI |
-| `--detect=on\|off` | on (default/`LOLY_AUTO`) = per-chunk detector + conservative candidate trials (types 0, 1..7, 12..15); off = type-0/raw only |
+| `--parser-paths=N` | optimal-parser DP arrivals per position (`-tt`), 1..256; used by optimal/auto (not by greedy/lazy); effective value is further capped by the row memory budget (~255 at default oh 12, 63 at oh 14, 256 at oh 8) |
+| `--oh=N` | hard lookahead exponent 8..14 for the optimal DP (`1<<oh` bytes); no effect on greedy/lazy levels |
+| `--os=N` | soft slice exponent 0..oh (`1<<os` bytes; 0 => 1); no effect on greedy/lazy levels |
+| `--fba=N` / `--fbb=N` | long-match jump threshold `max(effective fba, fbb)` for optimal DP; when only `--fbb` is given effective fba is 0 (the switches clear each other); 0 disables; default fba 256, fbb 0; no effect on greedy/lazy |
+| `--lmode=0\|1` | 0 = `mtt0` shared stream (one record per block, shared models/H); 1 = `mtt1` independent blocks (fresh state/matcher/header/H per block); both work with greedy/lazy/optimal and whole-stream auto |
+| internal | raw fallback always enabled; cm=1 from CLI; chunk cap from level preset (`LOLY_ENC_CHUNK_MAX` overrides) |
+| `--detect=on\|off` | on (default/`LOLY_AUTO`) = per-chunk detector + conservative candidate trials (types 0, 1..7, 12..15); off = type-0/raw only; optimal parser applies to type-0, o1 (12..15) and 0x3e LZ token loops, special types 1..7 keep the guarded greedy matchfinder |
 | special defaults | `gm=2`, `dmX=0`, `dmY=0`; settings header reflects them; internal `LOLY_ENC_GM/DMX/DMY/...` hooks override for verification |
-| `--threads`, `--ldmf*`, `--oh`, `--os`, `--fba`, `--fbb` | validated and accepted; single worker, ldmf off (no blob); oh/os/fba/fbb currently accepted without modeling effect |
+| `--threads`, `--ldmf*` | validated and accepted; single worker, ldmf off (no blob), still no modeling effect |
 
 The internal stream encoder `lolz_enc_stream_encode` accepts `cm=0` as well;
 the CLI has no `--cm` switch so it always asks for cm=1.  The cm=0 path was
 validated with a direct ABI harness on small/zero/random/4 MiB streams and
 decoded byte-exact by loly, refdec and the original oracle.
 
-### Measured results (Wave 7, 2026-12-21)
+### Measured results (Wave 8, 2026-12-21)
 
 Corpus harness `tests/encode/run_encode_diff.sh` (all three decoders: loly,
 Python refdec and original Wine oracle):
 
-- `--quick` (20 cases, with oracle): **20/20 PASS**, 0 WARN, 0 FAIL;
-  aggregate 1,663,121 B -> 1,180,629 B, ratio **0.7099** (Wave 6 type-0
-  baseline ratio 0.7787 / 1,295,047 B).  Quick fixture stream sizes now:
-  dxt1 1458 (was 6015), dxt5 1115 (was 3234), raw16 435 (was 21145),
-  raw32 643 (was 40316), gen_dxt 2198 (was 2271; original oracle pack 2440),
-  gen_raw 8233 (was 55519), mixed 16167, text 17777, random 65566 unchanged.
-- Full default (`--no-oracle`, 71 cases): **71/71 PASS**, 0 WARN, 0 FAIL;
-  aggregate 8,512,437 B -> 1,579,987 B, ratio **0.1856** (baseline 1,831,678
-  B / 0.2152; ~13.7% smaller aggregate).  Detect-off run on the same 71-case
-  corpus reproduces the baseline byte sizes exactly (ratio 0.2152).
-- Level presets 1..5 on `--quick --no-oracle --no-refdec`: 20/20 PASS each;
-  aggregate ratio improves monotonically 0.7107, 0.7103, 0.7099, 0.7097,
-  0.7097 (stream bytes 1,182,006 / 1,181,240 / 1,180,629 / 1,180,331 /
-  1,180,252).  `--lmode=1` quick and special mtt1 streams pass all decoders
-  including oracle.
-- Special-model forced matrix (internal env hooks, `--detect=off`,
-  `loly x` + Python refdec): 53/53 exact-size matches against WP20 Python
-  prototype for types 0, 12..15, raw 1..4 x gm 0..5 (24), DXT1 dmX 0..3,
-  DXT5 dmX 0..3 x dmY 0..4 (20); plus DXT3 type 6, aux hints, raw fallback,
-  chunked special/raw/special rollback and 148 no-raw-fallback arbitrary-data
-  fuzz cases all encode/decode exact.  Selected oracle spot checks (DXT1/3/5,
-  DDS, raw 8/16/24/32, gm/dm/aux variants, mixed multi-chunk rollback, empty,
-  zero, mtt1, multi-block 2 MiB): all exact.
+- `--quick` (20 cases, with all three decoders incl. oracle): **20/20 PASS**,
+  0 WARN, 0 FAIL; aggregate 1,663,121 B -> **1,178,894 B**, ratio **0.7088**
+  (Wave 7 baseline 1,180,629 B / 0.7099; -1,735 B).  Quick fixture stream
+  sizes: dxt1 1458, dxt5 1115, raw16 435, raw32 643, gen_dxt 2198,
+  gen_raw 8233, mixed 15803 (was 16167), text 16555 (was 17777), random
+  65566, gen_random_1m 1048606 unchanged.
+- `--no-oracle` full 71-case corpus: **71/71 PASS**, 0 WARN, 0 FAIL;
+  aggregate 8,512,437 B -> **1,577,989 B**, ratio **0.1854** (Wave 7
+  baseline 1,579,987 B / 0.1856; -1,998 B).  Per-case comparison against the
+  previous build showed **0 regressions** and improvements on 8 cases
+  (text64k -1222, mixed64k -364, text16k -185, gen_mixed_64k -149, elf16k
+  -34, exe16k -34, gen_dxt_4k -9, gen_mixed_64 -1).  The auto selector picks
+  the smaller complete greedy/optimal stream, so it never grows a stream
+  beyond greedy.
+- Content-group ratios (full 71-case corpus, before -> after): text 23,772 ->
+  22,365 B (-5.92%), executable 2,797 -> 2,729 B (-2.43%), mixed 304,398 ->
+  303,884 B (-0.17%), DXT 10,061 -> 10,052 B (-0.09%); structured 3,851,
+  raw 32,727, random 1,200,442, zero 1,014, repeated 855 and onebyte 47
+  unchanged.  On the WP22 1 MiB benchmark inputs: text_1m 18,166 -> 16,980 B
+  (-6.53%, 0.47 s incl. CLI verification), mixed_1m 16,510 -> 16,431 B
+  (-0.48%, 0.33 s).  Harness-generated 1 MiB cases (zero 368, generated text
+  493, random 1,048,606, repeated 445, mixed 268,464, dxt 2,573, raw 16,058)
+  are unchanged because baseline/auto already select the same greedy/special
+  path or the stream is already minimal.
+- Level presets 1..5 on `--quick --no-oracle`: **20/20 PASS** each; aggregate
+  ratios improve monotonically 0.7099, 0.7097, 0.7088, 0.7087, 0.7087
+  (stream bytes 1,180,635 / 1,180,238 / 1,178,894 / 1,178,735 / 1,178,637;
+  previous level ratios 0.7107/0.7103/0.7099/0.7097/0.7097).  `--lmode=1`
+  spot cases and multi-block `mtt0`/`mtt1` streams (3 MiB, 2 MiB blocks)
+  decode byte-exact by loly, refdec and the original oracle.  `--detect=off`
+  quick spot cases decode byte-exact by loly/refdec (type-0 optimal path).
+- Option effects validated on `text_64k`/`zero_64k`/`repetitive`/`mixed_64k`
+  (sizes in bytes): `--parser-paths` 1/2/4/8/16 -> 16553/16536/16555/16531/
+  16541; `--os` 0/4/8/12 -> 16541/16601/16555/16613; `--oh` 8/10/12/14
+  (with os 6) -> 16725/16583/16553/16703; `--fba` 0/64/256 on pure optimal
+  `mixed_64k` 15798/15803/15803 and `zero_64k` 77/83/83 (0 disables the
+  long-match jump and is slower: ~1.0 s vs 0.05 s on zero_64k);
+  out-of-range `--oh`/`--os` still exit 2.  `--threads` and `--ldmf*` remain
+  validated no-ops (single worker, ldmf off).
+- Price model validation: C vs Python `PriceModel` on 200,000 random cases
+  per cm mode (cm=0/1, literals/new/rep, raw low bits) -> **0 mismatches**;
+  C price vs actual C encoder event sums (`PRICE_TABLE` / `bits<<12`) on 3,000
+  random tokens per cm x ctx pair, ctx in {0,1,8,15,22,29} -> **0 mismatches**.
+  ASan+UBSan harness over 6 fixtures x levels 1/2/3/5: clean, all decode exact.
+  Forced o1 types 12..15 with level-3 auto encode/decode exact by loly and
+  refdec; type-12 text_64k oracle unpack OK.  Oracle spot checks: the 20-case
+  quick suite (text, mixed, DXT/raw, empty incl. empty 0-byte output), plus
+  multi-block `mtt0` (17,614 B) and `mtt1` (34,278 B) 3 MiB streams all
+  decode byte-exact through `tools/oracle/oracle.sh unpack`.
 - Decoder regression: `tests/run_diff.sh -- tests/decoders/loly.sh`
-  **112/112 passed**; `make check` **133 checks passed**; clean build zero
-  warnings.
+  **112/112 passed**; `make check` **133 checks passed**; clean `make`
+  zero warnings.
 
 ### Remaining encoder work
 
-1. Optimal parser / price-based token selection (`-tt/-oh/-os/-fba/-fbb/-ac/-x/-mc`);
-   current parser is greedy hash-chain, and special chunks use WP20's guard
-   heuristics (DXT/raw match min-length plus phase alignment) rather than the
-   original optimal parser.  This keeps committed DXT ratios close but leaves
-   cases like `gen_dxt_64k` where o1/type-0 beats DXT special models.
-2. Finer detector/segmentation and width hints: current selector is per-chunk
-   (chunk cap 2 MiB), uses aux=0 and simple statistical metrics; mixed content
-   inside one chunk is not segmented into per-region types, and raw/DXT width
-   hints are not auto-estimated.
-3. ldmf encoder (blob generation/descriptor VM, long-distance match
-   dedupe/sort); stream is always ldmf=0.
-4. Multithreading / multi-stream `mtt0` (`mt>1`), `--threads` worker pool;
-   currently single worker, `mt=1`.
-5. Model tuning `--oh/--os`, class 0/11 (rolz), `-lm` extra literal models;
-   dmX/dmY defaults are fixed record 0 (adaptive selectors implemented but
-   not used by default); original decoder has rare adaptive-dmY edge failures
-   on DXT3-like data.
-
-### Remaining encoder work
-
-1. Detection classifier and special model encoders (DXT1/3/5 states 0..4,
-   raw8/16/24/32 states 5..8, chunk types 1..8, aux widths, `dmXY`/`gmXY`).
+1. Finer detector/segmentation and width hints: current selector is
+   per-chunk (chunk cap from level preset, 256K..2M), uses aux=0 and simple
+   statistical metrics; mixed content inside one chunk is not segmented into
+   per-region types, and raw/DXT width hints are not auto-estimated.  Special
+   chunks (DXT/raw types 1..7) still use guarded greedy matching rather than
+   price-based optimal parsing; `gen_dxt_64k` remains a case where o1/type-0
+   can beat DXT special models.
 2. ldmf encoder (blob generation/descriptor VM, long-distance match
-   dedupe/sort); stream is always ldmf=0.
-3. Optimal parser / price-based token selection (`-tt/-oh/-os/-fba/-fbb/-ac/-x/-mc`);
-   current parser is greedy hash-chain.
-4. Multithreading / multi-stream `mtt0` (`mt>1`), `--threads` worker pool;
+   dedupe/sort); stream is always ldmf=0 and `--ldmf*` are validated no-ops.
+3. Multithreading / multi-stream `mtt0` (`mt>1`), `--threads` worker pool;
    currently single worker, `mt=1`.
-5. Model tuning `--oh/--os`, class 0/11 (rolz), `-lm` extra literal models;
-   settings model parameters stay at defaults.
+4. Parser/model tuning beyond the exposed knobs: class 0 (len-1 rep0) and
+   class 11 (rolz), `-ac/-x/-al`, `-lm` extra literal models, model context
+   fields (`-bm/-bc/-bll/-blr/-blo`) exposed only as fixed defaults, and
+   further optimal-DP improvements (within-slice price updates, exact
+   fba/fbb big-match rollback, special-model DP prices).
+5. Legacy compatibility CLI/CLS bridge (separate layer, not started).
 
 ## Proposed module split (original plan, for reference)
 

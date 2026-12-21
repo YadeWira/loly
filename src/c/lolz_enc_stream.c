@@ -2,6 +2,7 @@
  * blocks/chunks, raw fallback and chunk-header H stream. */
 #include "lolz_enc_stream.h"
 #include "lolz_enc_lz.h"
+#include "lolz_enc_parser.h"
 #include "lolz_enc_rans.h"
 
 #include <stdlib.h>
@@ -15,6 +16,11 @@ typedef struct enc_buf {
     size_t cap;
     int failed;
 } enc_buf;
+
+typedef struct enc_run_stats {
+    uint64_t chunks;
+    uint64_t raw_chunks;
+} enc_run_stats;
 
 static void buf_init(enc_buf *b)
 {
@@ -407,7 +413,7 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
                             lolz_enc_evvec *chunk_ev, lolz_enc_evvec *hdr_ev,
                             lolz_enc_hdr_state *hs, const uint8_t *sdata,
                             uint32_t clen, const lolz_enc_cfg *cfg,
-                            lolz_ctx *c)
+                            enc_run_stats *rs, lolz_ctx *c)
 {
     enc_cand cands[8];
     int ncand;
@@ -483,6 +489,10 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
             return fail_buf(c, rec, "record allocation failed");
         }
         (void)enc_write_ring_bytes(st, sdata, clen);
+        if (rs != NULL) {
+            rs->chunks++;
+            rs->raw_chunks++;
+        }
         return 1;
     }
     lolz_enc_evvec_reset(chunk_ev);
@@ -520,6 +530,9 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
                 free(payload);
                 return fail_buf(c, rec, "record allocation failed");
             }
+            if (rs != NULL) {
+                rs->raw_chunks++;
+            }
         } else {
             lolz_enc_hdr_chunk(hdr_ev, hs, (uint8_t)best_type, clen,
                                (uint32_t)plen, best_aux);
@@ -534,6 +547,9 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
             }
         }
         free(payload);
+    }
+    if (rs != NULL) {
+        rs->chunks++;
     }
     return 1;
 }
@@ -569,7 +585,7 @@ static int emit_u32_bytes(lolz_ctx *c, uint32_t v)
 
 static int encode_mtt0(const uint8_t *input, size_t len,
                        const lolz_enc_cfg *cfg, lolz_ctx *c,
-                       uint64_t *blocks_out)
+                       uint64_t *blocks_out, enc_run_stats *rs)
 {
     lolz_enc_state st;
     lolz_enc_snap snap;
@@ -613,6 +629,10 @@ static int encode_mtt0(const uint8_t *input, size_t len,
                                cfg->max_chain, cfg->no_lz, st.hist, c)) {
         goto done;
     }
+    (void)lolz_enc_parser_init(&m, cfg->parser_mode, cfg->parser_paths,
+                               cfg->parser_oh, cfg->parser_os,
+                               cfg->parser_long_skip,
+                               cfg->parser_short_lens);
     if (!lolz_enc_msnap_init(&msnap, &m, c)) {
         goto done;
     }
@@ -640,7 +660,7 @@ static int encode_mtt0(const uint8_t *input, size_t len,
             m.chunk_end = abs_off + (size_t)clen;
             if (!encode_one_chunk(&rec, &st, &m, &snap, &msnap, &chunk_ev,
                                   &hdr_ev, &hs, input + abs_off, clen, cfg,
-                                  c)) {
+                                  rs, c)) {
                 buf_free(&rec);
                 goto done;
             }
@@ -731,7 +751,7 @@ typedef struct mtt1_block {
 
 static int encode_mtt1(const uint8_t *input, size_t len,
                        const lolz_enc_cfg *cfg, lolz_ctx *c,
-                       uint64_t *blocks_out)
+                       uint64_t *blocks_out, enc_run_stats *rs)
 {
     uint64_t block_target = ((uint64_t)cfg->blockbyte + 1u) * ENC_TWO_MIB;
     uint64_t off;
@@ -800,6 +820,10 @@ static int encode_mtt1(const uint8_t *input, size_t len,
             buf_free(&rec);
             goto done;
         }
+        (void)lolz_enc_parser_init(&m, cfg->parser_mode, cfg->parser_paths,
+                                   cfg->parser_oh, cfg->parser_os,
+                                   cfg->parser_long_skip,
+                                   cfg->parser_short_lens);
         if (!lolz_enc_msnap_init(&msnap, &m, c)) {
             lolz_enc_matcher_free(&m);
             lolz_enc_state_free(&st);
@@ -814,7 +838,8 @@ static int encode_mtt1(const uint8_t *input, size_t len,
             m.chunk_start = pos;
             m.chunk_end = pos + (size_t)clen;
             if (!encode_one_chunk(&rec, &st, &m, &snap, &msnap, &chunk_ev,
-                                  &hdr_ev, &hs, bdata + pos, clen, cfg, c)) {
+                                  &hdr_ev, &hs, bdata + pos, clen, cfg, rs,
+                                  c)) {
                 chunk_ok = 0;
                 break;
             }
@@ -933,13 +958,123 @@ done:
     return ok;
 }
 
+static int encode_core(const uint8_t *input, size_t len,
+                       const lolz_enc_cfg *cfg, lolz_ctx *c,
+                       uint64_t *blocks_out, enc_run_stats *rs)
+{
+    if (cfg->lmode == 1) {
+        return encode_mtt1(input, len, cfg, c, blocks_out, rs);
+    }
+    return encode_mtt0(input, len, cfg, c, blocks_out, rs);
+}
+
+static loly_status_t capture_write(void *user_data, const loly_u8 *data,
+                                   size_t len)
+{
+    enc_buf *b = (enc_buf *)user_data;
+    if (!buf_append(b, data, len)) {
+        return LOLY_ERR_INTERNAL;
+    }
+    return LOLY_OK;
+}
+
+static int capture_run(const uint8_t *input, size_t len,
+                       const lolz_enc_cfg *cfg, lolz_ctx *c,
+                       enc_buf *out, uint64_t *blocks_out,
+                       enc_run_stats *rs)
+{
+    lolz_ctx tc;
+    int ok;
+
+    buf_init(out);
+    lolz_err_init(&tc);
+    tc.in = c->in;
+    tc.in_len = c->in_len;
+    lolz_out_init(&tc, capture_write, out, 0, 0u, c->progress,
+                  c->progress_user);
+    ok = encode_core(input, len, cfg, &tc, blocks_out, rs);
+    if (ok) {
+        ok = lolz_out_flush(&tc);
+    }
+    if (!ok) {
+        if (tc.failed) {
+            lolz_fail(c, tc.status, "%s", tc.err);
+        } else if (out->failed) {
+            lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+        } else {
+            lolz_fail(c, LOLY_ERR_INTERNAL, "encode failed");
+        }
+        buf_free(out);
+        return 0;
+    }
+    return 1;
+}
+
 int lolz_enc_stream_encode(const uint8_t *input, size_t len,
                            const lolz_enc_cfg *cfg, lolz_ctx *c,
                            uint64_t *blocks_out)
 {
     *blocks_out = 0u;
-    if (cfg->lmode == 1) {
-        return encode_mtt1(input, len, cfg, c, blocks_out);
+    if (cfg->parser_mode != LOLZ_ENC_PARSER_AUTO) {
+        enc_run_stats rs;
+        rs.chunks = 0u;
+        rs.raw_chunks = 0u;
+        return encode_core(input, len, cfg, c, blocks_out, &rs);
     }
-    return encode_mtt0(input, len, cfg, c, blocks_out);
+    {
+        lolz_enc_cfg cg = *cfg;
+        lolz_enc_cfg co = *cfg;
+        enc_buf out_g;
+        enc_buf out_o;
+        enc_run_stats rs_g;
+        enc_run_stats rs_o;
+        uint64_t blocks_g = 0u;
+        uint64_t blocks_o = 0u;
+        const enc_buf *win;
+        uint64_t win_blocks;
+
+        cg.parser_mode = LOLZ_ENC_PARSER_GREEDY;
+        co.parser_mode = LOLZ_ENC_PARSER_OPTIMAL;
+        rs_g.chunks = 0u;
+        rs_g.raw_chunks = 0u;
+        rs_o.chunks = 0u;
+        rs_o.raw_chunks = 0u;
+        if (!capture_run(input, len, &cg, c, &out_g, &blocks_g, &rs_g)) {
+            return 0;
+        }
+        if (len == 0u ||
+            (rs_g.chunks > 0u && rs_g.raw_chunks == rs_g.chunks)) {
+            /* Greedy already fell back to raw for every chunk: skip the
+             * expensive optimal parse (identical-or-worse guard). */
+            if (!lolz_progress(c, LOLY_STAGE_OUTPUT) ||
+                !lolz_out_bytes(c, out_g.p, out_g.len)) {
+                buf_free(&out_g);
+                return 0;
+            }
+            *blocks_out = blocks_g;
+            buf_free(&out_g);
+            return 1;
+        }
+        if (!capture_run(input, len, &co, c, &out_o, &blocks_o, &rs_o)) {
+            buf_free(&out_g);
+            return 0;
+        }
+        if (out_o.len <= out_g.len) {
+            win = &out_o;
+            win_blocks = blocks_o;
+        } else {
+            win = &out_g;
+            win_blocks = blocks_g;
+        }
+        if (!lolz_progress(c, LOLY_STAGE_OUTPUT) ||
+            !lolz_out_bytes(c, win->p, win->len)) {
+            buf_free(&out_g);
+            buf_free(&out_o);
+            return 0;
+        }
+        *blocks_out = win_blocks;
+        buf_free(&out_g);
+        buf_free(&out_o);
+        return 1;
+    }
 }

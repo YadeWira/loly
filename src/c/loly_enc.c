@@ -29,6 +29,7 @@
  */
 #include "loly_dec.h"
 #include "lolz_common.h"
+#include "lolz_enc_parser.h"
 #include "lolz_enc_stream.h"
 
 #include <stdarg.h>
@@ -44,20 +45,36 @@
 #define ENC_TWO_MIB (2u * 1024u * 1024u)
 #define ENC_CHUNK_MAX (2u * 1024u * 1024u)
 
+#define ENC_CHUNK_LEVEL1 (256u * 1024u)
+#define ENC_CHUNK_LEVEL2 (512u * 1024u)
+
 typedef struct enc_preset {
     uint64_t dict_bytes;
     uint64_t block_bytes;
     int parser_paths;
     int ldmf;
     int ldmf_parser;
+    int parser_mode;
+    uint32_t max_chain;
+    uint32_t chunk_max;
 } enc_preset;
 
 static const enc_preset enc_presets[5] = {
-    { 16u * ENC_MIB, 16u * ENC_MIB, 1, 0, 0 },      /* level 1 */
-    { 32u * ENC_MIB, 32u * ENC_MIB, 2, 0, 0 },      /* level 2 */
-    { 64u * ENC_MIB, 32u * ENC_MIB, 4, 1, 0 },      /* level 3 */
-    { 256u * ENC_MIB, 64u * ENC_MIB, 8, 1, 1 },     /* level 4 */
-    { 1024u * ENC_MIB, 128u * ENC_MIB, 16, 1, 2 }   /* level 5 */
+    /* level 1: greedy, fast hash chain, small chunks */
+    { 16u * ENC_MIB, 16u * ENC_MIB, 1, 0, 0,
+      LOLZ_ENC_PARSER_GREEDY, 64u, ENC_CHUNK_LEVEL1 },
+    /* level 2: lazy lookahead */
+    { 32u * ENC_MIB, 32u * ENC_MIB, 2, 0, 0,
+      LOLZ_ENC_PARSER_LAZY, 80u, ENC_CHUNK_LEVEL2 },
+    /* level 3 (default): auto greedy/optimal, tt=4, chain=64 */
+    { 64u * ENC_MIB, 32u * ENC_MIB, 4, 1, 0,
+      LOLZ_ENC_PARSER_AUTO, 64u, ENC_CHUNK_MAX },
+    /* level 4: auto, tt=8, chain=128 */
+    { 256u * ENC_MIB, 64u * ENC_MIB, 8, 1, 1,
+      LOLZ_ENC_PARSER_AUTO, 128u, ENC_CHUNK_MAX },
+    /* level 5: auto, tt=16, chain=192 */
+    { 1024u * ENC_MIB, 128u * ENC_MIB, 16, 1, 2,
+      LOLZ_ENC_PARSER_AUTO, 192u, ENC_CHUNK_MAX }
 };
 
 static uint64_t enc_now_us(void)
@@ -246,9 +263,17 @@ static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
     int parser_paths = (options->parser_paths != LOLY_AUTO) ?
                            options->parser_paths : ps->parser_paths;
     int lmode = (options->lmode != LOLY_AUTO) ? options->lmode : 0;
+    int oh = (options->oh != LOLY_AUTO) ? options->oh : 12;
+    int os_exp = (options->os != LOLY_AUTO) ? options->os : 8;
+    int fba = (options->fba != LOLY_AUTO) ? options->fba :
+              ((options->fbb != LOLY_AUTO) ? 0 : 256);
+    int fbb = (options->fbb != LOLY_AUTO) ? options->fbb : 0;
+    uint32_t long_skip;
+    int parser_mode = ps->parser_mode;
+    uint32_t max_chain = ps->max_chain;
+    uint32_t chunk_max = ps->chunk_max;
     uint64_t dict_units;
     uint64_t block_units;
-    uint64_t chain;
 
     if (len == 0u) {
         dict_units = 1u;
@@ -296,18 +321,30 @@ static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
             }
         }
     }
-    chain = (uint64_t)parser_paths * 16u;
-    if (chain < 8u) {
-        chain = 8u;
+    if (os_exp > oh) {
+        os_exp = oh;
     }
-    if (chain > 1024u) {
-        chain = 1024u;
+    if (os_exp < 0) {
+        os_exp = 0;
     }
+    if (oh < 8) {
+        oh = 8;
+    }
+    if (oh > 14) {
+        oh = 14;
+    }
+    long_skip = (uint32_t)((fbb > fba) ? fbb : fba);
     cfg->cm = 1;
     cfg->dict_field = (uint32_t)dict_units;
     cfg->blockbyte = (uint32_t)(block_units - 1u);
-    cfg->max_chain = (uint32_t)chain;
-    cfg->chunk_max = ENC_CHUNK_MAX;
+    cfg->max_chain = max_chain;
+    cfg->parser_mode = parser_mode;
+    cfg->parser_paths = (uint32_t)parser_paths;
+    cfg->parser_oh = (uint32_t)oh;
+    cfg->parser_os = (uint32_t)os_exp;
+    cfg->parser_long_skip = long_skip;
+    cfg->parser_short_lens = 0;
+    cfg->chunk_max = chunk_max;
     cfg->raw_fallback = 1;
     cfg->lmode = lmode;
     cfg->detect = (options->detect == 0) ? 0 : 1;
@@ -359,6 +396,24 @@ static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
             if (cm > 0) {
                 cfg->chunk_max = (uint32_t)cm;
             }
+        }
+        v = getenv("LOLY_ENC_PARSER");
+        if (v != NULL && *v != '\0') {
+            int pm = atoi(v);
+            if (pm >= 0 && pm <= 3) {
+                cfg->parser_mode = pm;
+            }
+        }
+        v = getenv("LOLY_ENC_CHAIN");
+        if (v != NULL && *v != '\0') {
+            int ch = atoi(v);
+            if (ch >= 1 && ch <= 1024) {
+                cfg->max_chain = (uint32_t)ch;
+            }
+        }
+        v = getenv("LOLY_ENC_MATCH_LENS");
+        if (v != NULL && *v != '\0') {
+            cfg->parser_short_lens = (strcmp(v, "short") == 0) ? 1 : 0;
         }
     }
     return 1;

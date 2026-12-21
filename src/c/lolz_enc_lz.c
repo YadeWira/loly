@@ -2,6 +2,7 @@
  * token event recording (inverse of the decoder LZ core). */
 #include "lolz_enc_lz.h"
 #include "lolz_enc_models.h"
+#include "lolz_enc_parser.h"
 #include "lolz_tables.h"
 
 #include <stdlib.h>
@@ -399,6 +400,12 @@ int lolz_enc_matcher_init(lolz_enc_matcher *m, const uint8_t *data,
     m->data = data;
     m->n = n;
     m->dict_bytes = dict_bytes;
+    if (max_chain < 1u) {
+        max_chain = 1u;
+    }
+    if (max_chain > 1024u) {
+        max_chain = 1024u;
+    }
     m->max_chain = max_chain;
     m->no_lz = no_lz ? 1 : 0;
     m->hist = hist;
@@ -431,6 +438,7 @@ void lolz_enc_matcher_free(lolz_enc_matcher *m)
     if (m == NULL) {
         return;
     }
+    lolz_enc_parser_free(m);
     free(m->head3);
     free(m->head2);
     free(m->prev3);
@@ -511,13 +519,23 @@ static void matcher_insert_until(lolz_enc_matcher *m, size_t limit)
     m->inserted = i;
 }
 
-static size_t matcher_lcp(const uint8_t *data, size_t pos, size_t src,
-                          size_t maxlen)
+static size_t matcher_lcp_start(const uint8_t *data, size_t pos,
+                                size_t src, size_t maxlen, size_t start)
 {
-    size_t l = 0u;
+    size_t l = start;
     while (l + 64u <= maxlen &&
            memcmp(data + pos + l, data + src + l, 64u) == 0) {
         l += 64u;
+    }
+    while (l + 8u <= maxlen) {
+        uint64_t a;
+        uint64_t b;
+        memcpy(&a, data + pos + l, 8u);
+        memcpy(&b, data + src + l, 8u);
+        if (a != b) {
+            break;
+        }
+        l += 8u;
     }
     while (l < maxlen && data[pos + l] == data[src + l]) {
         l++;
@@ -535,13 +553,103 @@ static uint32_t bitlen64(uint64_t v)
     return n;
 }
 
+#define ENC_REP_LEN_MAX 4201u
+#define ENC_NEW_LEN_MAX 4196u
+
+static const uint8_t rep_slots[22] = {
+    0u, 1u, 2u, 3u, 17u, 18u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u,
+    12u, 13u, 14u, 15u, 16u, 19u, 20u, 21u
+};
+
+int lolz_enc_matcher_candidates(lolz_enc_matcher *m, size_t pos,
+                                uint32_t maxlen_cap, lolz_enc_cand *out,
+                                int cap)
+{
+    const uint8_t *data = m->data;
+    size_t n = m->n;
+    uint64_t win;
+    int nres = 0;
+    uint32_t bestlen = 0u;
+    int32_t cand;
+    uint32_t steps = 0u;
+
+    if (m->no_lz || cap <= 0 || maxlen_cap < 2u || n == 0u || pos >= n) {
+        return 0;
+    }
+    matcher_insert_until(m, pos);
+    win = ((uint64_t)pos < m->dict_bytes) ? (uint64_t)pos : m->dict_bytes;
+    /* 2-byte class-1 candidate (dm1 < 64). */
+    if (pos + 2u <= n) {
+        uint32_t k2 = ((uint32_t)data[pos] << 8) | (uint32_t)data[pos + 1u];
+        int32_t cand2 = m->head2[k2];
+        if (cand2 >= 0 && (size_t)cand2 < pos) {
+            uint64_t dist = (uint64_t)(pos - (size_t)cand2);
+            if (dist >= 1u && dist <= 64u && dist <= win) {
+                if (nres < cap) {
+                    out[nres].len = 2u;
+                    out[nres].dm1 = (uint32_t)(dist - 1u);
+                    nres++;
+                }
+                bestlen = 2u;
+            }
+        }
+    }
+    if (maxlen_cap < 3u || pos + 3u > n) {
+        return nres;
+    }
+    {
+        uint32_t hb = hash3(data + pos);
+        uint8_t d0 = data[pos];
+        uint8_t d1 = data[pos + 1u];
+        uint8_t d2 = data[pos + 2u];
+        cand = m->head3[hb];
+        while (cand >= 0 && steps < m->max_chain) {
+            size_t c = (size_t)cand;
+            uint64_t dist;
+            size_t l;
+
+            steps++;
+            if (c >= pos) {
+                break;
+            }
+            dist = (uint64_t)(pos - c);
+            if (dist > win) {
+                break;
+            }
+            if (data[c] != d0 || data[c + 1u] != d1 ||
+                data[c + 2u] != d2) {
+                cand = m->prev3[cand];
+                continue;
+            }
+            if (bestlen > 0u &&
+                data[pos + bestlen] != data[c + bestlen]) {
+                cand = m->prev3[cand];
+                continue;
+            }
+            l = matcher_lcp_start(data, pos, c, (size_t)maxlen_cap, 3u);
+            if (l > (size_t)bestlen) {
+                uint64_t dm1 = dist - 1u;
+                if (l >= 5u || dm1 < 524320u) {
+                    if (nres < cap) {
+                        out[nres].len = (uint32_t)l;
+                        out[nres].dm1 = (uint32_t)dm1;
+                        nres++;
+                    }
+                    bestlen = (uint32_t)l;
+                    if (l >= (size_t)maxlen_cap) {
+                        break;
+                    }
+                }
+            }
+            cand = m->prev3[cand];
+        }
+    }
+    return nres;
+}
+
 int lolz_enc_matcher_choose(lolz_enc_matcher *m, size_t rel,
                             uint32_t *len_out, uint64_t *arg_out)
 {
-    static const uint8_t rep_slots[22] = {
-        0u, 1u, 2u, 3u, 17u, 18u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u,
-        12u, 13u, 14u, 15u, 16u, 19u, 20u, 21u
-    };
     const uint8_t *data = m->data;
     size_t pos;
     size_t remaining;
@@ -552,19 +660,22 @@ int lolz_enc_matcher_choose(lolz_enc_matcher *m, size_t rel,
     uint32_t best_len = 0u;
     int best_kind = 0; /* 1 new, 2 rep */
     uint64_t best_arg = 0u;
-    uint64_t best_prio_index = 0u;
     int si;
+    lolz_enc_cand cands[LOLZ_ENC_MAX_CANDS];
+    int ncand;
+    int ci;
 
     if (m->no_lz) {
         return 0;
     }
     pos = m->chunk_start + rel;
     remaining = (m->chunk_end > pos) ? (m->chunk_end - pos) : 0u;
-    if (remaining < 2u || m->n == 0u) {
+    if (remaining < 2u || m->n == 0u || pos >= m->n) {
         return 0;
     }
     dict_bytes = (size_t)m->dict_bytes;
-    max_rep = remaining < 4201u ? remaining : 4201u;
+    max_rep = remaining < (size_t)ENC_REP_LEN_MAX ?
+                  remaining : (size_t)ENC_REP_LEN_MAX;
 
     /* Rep candidates against current live history. */
     for (si = 0; si < 22; si++) {
@@ -572,119 +683,61 @@ int lolz_enc_matcher_choose(lolz_enc_matcher *m, size_t rel,
         uint64_t dm1 = hist[idx];
         uint64_t dist = dm1 + 1u;
         size_t src;
-        size_t maxl;
+        uint32_t minl;
         size_t l;
-        if (dist < 1u || dist > (uint64_t)pos || dist > (uint64_t)dict_bytes) {
+        if (dist < 1u || dist > (uint64_t)pos ||
+            dist > (uint64_t)dict_bytes) {
             continue;
         }
         src = pos - (size_t)dist;
-        maxl = max_rep;
-        if (maxl < 2u) {
+        minl = (idx <= 3) ? 2u : 3u;
+        if (max_rep < (size_t)minl) {
             continue;
         }
-        if (data[pos] != data[src] || data[pos + 1u] != data[src + 1u]) {
+        if (data[pos] != data[src] ||
+            data[pos + 1u] != data[src + 1u]) {
             continue;
         }
-        l = matcher_lcp(data, pos, src, maxl);
-        if (l < 2u) {
+        if (minl == 3u && data[pos + 2u] != data[src + 2u]) {
             continue;
         }
-        if (l == 2u && idx > 3) {
+        l = matcher_lcp_start(data, pos, src, max_rep, (size_t)minl);
+        if (l < (size_t)minl) {
             continue;
         }
-        /* priority: longer wins, rep preferred on tie, earlier slot on tie */
         if (!have_best || l > (size_t)best_len ||
-            (l == (size_t)best_len &&
-             (best_kind != 2 || (uint64_t)idx < best_prio_index))) {
+            (l == (size_t)best_len && best_kind == 2 &&
+             (uint64_t)idx < best_arg)) {
             have_best = 1;
             best_len = (uint32_t)l;
             best_kind = 2;
             best_arg = (uint64_t)idx;
-            best_prio_index = (uint64_t)idx;
         }
     }
 
-    /* New matches via 3-byte hash chain. */
-    matcher_insert_until(m, pos);
+    /* New matches via candidate list. */
     {
-        size_t max_new = remaining < 4196u ? remaining : 4196u;
-        if (max_new >= 3u && pos + 3u <= m->n) {
-            uint32_t hb = hash3(data + pos);
-            int32_t cand = m->head3[hb];
-            uint32_t steps = 0u;
-            uint64_t win = ((uint64_t)pos < (uint64_t)dict_bytes) ?
-                               (uint64_t)pos : (uint64_t)dict_bytes;
-            uint32_t best_new_len = 0u;
-            uint64_t best_new_dm1 = 0u;
-            while (cand >= 0 && steps < m->max_chain) {
-                uint64_t dist;
-                size_t maxl;
-                size_t l;
-                int ok;
-                steps++;
-                if ((size_t)cand >= pos) {
-                    break;
-                }
-                dist = (uint64_t)(pos - (size_t)cand);
-                if (dist > win) {
-                    break;
-                }
-                maxl = max_new < remaining ? max_new : remaining;
-                l = matcher_lcp(data, pos, (size_t)cand, maxl);
-                if (l > (size_t)best_new_len) {
-                    uint64_t dm1 = dist - 1u;
-                    if (l >= 5u) {
-                        ok = 1;
-                    } else if (l == 3u || l == 4u) {
-                        ok = (dm1 < 524320u);
-                    } else {
-                        ok = 0;
-                    }
-                    if (ok) {
-                        best_new_len = (uint32_t)l;
-                        best_new_dm1 = dm1;
-                        if (l >= maxl) {
-                            break;
-                        }
-                    }
-                }
-                cand = m->prev3[cand];
+        size_t max_new = remaining < (size_t)ENC_NEW_LEN_MAX ?
+                             remaining : (size_t)ENC_NEW_LEN_MAX;
+        ncand = lolz_enc_matcher_candidates(m, pos, (uint32_t)max_new,
+                                            cands, LOLZ_ENC_MAX_CANDS);
+        for (ci = 0; ci < ncand; ci++) {
+            uint32_t L = cands[ci].len;
+            uint32_t dm1 = cands[ci].dm1;
+            int better = 0;
+            if (!have_best) {
+                better = 1;
+            } else if (L > best_len) {
+                better = 1;
+            } else if (L == best_len && best_kind == 1 &&
+                       (uint64_t)dm1 < best_arg) {
+                better = 1;
             }
-            if (best_new_len >= 3u) {
-                int better = 0;
-                if (!have_best) {
-                    better = 1;
-                } else if (best_new_len > best_len) {
-                    better = 1;
-                } else if (best_new_len == best_len) {
-                    /* rep beats new on equal length; new tie smaller dm1 */
-                    if (best_kind == 1 && best_prio_index > best_new_dm1) {
-                        better = 1;
-                    }
-                }
-                if (better) {
-                    have_best = 1;
-                    best_len = best_new_len;
-                    best_kind = 1;
-                    best_arg = best_new_dm1;
-                    best_prio_index = best_new_dm1;
-                }
-            }
-        }
-    }
-
-    /* 2-byte new match (class 1, dist <=64) only if nothing longer found. */
-    if (!have_best && remaining >= 2u && pos + 2u <= m->n) {
-        uint32_t k2 = ((uint32_t)data[pos] << 8) | (uint32_t)data[pos + 1u];
-        int32_t cand = m->head2[k2];
-        if (cand >= 0 && (size_t)cand < pos) {
-            uint64_t dist = (uint64_t)(pos - (size_t)cand);
-            if (dist >= 1u && dist <= 64u && dist <= (uint64_t)pos &&
-                dist <= (uint64_t)dict_bytes) {
+            if (better) {
                 have_best = 1;
-                best_len = 2u;
+                best_len = L;
                 best_kind = 1;
-                best_arg = dist - 1u;
+                best_arg = (uint64_t)dm1;
             }
         }
     }
@@ -1253,7 +1306,11 @@ static int encode_chunk_lz(lolz_enc_state *st, lolz_enc_matcher *m,
         src_idx = (int64_t)cur - (int64_t)st->hist[0] - 1;
         rep0s = (uint32_t)lolz_ring_read(&st->ring, src_idx);
         if (m != NULL) {
-            kind = lolz_enc_matcher_choose(m, rel, &mlen, &marg);
+            kind = lolz_enc_parser_choose(st, m, typ, rel, lit_state,
+                                          &mlen, &marg, c);
+            if (kind < 0) {
+                return 0;
+            }
         }
         if (kind == 0) {
             uint8_t byte = sdata[rel];
@@ -1517,6 +1574,9 @@ int lolz_enc_state_encode_chunk(lolz_enc_state *st, lolz_enc_matcher *m,
                                 int typ, uint32_t aux, int match_min,
                                 lolz_ctx *c)
 {
+    if (m != NULL) {
+        lolz_enc_parser_reset(m);
+    }
     if (typ >= 1 && typ <= 7) {
         return encode_chunk_special(st, m, ev, sdata, total, typ, aux,
                                     match_min, c);

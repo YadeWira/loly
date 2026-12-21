@@ -12,24 +12,30 @@ planned (§ Legacy compatibility).
 Status note: the **decoder** core is implemented (`loly_decode` and
 `loly_inspect` in `src/c/`), so `x`, `t`, `info` and `list` work on lolz
 v22c4b streams. The **encoder** is a compressing encoder (`loly_encode` in
-`src/c/`, port of `tools/ref/lolz_refenc.py` and the WP20 special-model
-prototype): type-0 o1/context chunks with literals + greedy LZ tokens (classes
-1, 2, 3, 4..10, 12..15), cm context mixing, decoder-identical forward model
-updates with backward rANS event encoding, rANS-encoded chunk-header `H`
-stream, raw type-`0x3f` fallback with full model/history rollback,
-multi-chunk blocks and `mtt0`/`mtt1` framing. With `--detect=on` (the default)
-it automatically selects between type-0, o1 position contexts (12..15), raw
-graphic models (types 1..4 / states 5..8, `gm` X/Y) and DXT1/3/5 models (types
-5..7 / states 0..4, `dmX`/`dmY`) per chunk, comparing candidate payloads
-conservatively against type-0/raw; `--detect=off` disables special chunks.
-Level presets and `--dict`, `--block-size`, `--parser-paths`, `--lmode` are
-applied (see `src/c/README.md` for the exact mapping and defaults). `--threads`,
-`--ldmf*`, `--oh/--os`, `--fba/--fbb` are validated and accepted but have no
-effect on the current single-worker, ldmf-off encoder yet. Streams are readable
-by loly, the Python reference decoder and the original decoder (validated by
-the encode harness). `selftest` checks the FreePascal safety layer and passes.
-Codec modules (`src/c/`, `src/c/README.md`) fill in behavior without changing
-this CLI.
+`src/c/`, port of `tools/ref/lolz_refenc.py`, the WP20 special-model
+prototype and the WP22 optimal-parser prototype): type-0 o1/context chunks
+with literals + LZ tokens (classes 1, 2, 3, 4..10, 12..15), cm context
+mixing, decoder-identical forward model updates with backward rANS event
+encoding, rANS-encoded chunk-header `H` stream, raw type-`0x3f` fallback with
+full model/history rollback, multi-chunk blocks and `mtt0`/`mtt1` framing.
+LZ token selection uses the exact pre-update price model with `greedy`,
+`lazy` and receding-horizon `optimal` parsers (DP arrivals `-tt`, lookahead
+`-oh/-os`, long-match jump `-fba/-fbb`) and an `auto` mode that encodes the
+greedy and optimal complete streams and keeps the smaller one (skipping the
+optimal parse when greedy falls back to raw for every chunk).
+With `--detect=on` (the default) it automatically selects between type-0, o1
+position contexts (12..15), raw graphic models (types 1..4 / states 5..8,
+`gm` X/Y) and DXT1/3/5 models (types 5..7 / states 0..4, `dmX`/`dmY`) per
+chunk, comparing candidate payloads conservatively against type-0/raw;
+`--detect=off` disables special chunks.  Level presets and `--dict`,
+`--block-size`, `--parser-paths`, `--lmode`, `--oh`, `--os`, `--fba` and
+`--fbb` are applied (see the mapping below and `src/c/README.md`).
+`--threads` and `--ldmf*` remain validated and accepted but have no effect on
+the current single-worker, ldmf-off encoder yet. Streams are readable by loly,
+the Python reference decoder and the original decoder (validated by the encode
+harness). `selftest` checks the FreePascal safety layer and passes. Codec
+modules (`src/c/`, `src/c/README.md`) fill in behavior without changing this
+CLI.
 
 ## Build and run
 
@@ -146,7 +152,7 @@ again by the C codec core:
 | `--dict=SIZE` | `-d<MB>` | 16M..2032M | 64M |
 | `--block-size=SIZE` | `-mtb<MB>` | 2M..512M | 32M |
 | `--lmode=0\|1` | `-mtt<0/1>` | 0 = interleaved blocks, 1 = independent blocks | 0 |
-| `--parser-paths=N` | `-tt<N>` | 1..256 | 4 |
+| `--parser-paths=N` | `-tt<N>` | 1..256 | 4 (level preset) |
 | `--ldmf=on\|off` | `-ldmf<0/1>` | `on`/`off` (also `1`/`0`) | on |
 | `--ldmf-min-len=N` | `-ldl<N>` | 5..12 | 8 |
 | `--ldmf-memory=N` | `-ldc<N>` | 0..9 | 1 |
@@ -160,19 +166,48 @@ again by the C codec core:
 Preset levels (`--level=N`; encoder parameter fields left unset use the
 preset value, then explicit options override it):
 
-| level | dict | block-size | parser-paths | ldmf | ldmf-parser |
-|---:|---|---|---|---|---|
-| 1 | 16M | 16M | 1 | off | 0 |
-| 2 | 32M | 32M | 2 | off | 0 |
-| 3 (default) | 64M | 32M | 4 | on | 0 |
-| 4 | 256M | 64M | 8 | on | 1 |
-| 5 | 1024M | 128M | 16 | on | 2 |
+| level | dict | block-size | chunk preset | parser | chain | parser-paths | ldmf | ldmf-parser |
+|---:|---|---|---|---|---:|---:|---|---|
+| 1 | 16M | 16M | 256K | greedy | 64 | 1 | off | 0 |
+| 2 | 32M | 32M | 512K | lazy | 80 | 2 | off | 0 |
+| 3 (default) | 64M | 32M | 2M | auto | 96 | 4 | on | 0 |
+| 4 | 256M | 64M | 2M | auto | 128 | 8 | on | 1 |
+| 5 | 1024M | 128M | 2M | auto | 192 | 16 | on | 2 |
 
 Other encoder parameters take the original defaults (lmode 0, ldmf-min-len
 8, ldmf-memory 1, detect on, oh 12, os 8, fba 256, fbb 0) unless given.
 `--threads` is the common switch; the CLI passes 0 (= auto) or 1..256 to the
 encoder. Encoder parameter options are only accepted for `a` (usage error 2
 on other commands).
+
+Parser/option mapping:
+
+- **`--parser-paths=N`** (`-tt`) is the number of DP arrival nodes kept per
+  position in the optimal parser (levels 3..5 and the optimal half of `auto`).
+  Greedy (level 1) and lazy (level 2) do not use DP arrivals.  The effective
+  value is capped by a memory budget (1,048,576 row entries per slice: up to
+  256 at oh 8, ~255 at the default oh 12, 63 at oh 14).
+- **`--oh=N` / `--os=N`** (`-oh`/`-os`) are the hard lookahead window
+  (`1 << oh` bytes) and soft slice (`1 << os` bytes; `0` means 1 byte) used by
+  the optimal parser; they affect optimal/auto levels and have no effect on
+  greedy/lazy levels.
+- **`--fba=N` / `--fbb=N`** (`-fba`/`-fbb`) set the long-match jump shortcut
+  threshold `max(effective fba, fbb)` for the optimal DP (when only `--fbb`
+  is given, effective `fba` is 0 because the switches clear each other;
+  `0` disables the shortcut).  Default `fba` 256, `fbb` 0.  The shortcut
+  affects optimal/auto; greedy/lazy are unaffected.
+- **`--lmode=0|1`** selects `mtt0` shared-stream blocks (0) or independent
+  `mtt1` blocks (1); both work with all parser modes and `auto` compares the
+  complete stream in the selected layout.
+- **`--detect=on|off`** enables per-chunk special-model detection (default)
+  or restricts chunks to type-0/raw.  The optimal parser applies to type-0,
+  o1 (12..15) and detect-off pseudo-type-0x3e LZ chunks; special-model
+  chunks (types 1..7) keep their guarded matchfinder path.  `auto` compares
+  the complete greedy and optimal streams and never grows beyond the greedy
+  stream; if greedy falls back to raw for every chunk the optimal run is
+  skipped for speed.
+- **`--threads` and `--ldmf*`** are validated and accepted but remain no-ops
+  for the current single-worker, ldmf-off encoder (stream is ldmf=0, mt=1).
 
 ## Output safety and lifecycle
 
