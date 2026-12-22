@@ -68,7 +68,7 @@ FPC_UNITS := $(wildcard $(FPC_SRC)/*.pas)
 C_FILES   := $(filter-out $(C_SRC)/loly_dec_only.c,$(wildcard $(C_SRC)/*.c))
 # Decoder-only build: decoder modules + the tiny loly_encode stub.
 C_DEC_ONLY_FILES := $(addprefix $(C_SRC)/, \
-  loly_dec.c loly_dec_only.c \
+  loly_dec.c loly_dec_only.c lolz_sha256.c \
   lolz_common.c lolz_framing.c lolz_ldmf.c lolz_lz.c lolz_models.c \
   lolz_rans.c lolz_tables.c)
 C_HEADERS := $(wildcard $(C_SRC)/*.h)
@@ -454,7 +454,19 @@ $(EXAMPLES_BIN): examples/loly_c_api_demo.c $(C_SRC)/loly.h $(C_SRC)/loly_dec.h 
 	@test -d "$(@D)" || mkdir -p "$(@D)"
 	$(CC) -std=c99 -O2 -g $(C_WARN) -Isrc/c examples/loly_c_api_demo.c $(LIB_ARCHIVE) -o $@
 
-check: all examples $(LIB_ARCHIVE) $(LIB_DEC_ARCHIVE)
+# Test program for the SHA-256 unit (hashes files in random-sized pieces).
+# It links the library's object: $(OBJ_DIR) is filled by the `release`
+# sub-make, so depending on it here would compile it twice at once under -j.
+SHA_KAT_DIR := $(BUILD)/test-sha256
+SHA_KAT_BIN := $(SHA_KAT_DIR)/sha256_kat
+
+$(SHA_KAT_BIN): tests/sha256/sha256_kat.lpr $(FPC_SRC)/loly_sha256.pas $(LIB_OBJ_DIR)/lolz_sha256.o
+	@test -d "$(@D)" || mkdir -p "$(@D)"
+	$(FPC) $(FPCFLAGS) -Fu$(FPC_SRC) -FU$(SHA_KAT_DIR) -FE$(SHA_KAT_DIR) \
+	  -o$@ -k$(LIB_OBJ_DIR)/lolz_sha256.o tests/sha256/sha256_kat.lpr
+
+check: all examples $(LIB_ARCHIVE) $(LIB_DEC_ARCHIVE) $(SHA_KAT_BIN)
+	tests/sha256/sha256_smoke.sh $(SHA_KAT_BIN)
 	tests/cli/cli_smoke.sh
 	tests/cli/container_smoke.sh
 	tests/cli/srep_smoke.sh

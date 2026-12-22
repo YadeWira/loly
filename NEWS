@@ -23,6 +23,10 @@ No change to the stream or container formats or to compression. If you come from
 * `loly` short options: `-1`..`-5`, `-d`, `-b`, `-s`, `-m`, `-i`, `-x`, `-D` as
   aliases of `--level`, `--dict`, `--block-size`, `--split`, `--metadata`,
   `--include`, `--exclude` and `--output-dir`.
+* SHA-256 of container entries and manifests rewritten in C: much less CPU spent
+  hashing when extracting and testing containers (13 % to about 50 % less total
+  CPU time, depending on the data); SHA instructions are used on Linux x86-64
+  when available. Digests and container bytes are unchanged.
 
 0.5.1 (2026-12-22) — Windows XP x86 decoder, non-ASCII names on Windows
 -----------------------------------------------------------------------

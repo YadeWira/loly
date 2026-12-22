@@ -51,6 +51,10 @@ and timing code: POSIX pthreads/`clock_gettime`/`sysconf` on Unix,
   - `loly_dec.c` — ABI orchestration: `mtt0`/`mtt1` framing, round-robin record
     order, inspect header fields, `LOLY_DEC_F_TEST_ONLY`, stats and errors.
   - `lolz_tables.c/.h` — generated static tables (WP12; do not edit).
+  - `lolz_sha256.c/.h` — SHA-256 compression function for the container
+    digests (from FIPS 180-4, not part of the codec): portable C everywhere,
+    x86 SHA instructions on Linux x86-64 when CPUID reports them.  Buffering
+    and padding stay in `src/fpc/loly_sha256.pas`.
 - Encoder modules (Wave 6 port of `tools/ref/lolz_refenc.py`; Wave 7 adds
   special models and detection; Wave 8 adds the WP22 price model and
   greedy/lazy/optimal/auto parser; Wave 9 adds the ldmf encoder

@@ -6048,6 +6048,8 @@ begin
   Check('sha256 56-byte padding edge',
     Sha256Hex(Sha256OfString('abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq')) =
     '248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1', '56-byte');
+  Check('sha256 vectors, lengths 0..200, chunked updates', Sha256SelfTest,
+    'known answers');
 
   Check('container path accepts nested/space/unicode',
     ValidateContainerPath('nested/deep/café-ü 日本.txt', errTmp), 'safe path');

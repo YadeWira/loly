@@ -626,6 +626,12 @@ to OS glue:
 
 ## Verification: 0.5.2 (2026-12-22, Linux and real Windows VMs)
 
+SHA-256 in C (added after the extraction-limit verification): `selftest` now has
+92 checks. It passed on Linux x64, x64 debug, Linux i386, the static builds, the
+three Windows builds under Wine and the x86 decoder on real Windows XP; digests
+match `sha256sum` and containers are byte-identical to those of 0.5.1. The SHA-NI
+path (Linux x86-64) was exercised only under `qemu-x86_64 -cpu max`.
+
 Run on the 0.5.2 changes before the version number was bumped.
 
 - **Linux**: `make check` (CLI 574, container 832, srep 521 with the two real SREP
