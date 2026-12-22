@@ -13,7 +13,7 @@ uses
 
 const
   LOLY_NAME = 'loly';
-  LOLY_VERSION = '0.5.1';
+  LOLY_VERSION = '0.5.2';
   LOLY_FORMAT_NAME = 'lolz';
   LOLY_FORMAT_TAG = 'v22c4b';
   LOLY_FORMAT_NOTE = 'lolz v22c4b stream format';
@@ -27,7 +27,9 @@ const
   { Signal exits are 128 + signal number (130 SIGINT, 143 SIGTERM). }
   EXIT_SIGNAL_BASE = 128;
 
-  { Decoder default cap: 256 MiB; --max-output=0 disables the cap. }
+  { Without --max-output: x to a file or directory is limited by the free space
+    of the destination; t and stdout output are unlimited.  This fixed cap is
+    only the fallback of x when the free space cannot be queried. }
   DEFAULT_MAX_OUTPUT = QWord(256) * 1024 * 1024;
 
   { Encoder parameter ranges (mirrors docs/CLI.md and src/c/loly_dec.h). }
@@ -145,7 +147,7 @@ type
 
     Threads: Integer;        { 0 = auto }
     ThreadsGiven: Boolean;
-    MaxOutput: QWord;        { 0 = no limit }
+    MaxOutput: QWord;        { --max-output value; 0 = no limit / not given }
     MaxOutputGiven: Boolean;
     Runs: Integer;           { bench: default 3 }
     RunsGiven: Boolean;
@@ -199,7 +201,7 @@ begin
   o.Inputs := nil;
   o.InputCount := 0;
   o.Threads := 1;  { more threads split the dictionary: ratio cost }
-  o.MaxOutput := DEFAULT_MAX_OUTPUT;
+  o.MaxOutput := 0;  { --max-output not given: see loly_commands }
   o.Runs := 3;
   o.Progress := pmAuto;
   o.ProgressGiven := False;

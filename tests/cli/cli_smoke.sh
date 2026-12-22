@@ -166,12 +166,12 @@ expect_stdout_has "usage: loly a" "-h"
 
 run --version
 expect_rc 0 "--version"
-expect_stdout_has "loly 0.5.1" "--version"
+expect_stdout_has "loly 0.5.2" "--version"
 expect_stdout_has "lolz v22c4b" "--version"
 
 run -V
 expect_rc 0 "-V"
-expect_stdout_has "loly 0.5.1" "-V"
+expect_stdout_has "loly 0.5.2" "-V"
 
 # --- no args / usage errors ----------------------------------------------
 run
@@ -1269,6 +1269,90 @@ if command -v wine >/dev/null 2>&1 && [ -f "$WINBIN" ]; then
   # let wineserver exit before the EXIT trap removes its prefix
   WINEPREFIX="$U/wineprefix" wineserver -w 2>/dev/null || true
 fi
+
+# --- short option aliases -------------------------------------------------
+S="$WORK/short"
+mkdir -p "$S/tree" "$S/out"
+printf 'short option test data %.0s' $(seq 1 4000) >"$S/in.bin"
+cp "$S/in.bin" "$S/tree/keep.txt"; cp "$S/in.bin" "$S/tree/drop.tmp"
+for n in 1 2 3 4 5; do
+  run a -q -f -$n -o "$S/s$n.lly" "$S/in.bin"; expect_rc 0 "short -$n"
+  run a -q -f --level=$n -o "$S/l$n.lly" "$S/in.bin"
+  cmp -s "$S/s$n.lly" "$S/l$n.lly" && ok || fail "short -$n differs from --level=$n"
+done
+run a -q -f -d 32M -b 4M -o "$S/sd.lly" "$S/in.bin"; expect_rc 0 "short -d -b"
+run a -q -f --dict=32M --block-size=4M -o "$S/ld.lly" "$S/in.bin"
+cmp -s "$S/sd.lly" "$S/ld.lly" && ok || fail "short -d/-b differ from long"
+run a -q -f -s 1K -o "$S/sp.lly" "$S/in.bin"; expect_rc 0 "short -s"
+run x -q -f -D "$S/out" "$S/s3.lly"; expect_rc 0 "short -D"
+cmp -s "$S/out/s3" "$S/in.bin" && ok || fail "short -D output"
+run a -q -m full -i '*.txt' -x '*.tmp' -o "$S/c.llyc" "$S/tree"; expect_rc 0 "short -m -i -x"
+run list "$S/c.llyc"; expect_stdout_has "keep.txt" "short -i keeps"
+expect_stdout_lacks "drop.tmp" "short -x drops"
+run a -d; expect_rc 2 "short -d without value"
+run a -d64M "$S/in.bin"; expect_rc 2 "glued -d"; expect_stderr_has "write -d SIZE" "glued -d hint"
+run a -s 1 "$S/in.bin"; expect_rc 2 "short -s range"
+run a -6 "$S/in.bin"; expect_rc 2 "no level 6"
+run x -3 "$S/s3.lly"; expect_rc 2 "short level is for a"
+
+# --- default output limit (no --max-output) --------------------------------
+L="$WORK/limit"
+mkdir -p "$L"
+head -c 270000000 /dev/zero >"$L/big"   # above the old fixed 256M cap
+run a -1 -d 16M -b 2M -q -f -o "$L/big.lly" "$L/big"; expect_rc 0 "limit: add big"
+run x -q -f -o "$L/big.out" "$L/big.lly"; expect_rc 0 "x above 256M by default"
+cmp -s "$L/big" "$L/big.out" && ok || fail "x above 256M output"
+rm -f "$L/big.out"
+run t -q "$L/big.lly"; expect_rc 0 "t unlimited by default"
+if [ "$("$BIN" x -q -o - "$L/big.lly" 2>"$ERR" | wc -c)" -eq 270000000 ]; then
+  ok
+else
+  fail "x to stdout unlimited by default"
+fi
+run x --max-output=256M -o "$L/capped" "$L/big.lly"; expect_rc 1 "explicit cap still applies"
+expect_stderr_has "raise it, or use --max-output=0" "explicit cap hint"
+expect_absent "$L/capped" "explicit cap no dest"
+run t --max-output=1M "$L/big.lly"; expect_rc 1 "explicit cap on t"
+# /proc reports no filesystem size: x falls back to the fixed 256M cap.
+if [ "$(uname -s)" = Linux ] && [ -d /proc/self ]; then
+  run x -n -o /proc/loly-none "$L/big.lly"; expect_rc 1 "unknown free space fallback"
+  expect_stderr_has "the free space of /proc is unknown" "fallback message"
+  run x -n --max-output=0 -o /proc/loly-none "$L/big.lly"; expect_rc 0 "fallback overridden"
+fi
+
+# Full filesystem cases: a private 1M tmpfs, where user namespaces allow it.
+mkdir -p "$L/fs"
+head -c 700000 /dev/zero >"$L/mid"
+head -c 3000000 /dev/zero >"$L/large"
+run a -1 -q -f -o "$L/mid.lly" "$L/mid"; expect_rc 0 "limit: add mid"
+run a -1 -q -f -o "$L/large.lly" "$L/large"; expect_rc 0 "limit: add large"
+if unshare -Urm mount -t tmpfs -o size=1m tmpfs "$L/fs" 2>/dev/null; then
+  cat >"$L/fs.sh" <<'EOS'
+BIN="$1"; L="$2"; F="$L/fs"
+mount -t tmpfs -o size=1m tmpfs "$F" || exit 1
+bad() { echo "FAIL: full fs: $1" >&2; cat "$L/err" >&2; exit 1; }
+"$BIN" x -o "$F/out" "$L/large.lly" >/dev/null 2>"$L/err" && bad "large accepted"
+grep -q 'B free in .*--max-output=0' "$L/err" || bad "raw message"
+[ -z "$(ls -A "$F")" ] || bad "leftovers after refusal"
+"$BIN" x -n -o "$F/out" "$L/large.lly" >/dev/null 2>"$L/err" && bad "dry run accepted"
+"$BIN" x --max-output=0 -o "$F/out" "$L/large.lly" >/dev/null 2>"$L/err" && bad "ENOSPC"
+grep -q 'write failed' "$L/err" || bad "ENOSPC message"
+[ -z "$(ls -A "$F")" ] || bad "leftovers after ENOSPC"
+# free space is queried again for each input
+cp "$L/mid.lly" "$L/mid2.lly"
+"$BIN" x -D "$F" "$L/mid.lly" "$L/mid2.lly" >/dev/null 2>"$L/err" && bad "second input"
+grep -q 'mid2.lly: .*B free in' "$L/err" || bad "second input message"
+cmp -s "$F/mid" "$L/mid" || bad "first input"
+[ ! -e "$F/mid2" ] || bad "second input published"
+# -f needs room for the new output next to the old one
+"$BIN" x -f -o "$F/mid" "$L/mid.lly" >/dev/null 2>"$L/err" && bad "replace without room"
+cmp -s "$F/mid" "$L/mid" || bad "replaced file damaged"
+EOS
+  if unshare -Urm bash "$L/fs.sh" "$BIN" "$L"; then ok; else fail "full filesystem cases"; fi
+else
+  echo "cli_smoke: note: no user namespaces, full-filesystem cases skipped" >&2
+fi
+rm -rf "$L"
 
 # --- final report ---------------------------------------------------------
 if [ "$FAILS" -ne 0 ]; then

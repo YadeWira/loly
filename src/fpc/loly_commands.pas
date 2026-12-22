@@ -559,7 +559,8 @@ var
   st: PSinkState;
   tmpBuf: array[0..4095] of Byte;
   done, chunk, got: csize_t;
-  k, oldLen: Integer;
+  k: Integer;
+  oldLen: SizeInt;
   errMsg: string;
   off: SizeInt;
 begin
@@ -3648,6 +3649,123 @@ begin
   end;
 end;
 
+type
+  { The output limit in force for one input. }
+  TLimitKind = (lkNone, lkOption, lkDisk, lkFallback);
+  TOutputLimit = record
+    Kind: TLimitKind;
+    Max: QWord;      { bytes; meaningless when Kind = lkNone }
+    Dir: string;     { lkDisk/lkFallback: destination directory }
+  end;
+
+{ Limit given by --max-output alone (t, stdout): none unless nonzero. }
+function OptionLimit(const opts: TOptions): TOutputLimit;
+begin
+  Result.Kind := lkNone;
+  Result.Max := 0;
+  Result.Dir := '';
+  if opts.MaxOutput <> 0 then
+  begin
+    Result.Kind := lkOption;
+    Result.Max := opts.MaxOutput;
+  end;
+end;
+
+{ Limit of x writing to `dest`.  An explicit --max-output wins; otherwise the
+  free space of the destination filesystem, queried now so that it accounts
+  for what earlier inputs of this run already wrote.  The temporary/staging
+  output lives in the parent of `dest`, next to any file -f will replace. }
+function ExtractLimit(const opts: TOptions; const dest: string): TOutputLimit;
+var
+  avail: QWord;
+begin
+  Result := OptionLimit(opts);
+  if opts.MaxOutputGiven then Exit;
+  Result.Dir := ExtractFileDir(dest);
+  if Result.Dir = '' then Result.Dir := '.';
+  if QueryFreeSpace(Result.Dir, avail) then
+  begin
+    Result.Kind := lkDisk;
+    Result.Max := avail;
+  end
+  else
+  begin
+    Result.Kind := lkFallback;
+    Result.Max := DEFAULT_MAX_OUTPUT;
+  end;
+end;
+
+{ max_output for the codec, where 0 means unlimited: a full disk is 1. }
+function DecoderCap(const limit: TOutputLimit): QWord;
+begin
+  if limit.Kind = lkNone then Exit(0);
+  Result := limit.Max;
+  if Result = 0 then Result := 1;
+end;
+
+{ Why the limit stopped an output, and what changes it. }
+function LimitReason(const limit: TOutputLimit): string;
+begin
+  case limit.Kind of
+    lkOption:
+      Result := '--max-output=' + IntToStr(limit.Max) +
+        ' B; raise it, or use --max-output=0 for no limit';
+    lkDisk:
+      Result := 'only ' + IntToStr(limit.Max) + ' B free in ' + limit.Dir +
+        '; free some space, choose another destination, or use ' +
+        '--max-output=0 to try anyway';
+    lkFallback:
+      Result := 'the free space of ' + limit.Dir + ' is unknown, so output ' +
+        'is limited to ' + IntToStr(limit.Max) +
+        ' B; use --max-output=SIZE, or 0 for no limit';
+  else
+    Result := '';
+  end;
+end;
+
+{ Append the reason to the codec's "exceeds max_output limit" error. }
+function ExplainLimit(const msg: string; const limit: TOutputLimit): string;
+begin
+  Result := msg;
+  if (limit.Kind <> lkNone) and (Pos('max_output limit', msg) > 0) then
+    Result := msg + ' (' + LimitReason(limit) + ')';
+end;
+
+{ Refuse a container, before writing anything, when its declared sizes exceed
+  the limit.  --max-output counts every path, hardlinks included; the disk
+  limit counts file data only, since hardlinks normally take no space (the
+  copy fallback fails with a plain write error if it does not fit). }
+function CheckContainerLimit(const cont: TContainer; totalSize: QWord;
+  const limit: TOutputLimit; out errMsg: string): Boolean;
+var
+  i: Integer;
+  need: QWord;
+begin
+  errMsg := '';
+  need := totalSize;
+  if limit.Kind = lkDisk then
+  begin
+    need := 0;  { cannot overflow: a subset of the checked total }
+    for i := 0 to Length(cont.Entries) - 1 do
+      if cont.Entries[i].Kind = CONTAINER_KIND_FILE then
+        Inc(need, cont.Entries[i].Size);
+  end;
+  Result := (limit.Kind = lkNone) or (need <= limit.Max);
+  if Result then Exit;
+  case limit.Kind of
+    lkOption:
+      errMsg := '--max-output exceeded: container declares ' +
+        IntToStr(need) + ' B, limit ' + IntToStr(limit.Max) +
+        ' B (raise it, or use --max-output=0 for no limit)';
+    lkDisk:
+      errMsg := 'not enough free space: container declares ' +
+        IntToStr(need) + ' B, ' + LimitReason(limit);
+  else
+    errMsg := 'container declares ' + IntToStr(need) + ' B: ' +
+      LimitReason(limit);
+  end;
+end;
+
 procedure ProcessExtractContainer(const opts: TOptions; var state: TRunState;
   const input: string; const nameInput: string; const src: TContainerSource;
   var res: TFileResult);
@@ -3707,10 +3825,10 @@ begin
     Exit;
   end;
   res.OriginalSize := totalSize;
-  if (opts.MaxOutput <> 0) and (totalSize > opts.MaxOutput) then
+  if not CheckContainerLimit(cont, totalSize, ExtractLimit(opts, dest),
+    errMsg) then
   begin
-    res.ErrorMsg := '--max-output exceeded: container declares ' +
-      IntToStr(totalSize) + ' B, limit ' + IntToStr(opts.MaxOutput) + ' B';
+    res.ErrorMsg := errMsg;
     Exit;
   end;
 
@@ -4117,10 +4235,9 @@ begin
     Exit;
   end;
   res.OriginalSize := totalSize;
-  if (opts.MaxOutput <> 0) and (totalSize > opts.MaxOutput) then
+  if not CheckContainerLimit(cont, totalSize, OptionLimit(opts), errMsg) then
   begin
-    res.ErrorMsg := '--max-output exceeded: container declares ' +
-      IntToStr(totalSize) + ' B, limit ' + IntToStr(opts.MaxOutput) + ' B';
+    res.ErrorMsg := errMsg;
     Exit;
   end;
   if not CheckContainerEntries(src, cont, opts, opts.MaxOutput, outTotal,
@@ -4603,6 +4720,7 @@ var
   isSplit: Boolean;
   src: TContainerSource;
   i: Integer;
+  limit: TOutputLimit;
 begin
   inFd := -1;
   parts := nil;
@@ -4668,10 +4786,16 @@ begin
     inp.size := inSize;
     InitStats(stats);
     InitError(cerr);
+    { The original size of a raw stream is unknown: the codec enforces the
+      limit while it decodes. }
+    if stdoutMode then
+      limit := OptionLimit(opts)
+    else
+      limit := ExtractLimit(opts, dest);
 
     if opts.DryRun then
     begin
-      FillDecOptions(opts.Threads, True, opts.MaxOutput, decOpts);
+      FillDecOptions(opts.Threads, True, DecoderCap(limit), decOpts);
       t0 := MonoUs;
       if parts <> nil then
         st := loly_decode_stream(@PartStreamReadCb, parts, inSize, nil,
@@ -4681,7 +4805,7 @@ begin
       Inc(res.CodecUs, MonoUs - t0);
       if st <> LOLY_OK then
       begin
-        SetCodecFailure(res, st, CErrorText(cerr, st, ''));
+        SetCodecFailure(res, st, ExplainLimit(CErrorText(cerr, st, ''), limit));
         Exit;
       end;
       res.OutBytes := stats.output_bytes;
@@ -4694,7 +4818,7 @@ begin
       { Decode directly to stdout.  Late errors/cancellation can leave a
         partial decoded prefix on stdout; no output temp is involved. }
       SetupSink(sink, sinkState, smStdout, nil);
-      FillDecOptions(opts.Threads, False, opts.MaxOutput, decOpts);
+      FillDecOptions(opts.Threads, False, DecoderCap(limit), decOpts);
       t0 := MonoUs;
       if parts <> nil then
         st := loly_decode_stream(@PartStreamReadCb, parts, inSize, @sink,
@@ -4705,7 +4829,7 @@ begin
       res.OutBytes := sinkState.OutCount;
       if st <> LOLY_OK then
       begin
-        errMsg := CErrorText(cerr, st, sinkState.ErrMsg);
+        errMsg := ExplainLimit(CErrorText(cerr, st, sinkState.ErrMsg), limit);
         SetCodecFailure(res, st, errMsg);
         Exit;
       end;
@@ -4720,7 +4844,7 @@ begin
       Exit;
     end;
     SetupSink(sink, sinkState, smAtomic, @a);
-    FillDecOptions(opts.Threads, False, opts.MaxOutput, decOpts);
+    FillDecOptions(opts.Threads, False, DecoderCap(limit), decOpts);
     t0 := MonoUs;
     if parts <> nil then
       st := loly_decode_stream(@PartStreamReadCb, parts, inSize, @sink,
@@ -4730,7 +4854,7 @@ begin
     Inc(res.CodecUs, MonoUs - t0);
     if st <> LOLY_OK then
     begin
-      errMsg := CErrorText(cerr, st, sinkState.ErrMsg);
+      errMsg := ExplainLimit(CErrorText(cerr, st, sinkState.ErrMsg), limit);
       AtomicAbort(a);
       SetCodecFailure(res, st, errMsg);
       Exit;
@@ -4810,7 +4934,8 @@ begin
     Inc(res.CodecUs, MonoUs - t0);
     if st <> LOLY_OK then
     begin
-      SetCodecFailure(res, st, CErrorText(cerr, st, ''));
+      SetCodecFailure(res, st,
+        ExplainLimit(CErrorText(cerr, st, ''), OptionLimit(opts)));
       Exit;
     end;
     res.OutBytes := stats.output_bytes;
@@ -5486,6 +5611,12 @@ begin
       cmdBench: ProcessBench(opts, input, res);
     end;
   except
+    on E: EOutOfMemory do
+    begin
+      res.Ok := False;
+      res.ErrorMsg := 'out of memory (the input needs or declares more than ' +
+        'this system can provide)';
+    end;
     on E: Exception do
     begin
       res.Ok := False;

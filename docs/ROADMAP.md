@@ -1,6 +1,6 @@
 # loly roadmap / future ideas
 
-Status: ideas and work items **after** the 0.5.1 release. Nothing here is a compatibility
+Status: ideas and work items **after** the 0.5.2 release. Nothing here is a compatibility
 promise; item order/scope can change with Wira's priorities. Only lolz **v22c4b** is in
 scope (older lolz versions are discarded; reading ytool `.ytp` containers is discarded /
 not planned).
@@ -9,7 +9,8 @@ not planned).
 
 1. **Verification follow-ups (small):** runtime verification against a real
    `libsrep.so`/`srep.dll`, filter benchmark on larger/real corpora, the automated test suites on
-   real Windows (manual VM checks were done in 0.5.1), a first macOS CI run.
+   real Windows (manual VM checks were done in 0.5.1 and 0.5.2), a macOS CI run of
+   the 0.5.2 free-space query.
 2. **Medium-hard (codec tuning):** reduce the L4/L5 CPU cost, L3 per-file
    regressions, extra literal models/exposed model-context knobs, special-model price-optimal selection, detector segmentation/
    width tuning, further ldmf/level presets; decoder memory/cache tuning and extra
@@ -20,6 +21,13 @@ not planned).
 4. **Hardest / last:** Windows CLS transfer worker (`named events/mappings`), optional
    32-bit `cls-lolz.dll` (`ClsMain`), and optional non-v22c4b extensions (separate
    container/layer or future format version).
+
+## Completed in 0.5.2 (2026-12-22)
+
+- Without `--max-output`, `x` is limited by the destination's free space instead of
+  256 MiB; `t` and stdout output are unlimited.
+- Short options `-1`..`-5`, `-d`, `-b`, `-s`, `-m`, `-i`, `-x`, `-D`.
+- Filtered container entries above 2 GiB decode on x64 (no range check failure).
 
 ## Completed in 0.5.1 (2026-12-22)
 
@@ -127,7 +135,7 @@ not planned).
   archives with docs, `SHA256SUMS`; extension default `.lly` (`.loly` alias, `.lolz`
   input supported); Wine verification and CI.
 
-## After 0.5.1
+## After 0.5.2
 
 ### Verification follow-ups
 

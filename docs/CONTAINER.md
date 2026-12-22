@@ -662,7 +662,9 @@ using them with `x`, `t`, `info`, `list`, `bench` or `selftest` is a usage error
 - `--max-output=SIZE` applies to original output sizes: the sum of declared
   original file sizes (including hardlink entry sizes; symlink targets and
   directories contribute 0) must not exceed the limit, each decoded original
-  size is checked, and decoded totals are checked. `--threads` is passed to
+  size is checked, and decoded totals are checked. Without the option, `x`
+  requires the declared file contents (hardlink paths excluded) to fit in the
+  destination's free space and `t` is unlimited (see `docs/CLI.md`). `--threads` is passed to
   each per-entry loly decode. Decoding a filtered container needs the
   embedded OSREP (always present) or the SREP driver
   (`--srep-path`/next-to-loly/PATH).

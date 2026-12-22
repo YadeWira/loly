@@ -42,7 +42,10 @@ Decisions (Wira, 2026-12-20):
   original unpacker.
 - 0.5.1 (2026-12-22): Windows x86 decoder loads on XP and non-ASCII names work on Windows;
   streams and compression unchanged; checked on real Windows 10, 7 and XP VMs.
-- Future ideas/backlog (after 0.5.1): see `docs/ROADMAP.md` (solid container mode,
+- 0.5.2 (2026-12-22): without `--max-output`, extraction is limited by free disk space
+  instead of 256 MiB (a user could not extract a 1.75 GB container); short options;
+  streams and compression unchanged.
+- Future ideas/backlog (after 0.5.2): see `docs/ROADMAP.md` (solid container mode,
   encoder/decoder tuning, CLS Windows/VM matrix, verification follow-ups, optional
   non-v22c4b extensions).
 - File extension policy (Wira, 2026-12-21): loly's default compressed-output extension

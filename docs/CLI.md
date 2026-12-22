@@ -10,7 +10,7 @@ line is **not** reproduced by the modern parser; it is available through the
 native legacy compatibility layer (`loly compat ...` and `argv[0]` aliases,
 § Legacy compatibility).
 
-Status note (0.5.1): the **decoder** core is implemented (`loly_decode`,
+Status note (0.5.2): the **decoder** core is implemented (`loly_decode`,
 `loly_inspect`, `loly_decode_stream`, `loly_inspect_stream` in `src/c/`), so
 `x`, `t`, `info` and `list` work on lolz v22c4b streams; 0.3.0 added
 folder/container handling (`.llyc` v1/v2), embedded OSREP v7 and optional
@@ -352,6 +352,11 @@ Policy (strict, validated in `ParseArgs`; violations are usage errors, exit 2):
 
 ## Switches
 
+Short forms are exact aliases of the long options: `-1`..`-5` (level), `-d` (dict),
+`-b` (block size), `-s` (split), `-m` (metadata), `-i` (include), `-x` (exclude)
+and `-D` (output dir). Values are a separate argument (`-d 64M`, not `-d64M`).
+They do not apply to `loly compat`, which has its own grammar.
+
 All long value options accept both `--opt=VALUE` and `--opt VALUE`. Glued
 short spellings such as `-th4` or `-oFILE` are usage errors with a hint; old
 original spellings (`-d64m`, `-mtt0:...`, ...) are **not** accepted by the
@@ -360,15 +365,15 @@ modern CLI (they belong to the legacy compatibility layer).
 | switch | commands | meaning |
 |---|---|---|
 | `-o PATH`, `--output=PATH` | a, x | output path (one input) or directory; `-o -` writes a raw stream to stdout (see streaming section) |
-| `--output-dir=DIR` | a, x | output directory (not `-`) |
+| `-D DIR`, `--output-dir=DIR` | a, x | output directory (not `-`) |
 | `-` | a, x, t, info, list, bench | input path meaning stdin (spooled; no mixing with files; single occurrence) |
 | `-f`, `--force` | a, x | replace an existing output (see rules above) |
 | `-th N`, `--threads=N` | a, x, t, bench | worker threads: 0 (auto) or 1..256 (default: **1**; it was auto up to 0.4.0) |
-| `--max-output=SIZE` | x, t | cap decoded output; binary K/M/G suffix (`256M` default, `0` = no limit); checked by the decoder both against declared sizes and bytes emitted |
+| `--max-output=SIZE` | x, t | cap decoded output; binary K/M/G suffix (`0` = no limit); checked by the decoder both against declared sizes and bytes emitted. Without it, `x` is limited by the destination's free space and `t`/stdout are unlimited (see Decoder options) |
 | `--no-verify` | a | skip decoding the encoded temp stream and byte-comparing it with the input before publishing |
 | `--no-sync` | a, x | skip `fsync` of the temporary and the destination directory before/after publishing (faster, less durable) |
 | `--clean-temps` | a, x | before work, delete stale loly temporaries in directories this run writes to (see below) |
-| `--split=SIZE` | a | write split parts `BASE.001`, `BASE.002`, ... of `SIZE` bytes (1K..1T; max 100000 parts); concatenation is one valid stream/container; `x`/`t`/`info`/`list` auto-read contiguous parts from `.001` (see Split volumes) |
+| `-s SIZE`, `--split=SIZE` | a | write split parts `BASE.001`, `BASE.002`, ... of `SIZE` bytes (1K..1T; max 100000 parts); concatenation is one valid stream/container; `x`/`t`/`info`/`list` auto-read contiguous parts from `.001` (see Split volumes) |
 | `-n`, `--dry-run` | a, x | run validation and the codec without creating a temp or publishing anything; for `a` the round-trip verification is also skipped because nothing is stored; for `x` the decoder runs in test-only mode (validates and obeys `--max-output`) |
 | `-q`, `--quiet` | all | suppress non-error human output (per-file lines, stats, progress, summary, selftest notes); errors (`ERROR:` on stderr) are still printed; `--json` still emits JSON |
 | `--progress=MODE` | a, x, t, bench | live progress on stderr: `auto` (default: only when stderr is a TTY), `always`, `never`; strict values, anything else is a usage error (2) |
@@ -380,9 +385,9 @@ modern CLI (they belong to the legacy compatibility layer).
 | `--osrep[=PARAMS]`, `--osrep:PARAMS` | a | embedded OSREP 0.0.23 filter for container entries; `mode=m6` default (v7/`-m6`, canonical `minlen=512,align=16,block=8M,digest=off`) or `mode=m0..m5`/`mx` (v6); PARAMS is comma `key=value`: m6 `minlen`/`l`, `align`/`a`, `block`/`blocksize`/`b`, `digest`/`hash`; v6 adds `stride`, `chain`, `threads`, `seed`, `dup` (see `docs/SREP.md`); mutually exclusive with `--srep` |
 | `--srep[=PARAMS]`, `--srep:PARAMS` | a | external SREP driver filter for container entries; PARAMS is whitespace-separated SREP switches from an allowlist (default `-m3`); needs the driver at run time (3.94+ recommended; 3.93a warns) and at decode time; the driver may be an executable or a shared library |
 | `--srep-path=PATH` | a, x, t | explicit SREP executable or shared library (`.so`/`.so.*`/`.dylib`/`.dll`, e.g. `libsrep.so`/`srep.dll`; exports `srep_run`/`srep_version`); else libraries then executables next to loly, then in `PATH`; relative paths become absolute; invalid/missing path is an error |
-| `--include=GLOB` | a | repeatable container entry selection: keep only regular files matching at least one include glob; ancestor directories of included files and directories whose own path matches are kept |
-| `--exclude=GLOB` | a | repeatable container entry selection: drop matching entries silently; a matching directory prunes its whole subtree; excludes win over includes |
-| `--metadata=MODE` | a, x (only `none` on x) | container metadata policy: `none` default (v2, current behavior), `basic` (v3: mtime seconds+ns + rwx mode bits), `full` (v3: basic + POSIX uid/gid, hardlink identity, safe relative symlinks, `user.*` xattrs where supported); on `x` only `none` is accepted (suppress restoring metadata) |
+| `-i GLOB`, `--include=GLOB` | a | repeatable container entry selection: keep only regular files matching at least one include glob; ancestor directories of included files and directories whose own path matches are kept |
+| `-x GLOB`, `--exclude=GLOB` | a | repeatable container entry selection: drop matching entries silently; a matching directory prunes its whole subtree; excludes win over includes |
+| `-m MODE`, `--metadata=MODE` | a, x (only `none` on x) | container metadata policy: `none` default (v2, current behavior), `basic` (v3: mtime seconds+ns + rwx mode bits), `full` (v3: basic + POSIX uid/gid, hardlink identity, safe relative symlinks, `user.*` xattrs where supported); on `x` only `none` is accepted (suppress restoring metadata) |
 | `--no-metadata` | a, x | alias for `--metadata=none`: default v2 creation on `a`; on `x` suppress restoring stored modes/mtimes/owner/xattrs while still materializing entries |
 
 Entry-selection globs are case-sensitive and match the full normalized relative
@@ -500,9 +505,27 @@ decoder-only builds).
 
 - `--max-output=SIZE`: sizes use strict decimal digits with optional binary
   suffix `K`, `M` or `G` (case-insensitive; 1024-based), no signs, spaces,
-  fractions or extra suffixes; overflow is rejected. Default 256 MiB; 0 means
-  no limit. `x` and `t` apply it to the decoder; `x` never writes beyond the
-  cap.
+  fractions or extra suffixes; overflow is rejected. 0 means no limit. `x`
+  and `t` apply it to the decoder; `x` never writes beyond the cap.
+- Default when `--max-output` is not given:
+  - `x` to a file or directory (including `-n`): the space available to the
+    user on the filesystem of the destination's parent directory (the nearest
+    existing ancestor if it does not exist yet), queried before each input,
+    so it shrinks as earlier inputs are written. With `-f` the old output is
+    replaced only at the end, so the new one must fit beside it.
+  - `t`, `x -o -`, and `x -n -o -`: unlimited.
+  - If the free space cannot be queried (or the filesystem reports no size),
+    `x` falls back to 256 MiB and says so.
+- A container is refused before anything is written when its declared sizes
+  exceed the limit. The free-space limit counts file contents only, because
+  hardlinks normally take no space; an explicit `--max-output` counts every
+  path. On a filesystem without hardlinks (FAT32) the copies may then fill the
+  disk, which fails as a write error and is cleaned up. A raw stream has no declared total: decoding stops when it reaches
+  the limit and the temporary output is removed.
+- `--max-output=0` skips the check (useful on filesystems that compress or
+  deduplicate); a really full disk then fails as a write error. Filesystem
+  overhead and SREP temporary files (in the system temporary directory) are
+  not part of the limit.
 
 ### Encoder options (a)
 
@@ -511,9 +534,9 @@ again by the C codec core:
 
 | option | legacy lolz equivalent | range / values | preset default (level 3) |
 |---|---|---|---|
-| `--level=N` | (new preset concept) | 1..5; default 3 | 3 |
-| `--dict=SIZE` | `-d<MB>` | 16M..2032M | 64M |
-| `--block-size=SIZE` | `-mtb<MB>` | 2M..512M (mtt0 also capped at dict/2) | 32M |
+| `-1 .. -5`, `--level=N` | (new preset concept) | 1..5; default 3 | 3 |
+| `-d SIZE`, `--dict=SIZE` | `-d<MB>` | 16M..2032M | 64M |
+| `-b SIZE`, `--block-size=SIZE` | `-mtb<MB>` | 2M..512M (mtt0 also capped at dict/2) | 32M |
 | `--lmode=0\|1` | `-mtt<0/1>` | 0 = interleaved blocks, 1 = independent blocks | 0 |
 | `--parser-paths=N` | `-tt<N>` | 1..256 | 4 (level preset) |
 | `--ldmf=on\|off` | `-ldmf<0/1>` | `on`/`off` (also `1`/`0`) | on |

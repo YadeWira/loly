@@ -49,7 +49,7 @@ begin
   WriteLn('  --output=PATH          same as -o PATH');
   WriteLn('  -o -                   write the raw stream to stdout (a, x; not with --json/containers/--split)');
   WriteLn('  -                      read input from stdin (a/x need -o; no mixing with files)');
-  WriteLn('  --output-dir=DIR       output directory (created outputs keep their base name)');
+  WriteLn('  -D DIR, --output-dir=DIR  output directory (created outputs keep their base name)');
   WriteLn('  -f, --force            replace an existing output (a, x)');
   WriteLn('  -th N, --threads=N     worker threads, 0 (auto) or 1..', MAX_THREADS, ' (default: 1)');
   WriteLn('  -n, --dry-run          do everything except write or publish (a, x)');
@@ -61,7 +61,7 @@ begin
   WriteLn('  --no-verify            a: skip decoding the encoded stream to verify it');
   WriteLn('  --no-sync              a, x: do not fsync the output before publishing');
   WriteLn('  --clean-temps          a, x: remove stale loly temporaries in output directories');
-  WriteLn('  --split=SIZE           a: write split parts BASE.001, BASE.002, ... of SIZE bytes');
+  WriteLn('  -s SIZE, --split=SIZE  a: write split parts BASE.001, BASE.002, ... of SIZE bytes');
   WriteLn('                         (1K..1T; concatenated parts are one valid stream/container;');
   WriteLn('                         x/t/info/list auto-read contiguous .001, .002, ... parts;');
   WriteLn('                         stdin - works with a regular output base, not with -o -)');
@@ -78,17 +78,19 @@ begin
   WriteLn('  backslash/duplicates on both creation and extraction.');
   WriteLn;
   WriteLn('decoder options (x, t):');
-  WriteLn('  --max-output=SIZE      cap decoded output (K/M/G binary; default 256M; 0 = no limit)');
+  WriteLn('  --max-output=SIZE      cap decoded output (K/M/G binary; 0 = no limit).  Default:');
+  WriteLn('                         x is limited by the free space of the destination,');
+  WriteLn('                         t and output to stdout are unlimited');
   WriteLn;
   WriteLn('encoder options (a):');
-  WriteLn('  --level=N              preset 1..5 (default 3):');
+  WriteLn('  -1 .. -5, --level=N    preset 1..5 (default 3):');
   WriteLn('                           1: dict 16M, block 16M, parser-paths 1, ldmf off');
   WriteLn('                           2: dict 32M, block 32M, parser-paths 2, ldmf off');
   WriteLn('                           3: dict 64M, block 32M, parser-paths 4, ldmf on');
   WriteLn('                           4: dict 256M, block 64M, parser-paths 8, ldmf on, ldmf-parser 1');
   WriteLn('                           5: dict 1024M, block 128M, parser-paths 16, ldmf on, ldmf-parser 2');
-  WriteLn('  --dict=SIZE            dictionary size, 16M..2032M');
-  WriteLn('  --block-size=SIZE      block size, 2M..512M');
+  WriteLn('  -d SIZE, --dict=SIZE   dictionary size, 16M..2032M');
+  WriteLn('  -b SIZE, --block-size=SIZE  block size, 2M..512M');
   WriteLn('  --lmode=0|1            block layout: 0 interleaved (default), 1 independent blocks');
   WriteLn('  --parser-paths=N       LZ parser paths, 1..256');
   WriteLn('  --ldmf=on|off          long-distance match finder (on/off; 1/0 also accepted)');
@@ -118,14 +120,14 @@ begin
   WriteLn('  decoding a filtered container needs the embedded OSREP or the SREP driver.');
   WriteLn;
   WriteLn('container entry selection (a; only entries in .llyc containers):');
-  WriteLn('  --include=GLOB         keep only matching entries (repeatable; OR within list)');
-  WriteLn('  --exclude=GLOB         drop matching entries/directories and subtrees (repeatable)');
+  WriteLn('  -i GLOB, --include=GLOB  keep only matching entries (repeatable; OR within list)');
+  WriteLn('  -x GLOB, --exclude=GLOB  drop matching entries/directories and subtrees (repeatable)');
   WriteLn('                         globs: case-sensitive full relative /-paths; * = any chars');
   WriteLn('                         (may cross /), ? = one char, other bytes literal; exclude wins');
   WriteLn('                         unfiltered regular FILE inputs are refused (exit 2)');
   WriteLn;
   WriteLn('container metadata policy (a/x; .llyc only; opt-in; default none writes v2):');
-  WriteLn('  --metadata=MODE        none (default; v2 container, no metadata); basic (v3: mtime');
+  WriteLn('  -m MODE, --metadata=MODE  none (default; v2 container, no metadata); basic (v3: mtime');
   WriteLn('                         seconds+ns and rwx bits for files/dirs); full (v3: basic +');
   WriteLn('                         POSIX uid/gid, hardlink identity, safe relative symlinks and');
   WriteLn('                         user.* xattrs where supported; Windows stores mtime, mode');
@@ -353,6 +355,17 @@ begin
       Inc(i);
       Continue;
     end;
+
+    { Short forms are exact aliases of the long options; values are a separate
+      argument, as with -o. }
+    if (Length(a) = 2) and (a[2] in ['1'..'5']) then a := '--level=' + a[2]
+    else if a = '-d' then a := '--dict'
+    else if a = '-b' then a := '--block-size'
+    else if a = '-s' then a := '--split'
+    else if a = '-m' then a := '--metadata'
+    else if a = '-i' then a := '--include'
+    else if a = '-x' then a := '--exclude'
+    else if a = '-D' then a := '--output-dir';
 
     if (a = '-h') or (a = '--help') then
       PrintHelp(EXIT_OK)
@@ -593,6 +606,11 @@ begin
       UsageError('"' + a + '": write -th N (separate value)')
     else if Copy(a, 1, 2) = '-o' then
       UsageError('"' + a + '": write -o PATH (separate value)')
+    else if (Length(a) > 2) and (a[2] in ['d', 'b', 's']) and
+            (a[3] in ['0'..'9', '=']) then
+      UsageError('"' + a + '": write -' + a[2] + ' SIZE (separate value)')
+    else if (Length(a) > 2) and (a[2] in ['m', 'i', 'x', 'D']) and (a[3] = '=') then
+      UsageError('"' + a + '": write -' + a[2] + ' VALUE (separate value)')
     else
       UsageError('unknown option "' + a + '"');
 

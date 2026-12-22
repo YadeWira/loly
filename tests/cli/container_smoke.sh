@@ -1731,6 +1731,41 @@ if [ -x "$DECBIN" ]; then
 fi
 expect_no_temps "$MS" "meta split cleanup"
 
+# --- default output limit (free space of the destination) -------------------
+LM="$WORK/limit"
+mkdir -p "$LM/two" "$LM/links" "$LM/fs"
+head -c 700000 /dev/zero >"$LM/two/a"
+head -c 700000 /dev/zero >"$LM/two/b"
+head -c 600000 /dev/zero >"$LM/links/a"
+for n in 1 2 3; do ln "$LM/links/a" "$LM/links/h$n"; done
+run a -1 -q -o "$LM/two.llyc" "$LM/two"; expect_rc 0 "limit: add two"
+run a -1 -q --metadata=full -o "$LM/links.llyc" "$LM/links"; expect_rc 0 "limit: add links"
+run x -n -o /proc/loly-none "$LM/two.llyc"
+[ "$(uname -s)" != Linux ] || expect_rc 0 "limit: small container, unknown free space"
+if unshare -Urm mount -t tmpfs -o size=1m tmpfs "$LM/fs" 2>/dev/null; then
+  cat >"$LM/fs.sh" <<'EOS'
+BIN="$1"; L="$2"; F="$L/fs"
+mount -t tmpfs -o size=1m tmpfs "$F" || exit 1
+bad() { echo "FAIL: full fs: $1" >&2; cat "$L/err" >&2; exit 1; }
+# each entry fits, the declared total does not: nothing is written
+"$BIN" x -o "$F/out" "$L/two.llyc" >/dev/null 2>"$L/err" && bad "total accepted"
+grep -q 'not enough free space: container declares 1400000 B' "$L/err" || bad "message"
+[ -z "$(ls -A "$F")" ] || bad "leftovers"
+"$BIN" x -n -D "$F" "$L/two.llyc" >/dev/null 2>"$L/err" && bad "dry run accepted"
+"$BIN" x --max-output=0 -o "$F/out" "$L/two.llyc" >/dev/null 2>"$L/err" && bad "ENOSPC"
+grep -q 'write failed' "$L/err" || bad "ENOSPC message"
+[ -z "$(ls -A "$F")" ] || bad "leftovers after ENOSPC"
+"$BIN" t "$L/two.llyc" >/dev/null 2>"$L/err" || bad "t"
+# hardlink paths take no space
+"$BIN" x -o "$F/links" "$L/links.llyc" >/dev/null 2>"$L/err" || bad "hardlinks"
+cmp -s "$F/links/h3" "$L/links/a" || bad "hardlink content"
+EOS
+  if unshare -Urm bash "$LM/fs.sh" "$BIN" "$LM"; then ok; else fail "full filesystem cases"; fi
+else
+  echo "container_smoke: note: no user namespaces, full-filesystem cases skipped" >&2
+fi
+rm -rf "$LM"
+
 # --- final report ---------------------------------------------------------
 if [ "$FAILS" -ne 0 ]; then
 

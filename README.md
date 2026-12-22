@@ -13,7 +13,7 @@ a public C/Pascal library.
 📖 **[Documentation is in the wiki](https://github.com/YadeWira/loly/wiki)** — status,
 format notes, benchmarks, compatibility and roadmap.
 
-> **Status: 0.5.1 — work in progress, not finished or guaranteed stable.**
+> **Status: 0.5.2 — work in progress, not finished or guaranteed stable.**
 > Raw `.lly`/`.loly`/`.lolz` v22c4b streams stay unchanged; loly writes `.lly` by default
 > (`.loly` alias) and still reads original `.lolz` streams. Use at your own risk;
 > keep backups and test on copies.
@@ -33,24 +33,26 @@ format notes, benchmarks, compatibility and roadmap.
   have the original, extract with the version that made the file.
 - The default is now **`--threads=1`**, and levels 4/5 use much more CPU than 0.4.0.
 
-0.5.1 changes only Windows behaviour (the x86 decoder loads on XP, non-ASCII file names
-work); streams and compression are the same as in 0.5.0.
+0.5.1 changed only Windows behaviour (the x86 decoder loads on XP, non-ASCII file names
+work). 0.5.2 changes the default extraction limit: without `--max-output`, `x` is limited
+by the free space of the destination instead of 256 MiB (`t` and stdout are unlimited),
+and adds short options. Streams and compression are the same as in 0.5.0.
 
 Details: [`NEWS`](NEWS).
 
 ## Download
 
-Prebuilt binaries are on the [Releases](https://github.com/YadeWira/loly/releases/tag/v0.5.1)
+Prebuilt binaries are on the [Releases](https://github.com/YadeWira/loly/releases/tag/v0.5.2)
 page (same sources for all targets):
 
 | Platform | Full (encode + decode) | Decoder only (decode + inspect) |
 |---|---|---|
-| Linux x86_64 | `loly-0.5.1-linux-x86_64` | `loly-0.5.1-linux-x86_64-decoder` |
-| Windows x86_64 | `loly-0.5.1-windows-x86_64.exe` | `loly-0.5.1-windows-x86_64-decoder.exe` |
-| Linux x86 (32-bit) | — | `loly-0.5.1-linux-x86-decoder` |
-| Windows x86 (32-bit) | — | `loly-0.5.1-windows-x86-decoder.exe` |
+| Linux x86_64 | `loly-0.5.2-linux-x86_64` | `loly-0.5.2-linux-x86_64-decoder` |
+| Windows x86_64 | `loly-0.5.2-windows-x86_64.exe` | `loly-0.5.2-windows-x86_64-decoder.exe` |
+| Linux x86 (32-bit) | — | `loly-0.5.2-linux-x86-decoder` |
+| Windows x86 (32-bit) | — | `loly-0.5.2-windows-x86-decoder.exe` |
 
-Also on the release: `loly-0.5.1-linux.tar.gz`, `loly-0.5.1-windows.zip` (binaries + docs +
+Also on the release: `loly-0.5.2-linux.tar.gz`, `loly-0.5.2-windows.zip` (binaries + docs +
 OSREP license) and `SHA256SUMS`. The Windows x86 decoder runs on Windows XP since 0.5.1
 (0.5.0 and earlier do not load there). Decoder-only builds also extract `.llyc` containers
 (v1/v2/v3), read split volumes and decode embedded OSREP v7/v6; they cleanly refuse
@@ -128,8 +130,12 @@ loly x - -o - < stream.lly > output.bin
   split sets). See [`docs/compat.md`](docs/compat.md).
 - **Formats and safety:** content-based detection (extension only affects default output
   naming, except writing raw `.lly` vs container `.llyc`); no overwrite without `-f`;
-  atomic writes; `--max-output`; clean errors on malformed input; original decoder
+  atomic writes; extraction limited by free disk space or
+  `--max-output`; clean errors on malformed input; original decoder
   crash/hang bugs are deliberately not reproduced.
+
+Short forms: `-1`..`-5` (level), `-d`, `-b`, `-s`, `-m`, `-i`, `-x`, `-D`
+(values are separate arguments: `-d 64M`).
 
 Full CLI reference and examples: [`docs/CLI.md`](docs/CLI.md).
 
@@ -165,9 +171,10 @@ units + mingw-w64; x86 decoder-only builds need the local i386 toolchain helper
 | Containers / filters / streams | `.llyc` v1/v2/v3, split volumes, stdin/stdout pipes, embedded OSREP v7/v6, SREP executable + shared-library driver, public C/Pascal API (unchanged in 0.5.0) |
 | Builds (0.5.0) | No compiler warnings and selftest **91/91** on 7 builds (Windows ones under Wine); reproducible-build check passed for all 9 targets; Windows and Linux encoder output identical in 54/54 compared jobs |
 | Windows (0.5.1) | Real VMs: x64 full, x64 and x86 decoders on Windows 10 and 7, x86 decoder on XP (selftest **91/91**, decoding of Linux-made streams/containers/split volumes matched, non-ASCII names) |
+| Extraction limit (0.5.2) | `make check` on Linux; default extraction above 256 MiB on real Windows 10, 7 (x64 full, x64 and x86 decoders) and XP (x86 decoder); full-disk refusal on Windows 10 and 7, not tested on XP; macOS not compiled locally |
 | Benchmarks | [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md): 0.5.0 size and CPU-ratio measurements; older campaigns kept as history. `docs/FILTERS-BENCH.md` was measured with the 0.3.0 codec |
 
-Known 0.5.1 limits: no solid/whole-container mode (per-entry independent streams); decoder
+Known 0.5.2 limits: no solid/whole-container mode (per-entry independent streams); decoder
 still single-threaded; the Windows console may show
 `?` for characters its code page or font lacks; the automated test suites run on Linux and
 Wine, the real-Windows checks were separate manual runs; real

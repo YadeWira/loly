@@ -148,6 +148,11 @@ function PublishFile(const src, dest: string; force, noSync: Boolean;
 function CleanOldTempsInDir(const dir: string; var removed: Integer): Boolean;
 function ParseLolyTempName(const name: string; out pid, seq: QWord): Boolean;
 
+{ Bytes available to this user on the filesystem that holds directory `dir`,
+  or its nearest existing ancestor when it does not exist yet.  False when the
+  system cannot tell (query error or a filesystem reporting no size). }
+function QueryFreeSpace(const dir: string; out avail: QWord): Boolean;
+
 { Path checks. }
 function PathKey(const path: string): string;
 function SameFilePath(const a, b: string): Boolean;
@@ -192,7 +197,8 @@ implementation
 {$ifdef UNIX}
 uses
   Unix
-  {$ifdef linux}, initc{$endif};
+  {$ifdef linux}, initc{$endif}
+  {$if defined(linux) and defined(CPUI386)}, syscall{$ifend};
 type
   TUnixTimeSpec = record
     tv_sec: {$ifdef CPU64}Int64{$else}LongInt{$endif};
@@ -2990,6 +2996,124 @@ begin
   errMsg := 'extended attributes are not supported on Windows';
   Result := False;
 end;
+{$endif}
+
+{ ------------------------------------------------------------------------- }
+{ Free space of the destination filesystem                                   }
+{ ------------------------------------------------------------------------- }
+{$ifdef WINDOWS}
+function GetDiskFreeSpaceExWin(lpDirectoryName: PWideChar;
+  lpFreeBytesAvailableToCaller, lpTotalNumberOfBytes,
+  lpTotalNumberOfFreeBytes: PQWord): LongBool; stdcall;
+  external 'kernel32.dll' name 'GetDiskFreeSpaceExW';
+{$endif}
+
+function ExistingDirOf(const dir: string): string;
+var
+  parent: string;
+begin
+  Result := dir;
+  if Result = '' then Result := '.';
+  while not EntryIsDirectory(Result) do
+  begin
+    parent := ExtractFileDir(TrimTrailingSeparators(Result));
+    if parent = '' then parent := '.';
+    if parent = Result then Break;
+    Result := parent;
+  end;
+end;
+
+function QueryFreeSpace(const dir: string; out avail: QWord): Boolean;
+{$ifdef WINDOWS}
+var
+  w: UnicodeString;
+  callerFree, total: QWord;
+begin
+  Result := False;
+  avail := 0;
+  w := PathW(ExistingDirOf(dir));
+  { UNC share roots are only accepted with a trailing backslash. }
+  if (w <> '') and (w[Length(w)] <> '\') then w := w + '\';
+  callerFree := 0;
+  total := 0;
+  if not GetDiskFreeSpaceExWin(PWideChar(w), @callerFree, @total, nil) then Exit;
+  if total = 0 then Exit;
+  avail := callerFree;  { honours per-user quotas }
+  Result := True;
+end;
+{$else}
+{$ifdef linux}
+{$ifdef CPUI386}
+{ statfs64: the plain call fails with EOVERFLOW above 2^32 blocks (16 TiB
+  with 4K blocks). }
+type
+  TStatfs64 = packed record
+    fstype, bsize: LongWord;
+    blocks, bfree, bavail, files, ffree: QWord;
+    fsid: array[0..1] of LongWord;
+    namelen, frsize, flags: LongWord;
+    spare: array[0..3] of LongWord;
+  end;
+var
+  path: string;
+  fs: TStatfs64;
+  unitSize: QWord;
+begin
+  Result := False;
+  avail := 0;
+  FillChar(fs, SizeOf(fs), 0);
+  path := ExistingDirOf(dir);
+  if Do_SysCall(syscall_nr_statfs64, TSysParam(PChar(path)),
+    TSysParam(SizeOf(fs)), TSysParam(@fs)) <> 0 then Exit;
+  unitSize := fs.frsize;
+  if unitSize = 0 then unitSize := fs.bsize;
+  if (fs.blocks = 0) or (unitSize = 0) then Exit;
+  if fs.bavail > High(QWord) div unitSize then
+    avail := High(QWord)
+  else
+    avail := fs.bavail * unitSize;
+  Result := True;
+end;
+{$else}
+var
+  fs: TStatfs;
+  unitSize, blocks, freeBlocks: QWord;
+begin
+  Result := False;
+  avail := 0;
+  FillChar(fs, SizeOf(fs), 0);
+  if fpStatFS(ExistingDirOf(dir), @fs) <> 0 then Exit;
+  { The fields are signed in the RTL record but unsigned in the kernel. }
+  blocks := QWord(PtrUInt(fs.blocks));
+  freeBlocks := QWord(PtrUInt(fs.bavail));
+  if fs.frsize > 0 then
+    unitSize := QWord(fs.frsize)
+  else
+    unitSize := QWord(PtrUInt(fs.bsize));
+  if (blocks = 0) or (unitSize = 0) then Exit;
+  if freeBlocks > High(QWord) div unitSize then
+    avail := High(QWord)
+  else
+    avail := freeBlocks * unitSize;
+  Result := True;
+end;
+{$endif}
+{$else}
+var
+  drive: Byte;
+  n: Int64;
+begin
+  { macOS and other Unix: the RTL's own statfs wrapper. }
+  Result := False;
+  avail := 0;
+  drive := AddDisk(ExistingDirOf(dir));
+  if DiskSize(drive) <= 0 then Exit;
+  n := DiskFree(drive);
+  if n < 0 then Exit;
+  avail := QWord(n);
+  Result := True;
+end;
+{$endif}
 {$endif}
 
 finalization

@@ -268,8 +268,9 @@ loly x [-q] -f --max-output=0 [--threads=N] --output OUTPUT -- INPUT
 ```
 
 - `-f` gives the original overwrite-on-create semantics; `--no-overwrite` disables it.
-- `--max-output=0` is required because the original decoder had no 256 MiB cap; the modern
-  default cap would break large archives. Compat `--max-output=SIZE` can restore a cap.
+- `--max-output=0` is passed because the original decoder had no output cap; the modern
+  `x` default (the destination's free space) is not part of the legacy behaviour. Compat
+  `--max-output=SIZE` can set a cap.
 - Atomic temp + rename and clean errors stay those of the modern layer; output == input is
   refused even with `-f` (original would truncate the input; safety policy forbids reproducing
   that). An output path naming a directory or ending in a separator is refused early (modern

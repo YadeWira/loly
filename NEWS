@@ -1,6 +1,29 @@
 loly NEWS
 =========
 
+0.5.2 (2026-12-22) — extraction limited by free disk space, short options
+--------------------------------------------------------------------------
+
+No change to the stream or container formats or to compression. If you come from
+0.4.0 or older, read the 0.5.0 entry below.
+
+* Changed: without `--max-output`, `x` is no longer capped at 256 MiB.  It is
+  limited by the free space of the destination filesystem; `t` and output to
+  stdout are unlimited.  An explicit `--max-output` means what it did before.
+  The 256 MiB cap remains only as the fallback of `x` when the free space
+  cannot be queried.  Before this, extracting anything larger than 256 MiB
+  failed with `--max-output exceeded` unless the option was given.  The error
+  now states why the limit applies and names `--max-output`.  The C API and
+  `loly compat unpack` already had no limit by default and are unchanged.
+* Fixed: a filtered container entry above 2 GiB hit a range check while being
+  decoded to memory; running out of memory is now reported as a file error
+  instead of an internal error.
+* Fixed: 32-bit Linux builds query free space with `statfs64` (the plain call
+  fails on very large filesystems).
+* `loly` short options: `-1`..`-5`, `-d`, `-b`, `-s`, `-m`, `-i`, `-x`, `-D` as
+  aliases of `--level`, `--dict`, `--block-size`, `--split`, `--metadata`,
+  `--include`, `--exclude` and `--output-dir`.
+
 0.5.1 (2026-12-22) — Windows XP x86 decoder, non-ASCII names on Windows
 -----------------------------------------------------------------------
 

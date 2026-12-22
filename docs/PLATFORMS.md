@@ -624,6 +624,28 @@ to OS glue:
   `lolz_mono_us()` (`clock_gettime` on POSIX / `QueryPerformanceCounter` on
   Windows).  Full builds and their thread/mutex implementation are unchanged.
 
+## Verification: 0.5.2 (2026-12-22, Linux and real Windows VMs)
+
+Run on the 0.5.2 changes before the version number was bumped.
+
+- **Linux**: `make check` (CLI 574, container 832, srep 521 with the two real SREP
+  roundtrips skipped, API 19, regress), `check_static` and compat 277 passed.  A
+  4.8 GB container extracted byte-identical with the x64 build and the x86 decoder.
+  A 2.2 GB filtered entry extracted on x64; x86 refused it cleanly.  Forged sizes and
+  full or 1 MiB tmpfs destinations were refused without partial or temporary files.
+  The full-disk tests need user namespaces and are skipped where unavailable.
+- **Windows 10 and 7** (x64 full, x64 decoder-only, x86 decoder-only): extraction above
+  256 MiB without options, `t`, the explicit cap, a UNC destination, a full virtual
+  disk and a forged huge size behaved.  NTFS and FAT32 virtual disks as drive letter
+  and mounted folder were checked on Windows 10 only.
+- **XP** (x86 decoder): a 300 MB raw stream and container extracted without options;
+  `t`, `-n`, the explicit cap and a forged 50 GB refusal behaved.  A full disk was not
+  tested.  All 158 imports of the x86 binary exist in the XP DLLs (new:
+  `GetDiskFreeSpaceExW`).
+- **macOS**: not compiled locally; it uses the FreePascal runtime's `DiskFree`.
+- After the version bump, on Linux: `make check` (same counts) and compat 277
+  passed.
+
 ## Verification: 0.5.1 (2026-12-22, real Windows VMs and Wine 10)
 
 Windows VM runs used the 0.5.1 changes before the version number was bumped.
