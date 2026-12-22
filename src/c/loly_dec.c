@@ -495,7 +495,7 @@ static int decode_mtt1(lolz_ctx *c, const lolz_params *p,
 
 const char *loly_codec_version(void)
 {
-    return "0.5.0";
+    return "0.5.1";
 }
 
 loly_u32 loly_codec_capabilities(void)
@@ -677,10 +677,10 @@ loly_status_t loly_inspect(const loly_input_t *input,
     info->lmode = (loly_u32)(p.mtt ? 1 : 0);
     info->threads = (loly_u32)p.mt;
     snprintf(info->preview, sizeof(info->preview),
-             "lolz v22c4b: dict=%lluM block=%lluM ldmf=%s mode=%d threads=%d "
+             "lolz v22c4b: dict=%uM block=%uM ldmf=%s mode=%d threads=%d "
              "cm=%d gm=%d",
-             (unsigned long long)(dict_size >> 20),
-             (unsigned long long)(block_size >> 20),
+             (unsigned)(dict_size >> 20),     /* MiB: fits 32 bits; %ll */
+             (unsigned)(block_size >> 20),    /* crashes XP's msvcrt   */
              p.ldmf ? "on" : "off", p.mtt ? 1 : 0, p.mt, p.cm, p.gm);
     info->preview[sizeof(info->preview) - 1u] = '\0';
     lolz_input_free(buf, allocated);
@@ -886,10 +886,10 @@ loly_status_t loly_inspect_stream(loly_stream_read_fn read_fn,
     info->lmode = (loly_u32)(p.mtt ? 1 : 0);
     info->threads = (loly_u32)p.mt;
     snprintf(info->preview, sizeof(info->preview),
-             "lolz v22c4b: dict=%lluM block=%lluM ldmf=%s mode=%d threads=%d "
+             "lolz v22c4b: dict=%uM block=%uM ldmf=%s mode=%d threads=%d "
              "cm=%d gm=%d",
-             (unsigned long long)(dict_size >> 20),
-             (unsigned long long)(block_size >> 20),
+             (unsigned)(dict_size >> 20),     /* MiB: fits 32 bits; %ll */
+             (unsigned)(block_size >> 20),    /* crashes XP's msvcrt   */
              p.ldmf ? "on" : "off", p.mtt ? 1 : 0, p.mt, p.cm, p.gm);
     info->preview[sizeof(info->preview) - 1u] = '\0';
     clear_error(error);

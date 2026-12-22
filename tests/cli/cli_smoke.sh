@@ -166,12 +166,12 @@ expect_stdout_has "usage: loly a" "-h"
 
 run --version
 expect_rc 0 "--version"
-expect_stdout_has "loly 0.5.0" "--version"
+expect_stdout_has "loly 0.5.1" "--version"
 expect_stdout_has "lolz v22c4b" "--version"
 
 run -V
 expect_rc 0 "-V"
-expect_stdout_has "loly 0.5.0" "-V"
+expect_stdout_has "loly 0.5.1" "-V"
 
 # --- no args / usage errors ----------------------------------------------
 run
@@ -1227,6 +1227,47 @@ if [ "$(sha256sum < "$WORK/orig17m" | cut -d' ' -f1)" = "5faef65c2d486b0af8b684f
   ok
 else
   fail "original -d64m stream over 16 MiB: wrong output"
+fi
+
+# --- Windows build under Wine: non-ASCII names must stay exact UTF-8 in arguments
+# and in redirected output (they used to come out double encoded).
+WINBIN="$ROOT/build/windows-x64/loly.exe"
+if command -v wine >/dev/null 2>&1 && [ -f "$WINBIN" ]; then
+  U="$WORK/utf8"
+  N='año ñandú 日本 Ω.txt'
+  mkdir -p "$U/dír"
+  printf 'utf8 name payload\n' >"$U/dír/$N"
+  runw() {
+    ( cd "$U" && LC_ALL=C.UTF-8 WINEPREFIX="$U/wineprefix" WINEDEBUG=-all \
+        wine "$WINBIN" "$@" ) >"$OUT" 2>"$ERR"
+    RC=$?
+  }
+  runw a -o "dír/$N.lly" "dír/$N"
+  expect_rc 0 "wine utf8 a"
+  [ -f "$U/dír/$N.lly" ] && ok || fail "wine utf8 a: output name"
+  runw t "dír/$N.lly"
+  expect_rc 0 "wine utf8 t"
+  expect_stdout_has "$N.lly: OK" "wine utf8 t name"
+  runw list "dír/$N.lly"
+  expect_rc 0 "wine utf8 list"
+  expect_stdout_has "$N" "wine utf8 list name"
+  runw x -o "back $N" "dír/$N.lly"
+  expect_rc 0 "wine utf8 x -o"
+  cmp -s "$U/back $N" "$U/dír/$N" && ok || fail "wine utf8 x: content"
+  runw a -o c.llyc dír
+  expect_rc 0 "wine utf8 container a"
+  runw list --json c.llyc
+  expect_rc 0 "wine utf8 container list --json"
+  expect_stdout_has "\"path\":\"$N\"" "wine utf8 json path"
+  runw t "missing $N"
+  expect_rc 1 "wine utf8 missing input"
+  expect_stderr_has "missing $N" "wine utf8 error name"
+  # an empty argument ("" on the command line) must not become a quote character
+  runw t ""
+  expect_rc 1 "wine empty argument"
+  expect_stderr_has "empty file name" "wine empty argument message"
+  # let wineserver exit before the EXIT trap removes its prefix
+  WINEPREFIX="$U/wineprefix" wineserver -w 2>/dev/null || true
 fi
 
 # --- final report ---------------------------------------------------------

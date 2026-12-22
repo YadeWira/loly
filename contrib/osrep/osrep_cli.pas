@@ -435,6 +435,19 @@ begin
 end;
 
 { -v2: a progress line (rewritten in place) on the error handle }
+{ seconds since a SysUtils.GetTickCount64 value.  That function (unlike the
+  one in unit Windows, a Vista+ import) exists on XP, where it is the 32-bit
+  tick count and wraps every 49.7 days. }
+function SecondsSince(Start: QWord): Double;
+var
+  T: QWord;
+begin
+  T := SysUtils.GetTickCount64;
+  if T < Start then
+    T := T + (QWord(1) shl 32);
+  Result := (T - Start) / 1000;
+end;
+
 procedure TOsrepCli.ProgressLine(Final: Boolean);
 var
   Done: QWord;
@@ -450,7 +463,7 @@ begin
     if Pct > 99 then
       Pct := 99;
   end;
-  Secs := (GetTickCount64 - StartTick) / 1000;
+  Secs := SecondsSince(StartTick);
   WriteTo(ErrH, Format(#13'OSREP: %3d %%  %.1f s', [Pct, Secs]));
 end;
 
@@ -498,7 +511,7 @@ begin
   end;
   if Verbose < 1 then
     Exit;
-  Secs := (GetTickCount64 - StartTick) / 1000;
+  Secs := SecondsSince(StartTick);
   { the speed of the plain side: the input of an encode, the output of a
     decode }
   if Decode then
@@ -1235,7 +1248,7 @@ begin
   Result := 0;
   PosArgs := nil;
   EncOptions := DefaultEncoderOptions;
-  StartTick := GetTickCount64;
+  StartTick := SysUtils.GetTickCount64;
   try
     try
       ParseArgs(Args);

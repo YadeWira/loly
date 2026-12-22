@@ -25,6 +25,7 @@ var
   code: Integer;
   argv0: string;
 begin
+  InitPlatformText;
   {$ifdef WINDOWS}
   { Use LF line endings for stdout/stderr so redirected output/JSON matches
     the Linux build byte-for-byte (the decoded streams are binary-exact
@@ -41,7 +42,7 @@ begin
       code := RunCompatEntry(argv0, False);
       CleanupAllTemps;
     end
-    else if (ParamCount >= 1) and (ParamStr(1) = 'compat') then
+    else if (SysArgCount >= 1) and (SysArgStr(1) = 'compat') then
     begin
       InstallSignalHandlers;
       code := RunCompatEntry(argv0, True);

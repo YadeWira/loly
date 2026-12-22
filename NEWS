@@ -1,6 +1,22 @@
 loly NEWS
 =========
 
+0.5.1 (2026-12-22) — Windows XP x86 decoder, non-ASCII names on Windows
+-----------------------------------------------------------------------
+
+No change to the stream or container formats or to compression. If you come from
+0.4.0 or older, read the 0.5.0 entry below.
+
+* The Windows x86 decoder now loads on Windows XP. The 0.5.0 and earlier x86
+  decoders do not (they import `GetTickCount64`, which XP lacks).
+* Windows: non-ASCII file names are no longer garbled or lost. Arguments and the
+  environment (TEMP, PATH, `LOLY_*`) are read through the wide Win32 API,
+  redirected output is UTF-8 and console output is written with `WriteConsoleW`.
+  Characters the console code page or font cannot show may still appear as `?`
+  (seen for CJK on XP and Windows 7 with cp437); files and redirected output
+  keep the exact names.
+* Verified on real Windows 10, Windows 7 and (x86 decoder) XP virtual machines.
+
 0.5.0 (2026-12-22) — decoder and encoder correctness fixes, smaller L3-L5 output, default one thread
 ---------------------------------------------------------------------------------------------------
 

@@ -706,7 +706,7 @@ var
 begin
   Result := False;
   found := '';
-  pathEnv := SysUtils.GetEnvironmentVariable('PATH');
+  pathEnv := EnvStr('PATH');
   {$ifdef WINDOWS} sep := ';'; {$else} sep := ':'; {$endif}
   p := 1;
   while p <= Length(pathEnv) + 1 do
@@ -785,7 +785,7 @@ begin
   libNames := ['libsrep.so', 'libsrep64.so', 'libsrep32.so'];
   exeNames := ['srep64', 'srep', 'srep64.exe', 'srep.exe'];
   {$endif}
-  exeDir := ExtractFileDir(ExpandFileName(ParamStr(0)));
+  exeDir := ExtractFileDir(ExpandFileName(SysArgStr(0)));
   if exeDir <> '' then
   begin
     for i := 0 to Length(libNames) - 1 do
@@ -922,13 +922,13 @@ var
   t: string;
 begin
   {$ifdef WINDOWS}
-  t := SysUtils.GetEnvironmentVariable('TEMP');
+  t := EnvStr('TEMP');
   if (t <> '') and EntryIsDirectory(t) then Exit(t);
-  t := SysUtils.GetEnvironmentVariable('TMP');
+  t := EnvStr('TMP');
   if (t <> '') and EntryIsDirectory(t) then Exit(t);
   Result := '.';
   {$else}
-  t := SysUtils.GetEnvironmentVariable('TMPDIR');
+  t := EnvStr('TMPDIR');
   if (t <> '') and EntryIsDirectory(t) then Exit(t);
   if EntryIsDirectory('/tmp') then Exit('/tmp');
   Result := '.';

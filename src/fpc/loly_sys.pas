@@ -177,6 +177,16 @@ function EntryListXattrs(const path: string; out attrs: TXattrList;
 function EntrySetXattr(const path, name, value: string;
   out errMsg: string): Boolean;
 
+{ Process text setup, arguments and environment.  On Windows every string in
+  the program is UTF-8: InitPlatformText (call it first) makes the RTL treat
+  AnsiStrings as UTF-8, writes Output/StdErr as raw UTF-8 when redirected and
+  through WriteConsoleW on a console, and SysArgStr/EnvStr read the wide Win32
+  APIs.  On Unix these are ParamCount/ParamStr/GetEnvironmentVariable. }
+procedure InitPlatformText;
+function SysArgCount: Integer;
+function SysArgStr(i: Integer): string;
+function EnvStr(const name: string): string;
+
 implementation
 
 {$ifdef UNIX}
@@ -297,6 +307,175 @@ end;
 
 { Win32 paths accept both separators in most APIs, but normalizing '/' to
   '\' keeps our JoinPath-generated paths consistent everywhere. }
+{$endif}
+
+{$ifdef UNIX}
+procedure InitPlatformText;
+begin
+end;
+
+function SysArgCount: Integer;
+begin
+  Result := ParamCount;
+end;
+
+function SysArgStr(i: Integer): string;
+begin
+  Result := ParamStr(i);
+end;
+
+function EnvStr(const name: string): string;
+begin
+  Result := GetEnvironmentVariable(name);
+end;
+{$endif}
+
+{$ifdef WINDOWS}
+var
+  GArgs: array of string;
+  { bytes of a UTF-8 sequence split between two console writes (0: stdout,
+    1: stderr) }
+  GConPend: array[0..1] of record
+    Len: Integer;
+    Bytes: array[0..3] of Byte;
+  end;
+
+{ InOutFunc/FlushFunc of a Text file that is a console. }
+procedure ConsoleTextWrite(var t: TextRec);
+var
+  raw: array of Byte;
+  w: array of WideChar;
+  slot, n, total, keep, lead, need, wlen, done: Integer;
+  written: DWORD;
+begin
+  if t.BufPos = 0 then Exit;
+  if t.Handle = StdErrorHandle then slot := 1 else slot := 0;
+  n := t.BufPos;
+  total := GConPend[slot].Len + n;
+  SetLength(raw, total);
+  if GConPend[slot].Len > 0 then
+    Move(GConPend[slot].Bytes[0], raw[0], GConPend[slot].Len);
+  Move(t.BufPtr^, raw[GConPend[slot].Len], n);
+  t.BufPos := 0;
+  keep := 0;
+  lead := total - 1;
+  while (lead > 0) and (total - lead < 4) and ((raw[lead] and $C0) = $80) do
+    Dec(lead);
+  case raw[lead] of
+    $C2..$DF: need := 2;
+    $E0..$EF: need := 3;
+    $F0..$F4: need := 4;
+  else
+    need := 1;
+  end;
+  if total - lead < need then keep := total - lead;
+  GConPend[slot].Len := keep;
+  if keep > 0 then Move(raw[total - keep], GConPend[slot].Bytes[0], keep);
+  total := total - keep;
+  if total = 0 then Exit;
+  SetLength(w, total);
+  wlen := MultiByteToWideChar(CP_UTF8, 0, PAnsiChar(@raw[0]), total,
+    PWideChar(@w[0]), total);
+  done := 0;
+  while done < wlen do
+  begin
+    written := 0;
+    if (not WriteConsoleW(t.Handle, @w[done], wlen - done, written, nil)) or
+       (written = 0) then Break;
+    Inc(done, Integer(written));
+  end;
+end;
+
+procedure SetupText(var f: Text);
+var
+  mode: DWORD;
+begin
+  Flush(f);
+  SetTextCodePage(f, CP_UTF8);
+  if GetConsoleMode(TextRec(f).Handle, @mode) then
+  begin
+    TextRec(f).InOutFunc := @ConsoleTextWrite;
+    if TextRec(f).FlushFunc <> nil then
+      TextRec(f).FlushFunc := @ConsoleTextWrite;
+  end;
+end;
+
+{ GetCommandLineW split with the rules of the FPC 3.2.2 startup code (which
+  only offers the ANSI codepage, losing other characters). }
+procedure LoadArgs;
+var
+  p, start: PWideChar;
+  quote: Boolean;
+  arg: UnicodeString;
+  modName: array[0..32767] of WideChar;
+  count: Integer;
+  n: DWORD;
+begin
+  n := GetModuleFileNameW(0, @modName[0], Length(modName));
+  SetLength(GArgs, 1);
+  GArgs[0] := WideBufToUtf8(@modName[0], Integer(n));
+  count := 0;
+  p := GetCommandLineW;
+  while p^ <> #0 do
+  begin
+    while (p^ <> #0) and (p^ <= ' ') do Inc(p);
+    if p^ = #0 then Break;
+    quote := False;
+    arg := '';
+    start := p;
+    while (p^ <> #0) and (quote or (p^ > ' ')) do
+    begin
+      if p^ = '"' then
+      begin
+        if p[1] <> '"' then
+          quote := not quote
+        else
+          Inc(p);   { "" adds nothing, as in FPC 3.2.2 }
+      end
+      else
+        arg := arg + p^;
+      Inc(p);
+    end;
+    if (count > 0) and (p > start) then
+    begin
+      SetLength(GArgs, count + 1);
+      GArgs[count] := WideToUtf8(arg);
+    end;
+    Inc(count);
+  end;
+end;
+
+procedure InitPlatformText;
+begin
+  SetMultiByteConversionCodePage(CP_UTF8);
+  SetMultiByteRTLFileSystemCodePage(CP_UTF8);
+  SetupText(Output);
+  SetupText(StdOut);
+  SetupText(StdErr);
+  SetupText(ErrOutput);
+  LoadArgs;
+end;
+
+function SysArgCount: Integer;
+begin
+  Result := Length(GArgs) - 1;
+end;
+
+function SysArgStr(i: Integer): string;
+begin
+  if (i >= 0) and (i < Length(GArgs)) then
+    Result := GArgs[i]
+  else
+    Result := '';
+end;
+
+function EnvStr(const name: string): string;
+begin
+  Result := WideToUtf8(SysUtils.GetEnvironmentVariable(UnicodeString(name)));
+end;
+{$endif}
+
+{$ifdef WINDOWS}
 function PathW(const s: string): UnicodeString;
 var
   i: Integer;
@@ -497,6 +676,26 @@ begin
   Halt(EXIT_SIGNAL_BASE + sig);
 end;
 
+{$ifdef WINDOWS}
+{ Fallback clock only (QPC does not fail on XP or later).  SysUtils resolves
+  GetTickCount64 at run time and returns the 32-bit GetTickCount before
+  Vista (never the static import in unit Windows): extend it past the 49.7
+  day wrap so differences stay non-negative. }
+var
+  GTickLast: QWord = 0;
+  GTickHigh: QWord = 0;
+
+function TickMs: QWord;
+var
+  t: QWord;
+begin
+  t := SysUtils.GetTickCount64;
+  if t < GTickLast then Inc(GTickHigh, QWord(1) shl 32);
+  GTickLast := t;
+  Result := GTickHigh + t;
+end;
+{$endif}
+
 function MonoUs: QWord;
 {$ifdef UNIX}
 var
@@ -517,7 +716,7 @@ begin
   if (not QueryPerformanceFrequency(freq)) or (freq <= 0) or
      (not QueryPerformanceCounter(cnt)) then
   begin
-    Result := GetTickCount64 * 1000;
+    Result := TickMs * 1000;
     Exit;
   end;
   f := freq;

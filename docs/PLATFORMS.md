@@ -79,7 +79,8 @@ Windows x64 cross build on Linux:
 
 The same target name works on a Windows host that has FPC and a C compiler
 with suitable overrides (`WIN_CC`, `WIN_FPC`, library search paths), but the
-checked configuration is cross-compilation from Linux plus Wine verification.
+checked configuration is cross-compilation from Linux, verification under Wine and
+runs in Windows VMs (see "Verification: 0.5.1").
 
 ```sh
 make windows-x64                 # -> build/windows-x64/loly.exe
@@ -492,6 +493,10 @@ and on the Win32 decoder-only build.
   There is no SIGHUP equivalent; hard termination (`TerminateProcess`, kill,
   console-close timeout) cannot run cleanup and may leave a stale temp for
   `--clean-temps`.
+- **Text, arguments and environment** (0.5.1): every `string` in the program is
+  UTF-8.  Arguments come from `GetCommandLineW`, split with the quoting rules of
+  the FPC 3.2.2 startup code, and environment variables are read through the wide
+  API.
 - **Paths and encoding**: `string` arguments are converted to UTF-16 with
   `MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, ...)` and fall back to
   the system ANSI code page (`CP_ACP`) when the bytes are not valid UTF-8
@@ -524,8 +529,8 @@ and on the Win32 decoder-only build.
 - **Console output**: `loly.lpr` sets `SetTextLineEnding(Output/StdErr,
   #10)` on Windows so redirected help/JSON/info/list output is byte-identical
   to Linux (LF).  Decoded/encoded bytes on disk are always binary-exact.
-  Console code pages may still affect display of non-ASCII names; the byte
-  stream itself is UTF-8.
+  Redirected output is raw UTF-8; console output goes through `WriteConsoleW`.
+  The console code page or font may still show some characters as `?`.
 
 ### Windows container metadata (v3)
 
@@ -618,6 +623,34 @@ to OS glue:
   so Win32 decoder-only executables need no winpthreads runtime and only call
   `lolz_mono_us()` (`clock_gettime` on POSIX / `QueryPerformanceCounter` on
   Windows).  Full builds and their thread/mutex implementation are unchanged.
+
+## Verification: 0.5.1 (2026-12-22, real Windows VMs and Wine 10)
+
+Windows VM runs used the 0.5.1 changes before the version number was bumped.
+
+- **Windows 10 and 7**: x64 full, x64 decoder-only and x86 decoder-only; **XP**:
+  x86 decoder-only.  `selftest` **91/91**.
+- Linux-made streams, plain and OSREP containers and split volumes: decoded bytes
+  and extracted trees (names and content) matched Linux.  stdin/stdout, including
+  a non-ASCII TEMP directory.
+- Redirected info, list and `--json` output with non-ASCII names was
+  byte-identical to Linux, apart from expected errors and the lower capability
+  count of decoder-only builds.
+- x64 encoder output matched Linux: streams (default, L4, L5), a 17 MiB file and
+  containers with and without OSREP created from non-ASCII paths.  Compat pack and
+  unpack passed.
+- Argument quoting: a random command-line comparison against `ParamStr`
+  (3000 lines) gave 0 mismatches for x64 and x86 on Windows 10 and 7 and for x86
+  on XP.
+- **XP**: the imports of the x86 decoder exist in XP's `kernel32`, `msvcrt`,
+  `user32` and `oleaut32`; `--progress=always` prints progress.  The 0.5.0 x86
+  decoder does not load there.
+- **Console**: Windows 10 showed Japanese text correctly; XP and 7 with the cp437
+  console showed characters outside that code page as `?`.
+- After the version bump, on Linux/Wine: all nine targets built, `selftest` 91/91
+  on the six release binaries, `make check` (CLI 535, container 828, srep 521 with
+  the two real SREP roundtrips skipped, API 19, regress), compat 277,
+  `check_static` and `tools/release/check_repro.sh --all` (9/9) passed.
 
 ## Verification: 0.5.0 (2026-12-22, Wine 10)
 
@@ -1027,11 +1060,15 @@ Linux was the Windows runtime under test.
   `LOLY_IN_FD` with the UTF-8/ANSI-wide path policy above.
 - Non-UTF-8 path bytes use the system ANSI code page; UTF-8 names round-trip
   through UTF-16, but console display of non-ASCII names depends on the
-  console code page.
+  console code page and font.
+- The SREP shared-library driver passes temporary file paths to `srep.dll` as
+  UTF-8 `char*`.  From code reading (not tested), a DLL that opens them with the
+  ANSI APIs would fail if TEMP contains non-ASCII characters; external SREP
+  executables are started with the wide API.
 - Compat CLS transfer mode (named Win32 events/file mappings) is still
   rejected cleanly; the Windows CLS transfer worker/DLL is future work.
-- Verification was done under Wine 10 on Linux, not in a physical Windows VM;
-  Windows 10/7 VMs remain available for a later pass if needed.
+- The automated test suites run on Linux and Wine; real Windows 10/7/XP were
+  checked with separate manual runs (see "Verification: 0.5.1").
 
 ## Decoder-only / 32-bit limitations and open items
 
@@ -1062,10 +1099,8 @@ Linux was the Windows runtime under test.
   stripped external-PDB appearance as the Win64 build).  External GNU ld was
   not used because FPC's generated link command for win32 needs extra PE
   options.
-- Windows x86 and x64 decoder-only binaries were verified only under Wine 10
-  on Linux (as was the existing Windows x64 full build); no physical
-  Windows 10/7/XP VM run was included in this pass.  Wine reports success on
-  all fixtures, but real-VM runs remain a follow-up if needed.
+- Windows binaries were checked in real Windows VMs for 0.5.1 (see
+  "Verification: 0.5.1"); the full fixture sets above were run under Wine only.
 - The i386 toolchain is local-only (`tools/toolchain/setup_i386.sh` pins two
   Debian i386 `.deb` URLs and SHA-256 hashes and rebuilds the `i386-win32`
   RTL from the host's `fpc-source` tree).  A different host needs those

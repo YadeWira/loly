@@ -10,7 +10,7 @@ line is **not** reproduced by the modern parser; it is available through the
 native legacy compatibility layer (`loly compat ...` and `argv[0]` aliases,
 § Legacy compatibility).
 
-Status note (0.5.0): the **decoder** core is implemented (`loly_decode`,
+Status note (0.5.1): the **decoder** core is implemented (`loly_decode`,
 `loly_inspect`, `loly_decode_stream`, `loly_inspect_stream` in `src/c/`), so
 `x`, `t`, `info` and `list` work on lolz v22c4b streams; 0.3.0 added
 folder/container handling (`.llyc` v1/v2), embedded OSREP v7 and optional

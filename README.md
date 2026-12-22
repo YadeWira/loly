@@ -13,7 +13,7 @@ a public C/Pascal library.
 📖 **[Documentation is in the wiki](https://github.com/YadeWira/loly/wiki)** — status,
 format notes, benchmarks, compatibility and roadmap.
 
-> **Status: 0.5.0 — work in progress, not finished or guaranteed stable.**
+> **Status: 0.5.1 — work in progress, not finished or guaranteed stable.**
 > Raw `.lly`/`.loly`/`.lolz` v22c4b streams stay unchanged; loly writes `.lly` by default
 > (`.loly` alias) and still reads original `.lolz` streams. Use at your own risk;
 > keep backups and test on copies.
@@ -33,22 +33,26 @@ format notes, benchmarks, compatibility and roadmap.
   have the original, extract with the version that made the file.
 - The default is now **`--threads=1`**, and levels 4/5 use much more CPU than 0.4.0.
 
+0.5.1 changes only Windows behaviour (the x86 decoder loads on XP, non-ASCII file names
+work); streams and compression are the same as in 0.5.0.
+
 Details: [`NEWS`](NEWS).
 
 ## Download
 
-Prebuilt binaries are on the [Releases](https://github.com/YadeWira/loly/releases/tag/v0.5.0)
+Prebuilt binaries are on the [Releases](https://github.com/YadeWira/loly/releases/tag/v0.5.1)
 page (same sources for all targets):
 
 | Platform | Full (encode + decode) | Decoder only (decode + inspect) |
 |---|---|---|
-| Linux x86_64 | `loly-0.5.0-linux-x86_64` | `loly-0.5.0-linux-x86_64-decoder` |
-| Windows x86_64 | `loly-0.5.0-windows-x86_64.exe` | `loly-0.5.0-windows-x86_64-decoder.exe` |
-| Linux x86 (32-bit) | — | `loly-0.5.0-linux-x86-decoder` |
-| Windows x86 (32-bit) | — | `loly-0.5.0-windows-x86-decoder.exe` |
+| Linux x86_64 | `loly-0.5.1-linux-x86_64` | `loly-0.5.1-linux-x86_64-decoder` |
+| Windows x86_64 | `loly-0.5.1-windows-x86_64.exe` | `loly-0.5.1-windows-x86_64-decoder.exe` |
+| Linux x86 (32-bit) | — | `loly-0.5.1-linux-x86-decoder` |
+| Windows x86 (32-bit) | — | `loly-0.5.1-windows-x86-decoder.exe` |
 
-Also on the release: `loly-0.5.0-linux.tar.gz`, `loly-0.5.0-windows.zip` (binaries + docs +
-OSREP license) and `SHA256SUMS`. Decoder-only builds also extract `.llyc` containers
+Also on the release: `loly-0.5.1-linux.tar.gz`, `loly-0.5.1-windows.zip` (binaries + docs +
+OSREP license) and `SHA256SUMS`. The Windows x86 decoder runs on Windows XP since 0.5.1
+(0.5.0 and earlier do not load there). Decoder-only builds also extract `.llyc` containers
 (v1/v2/v3), read split volumes and decode embedded OSREP v7/v6; they cleanly refuse
 encoding. On Linux, `chmod +x` the binary if needed. Static Linux builds are available
 from source (`make static-linux-x64`, `make static-linux-x64-decoder`,
@@ -160,10 +164,13 @@ units + mingw-w64; x86 decoder-only builds need the local i386 toolchain helper
 | Decoder speed (0.3.0) | Hot paths rANS/LZ/ring/output, guarded SSE2 + scalar fallback; byte-identical, ~2.3×–4.4× faster large-stream decode in host measurements (~2× faster than v0.2.0 in the refreshed 35-case campaign) |
 | Containers / filters / streams | `.llyc` v1/v2/v3, split volumes, stdin/stdout pipes, embedded OSREP v7/v6, SREP executable + shared-library driver, public C/Pascal API (unchanged in 0.5.0) |
 | Builds (0.5.0) | No compiler warnings and selftest **91/91** on 7 builds (Windows ones under Wine); reproducible-build check passed for all 9 targets; Windows and Linux encoder output identical in 54/54 compared jobs |
+| Windows (0.5.1) | Real VMs: x64 full, x64 and x86 decoders on Windows 10 and 7, x86 decoder on XP (selftest **91/91**, decoding of Linux-made streams/containers/split volumes matched, non-ASCII names) |
 | Benchmarks | [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md): 0.5.0 size and CPU-ratio measurements; older campaigns kept as history. `docs/FILTERS-BENCH.md` was measured with the 0.3.0 codec |
 
-Known 0.5.0 limits: no solid/whole-container mode (per-entry independent streams); decoder
-still single-threaded; Windows verified under Wine 10, not a native Windows VM; real
+Known 0.5.1 limits: no solid/whole-container mode (per-entry independent streams); decoder
+still single-threaded; the Windows console may show
+`?` for characters its code page or font lacks; the automated test suites run on Linux and
+Wine, the real-Windows checks were separate manual runs; real
 `libsrep.so`/`srep.dll` API not runtime-verified (test-only fake libraries loaded; real
 SREP executable verified); in-process library SREP call cannot be interrupted mid-call;
 macOS CI is best-effort and unverified locally; older lolz versions (`v21a7`, `v22b8o`, …)
@@ -178,7 +185,7 @@ and `.ytp` containers are out of scope.
 | [`docs/CONTAINER.md`](docs/CONTAINER.md) | `.llyc` v1/v2/v3 format, metadata, split volumes, safety rules, limits |
 | [`docs/SREP.md`](docs/SREP.md) | OSREP embedded (v7/v6) / SREP executable+library dedup pipeline |
 | [`docs/API.md`](docs/API.md) | Public C/Pascal library API, streaming inspector/decoder, examples, limits |
-| [`docs/PLATFORMS.md`](docs/PLATFORMS.md) | Build targets, static/repro builds, CI matrix, Wine verification, limits |
+| [`docs/PLATFORMS.md`](docs/PLATFORMS.md) | Build targets, static/repro builds, CI matrix, Wine and Windows VM verification, limits |
 | [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md) | 0.5.0 measurements, historical campaigns and methodology |
 | [`docs/FILTERS-BENCH.md`](docs/FILTERS-BENCH.md) | Raw `.lly` vs OSREP/SREP `.llyc` 34-case filter benchmark |
 | [`docs/compat.md`](docs/compat.md) | Legacy CLI, `CLS.ini`/FreeArc mapping, CLS protocol status |

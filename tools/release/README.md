@@ -17,7 +17,7 @@ Usage:
 tools/release/make_release.sh                         # build all targets and stage dist/
 tools/release/make_release.sh --no-build              # package existing build/ artifacts
 tools/release/make_release.sh --no-build --dist /tmp/out
-tools/release/make_release.sh 0.5.0 --dist /tmp/out   # explicit version + output dir
+tools/release/make_release.sh 0.5.1 --dist /tmp/out   # explicit version + output dir
 ```
 
 The version defaults to `LOLY_VERSION` in `src/fpc/loly_defs.pas`.  All

@@ -425,7 +425,7 @@ begin
   if (Length(exePath) >= 2) and (exePath[2] = ':') then
     Exit(ExpandFileName(exePath));
   {$endif}
-  envPath := GetEnvironmentVariable('PATH');
+  envPath := EnvStr('PATH');
   i := 1;
   while i <= Length(envPath) + 1 do
   begin
@@ -557,7 +557,7 @@ var
   i, startPos, len, sp: Integer;
   p: QWord;
 begin
-  env := GetEnvironmentVariable('LOLY_COMPAT_MEM_AVAIL');
+  env := EnvStr('LOLY_COMPAT_MEM_AVAIL');
   if (env <> '') and TryParseEnvMem(env, v) then
     Exit(v);
   {$ifdef linux}
@@ -838,7 +838,7 @@ var
 begin
   if explicitIni <> '' then
     Exit(explicitIni);
-  env := GetEnvironmentVariable('LOLY_COMPAT_CLS_INI');
+  env := EnvStr('LOLY_COMPAT_CLS_INI');
   if env <> '' then
     Exit(env);
   if exePath <> '' then
@@ -1887,8 +1887,8 @@ begin
     Exit(string(s));
   {$endif}
   {$ifdef WINDOWS}
-  if ParamStr(0) <> '' then
-    Exit(ExpandFileName(ParamStr(0)));
+  if SysArgStr(0) <> '' then
+    Exit(ExpandFileName(SysArgStr(0)));
   {$endif}
   Result := ExpandFileName(argv0);
 end;
@@ -1899,9 +1899,9 @@ var
 begin
   if opts.LolyBin <> '' then
     Exit(opts.LolyBin);
-  env := GetEnvironmentVariable('LOLY_COMPAT_BIN');
+  env := EnvStr('LOLY_COMPAT_BIN');
   if env = '' then
-    env := GetEnvironmentVariable('LOLY_BIN');
+    env := EnvStr('LOLY_BIN');
   if env <> '' then
     Exit(env);
   Result := SelfExePath(argv0);
@@ -2786,11 +2786,11 @@ end;
 
 function RawArgv0: string;
 begin
-  {$if defined(UNIX) or defined(WINDOWS)}
+  {$ifdef UNIX}
   if (argc > 0) and (argv <> nil) and (argv[0] <> nil) then
     Exit(string(AnsiString(argv[0])));
   {$endif}
-  Result := ParamStr(0);
+  Result := SysArgStr(0);
 end;
 
 function IsCompatAlias(const argv0: string): Boolean;
@@ -2819,18 +2819,18 @@ begin
   rawArgs := nil;
   if viaSubcommand then
   begin
-    if ParamCount < 2 then
+    if SysArgCount < 2 then
     begin
       PrintCompatHelp;
       Exit(EXIT_OK);
     end;
-    for i := 2 to ParamCount do
-      PushStr(rawArgs, ParamStr(i));
+    for i := 2 to SysArgCount do
+      PushStr(rawArgs, SysArgStr(i));
   end
   else
   begin
-    for i := 1 to ParamCount do
-      PushStr(rawArgs, ParamStr(i));
+    for i := 1 to SysArgCount do
+      PushStr(rawArgs, SysArgStr(i));
   end;
   try
     ExtractCompatOptions(rawArgs, opts, rest);

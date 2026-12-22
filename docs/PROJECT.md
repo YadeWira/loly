@@ -40,7 +40,9 @@ Decisions (Wira, 2026-12-20):
   candidate, default `--threads=1`. Lesson: round-trips with loly alone cannot show a
   mistake shared by encoder and decoder; check large original-packed streams and the
   original unpacker.
-- Future ideas/backlog (after 0.5.0): see `docs/ROADMAP.md` (solid container mode,
+- 0.5.1 (2026-12-22): Windows x86 decoder loads on XP and non-ASCII names work on Windows;
+  streams and compression unchanged; checked on real Windows 10, 7 and XP VMs.
+- Future ideas/backlog (after 0.5.1): see `docs/ROADMAP.md` (solid container mode,
   encoder/decoder tuning, CLS Windows/VM matrix, verification follow-ups, optional
   non-v22c4b extensions).
 - File extension policy (Wira, 2026-12-21): loly's default compressed-output extension

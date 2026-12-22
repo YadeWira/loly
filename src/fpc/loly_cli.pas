@@ -308,10 +308,10 @@ begin
   InitOptions(opts);
   osrepGiven := False;
   srepGiven := False;
-  SetLength(args, ParamCount + 1);
-  for n := 0 to ParamCount do
-    args[n] := ParamStr(n);
-  argCount := ParamCount;
+  SetLength(args, SysArgCount + 1);
+  for n := 0 to SysArgCount do
+    args[n] := SysArgStr(n);
+  argCount := SysArgCount;
 
   if argCount = 0 then
     PrintHelp(EXIT_USAGE_ERROR);

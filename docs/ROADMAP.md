@@ -1,6 +1,6 @@
 # loly roadmap / future ideas
 
-Status: ideas and work items **after** the 0.5.0 release. Nothing here is a compatibility
+Status: ideas and work items **after** the 0.5.1 release. Nothing here is a compatibility
 promise; item order/scope can change with Wira's priorities. Only lolz **v22c4b** is in
 scope (older lolz versions are discarded; reading ytool `.ytp` containers is discarded /
 not planned).
@@ -8,18 +8,25 @@ not planned).
 ## Priority order (easiest first, hardest last)
 
 1. **Verification follow-ups (small):** runtime verification against a real
-   `libsrep.so`/`srep.dll`, filter benchmark on larger/real corpora, real Windows 10/7/x86
-   VM test runs, a first macOS CI run.
+   `libsrep.so`/`srep.dll`, filter benchmark on larger/real corpora, the automated test suites on
+   real Windows (manual VM checks were done in 0.5.1), a first macOS CI run.
 2. **Medium-hard (codec tuning):** reduce the L4/L5 CPU cost, L3 per-file
    regressions, extra literal models/exposed model-context knobs, special-model price-optimal selection, detector segmentation/
    width tuning, further ldmf/level presets; decoder memory/cache tuning and extra
    fuzz/sanitizer campaigns.
 3. **Hard:** optional container solid/whole-container mode; multithreaded decoder and
-   SIMD/assembly hot paths beyond the 0.3.0 C fast paths; real Windows 7/10/x86 VM matrix
+   SIMD/assembly hot paths beyond the 0.3.0 C fast paths; automated Windows 7/10/XP VM matrix
    and FreeArc/unarc integration tests.
 4. **Hardest / last:** Windows CLS transfer worker (`named events/mappings`), optional
    32-bit `cls-lolz.dll` (`ClsMain`), and optional non-v22c4b extensions (separate
    container/layer or future format version).
+
+## Completed in 0.5.1 (2026-12-22)
+
+- Windows x86 decoder loads on XP; non-ASCII names on Windows (arguments,
+  environment, redirected and console output).
+- Verified on real Windows 10 and 7 (x64 full, x64 and x86 decoders) and XP (x86
+  decoder); see `docs/PLATFORMS.md`.
 
 ## Completed in 0.5.0 (2026-12-22)
 
@@ -120,7 +127,7 @@ not planned).
   archives with docs, `SHA256SUMS`; extension default `.lly` (`.loly` alias, `.lolz`
   input supported); Wine verification and CI.
 
-## After 0.5.0
+## After 0.5.1
 
 ### Verification follow-ups
 
@@ -128,8 +135,8 @@ not planned).
   upstream libraries; note that an in-process library call cannot be interrupted mid-call.
 - Benchmark filters on larger/real corpora (current `FILTERS-BENCH.md` is synthetic and
   small-corpus) and re-run codec/filter benchmarks on a quiet host.
-- Run the Windows 10/7/x86 VM matrix and the macOS CI job for real; re-run the
-  Wine/Windows selftests and roundtrips beyond Wine 10.
+- Run the automated test suites on real Windows (0.5.1 was checked there by
+  manual runs) and the macOS CI job for real.
 
 ### CLI / container features
 
@@ -161,10 +168,10 @@ not planned).
 
 - **CLS transfer mode on Windows**: Win32 worker executable implementing the CLS v0.10
   named-events/mappings protocol for `unarc.exe`/Inno Setup, optional 32-bit
-  `cls-lolz.dll` exporting `ClsMain`; tested on Windows 7/10/x86 VMs. Currently the
+  `cls-lolz.dll` exporting `ClsMain`; tested on Windows 7/10/XP VMs. Currently the
   native compat layer detects and cleanly rejects this mode.
 - Windows file-mode polish: ACL/owner preservation if needed, long-path handling,
-  x86/x64 alias packaging, real Windows VM test matrix.
+  x86/x64 alias packaging, automated Windows VM test matrix.
 - Broader FreeArc/unarc integration tests with real Windows tooling.
 
 ### Optional extensions (non-v22c4b-compatible by design)

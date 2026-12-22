@@ -970,13 +970,13 @@ var
   t: string;
 begin
   {$ifdef WINDOWS}
-  t := GetEnvironmentVariable('TEMP');
+  t := EnvStr('TEMP');
   if (t <> '') and EntryIsDirectory(t) then Exit(t);
-  t := GetEnvironmentVariable('TMP');
+  t := EnvStr('TMP');
   if (t <> '') and EntryIsDirectory(t) then Exit(t);
   Result := '.';
   {$else}
-  t := GetEnvironmentVariable('TMPDIR');
+  t := EnvStr('TMPDIR');
   if (t <> '') and DirectoryExists(t) then Exit(t);
   if DirectoryExists('/tmp') then Exit('/tmp');
   Result := '.';
