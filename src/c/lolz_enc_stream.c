@@ -388,6 +388,144 @@ static int enc_build_candidates(const uint8_t *s, uint32_t n,
     return cnt;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Full candidate list for screened chunks                                   */
+/* ------------------------------------------------------------------------- */
+
+#define ENC_MAX_CANDS 20
+#define ENC_SCREEN_SAMPLE 4096u
+/* Segmented encode: chunk size, fully tried chunk types, raw model. */
+#define ENC_SCREEN_CHUNK 32768u
+#define ENC_SCREEN_KEEP 3
+#define ENC_SCREEN_GM 4
+#define ENC_STRIDE_MAX 2048u
+
+/* Approximate order-0 cost (1/16 bit per byte) of s[i] - s[i - lag]; lag 0
+ * measures the bytes themselves. */
+static uint32_t enc_residual_cost(const uint8_t *s, uint32_t n, uint32_t lag)
+{
+    uint32_t hist[256];
+    uint32_t i;
+    uint32_t cnt;
+    uint64_t sum = 0u;
+    if (n <= lag) {
+        return 0xFFFFFFFFu;
+    }
+    memset(hist, 0, sizeof(hist));
+    for (i = lag; i < n; i++) {
+        uint8_t v = (uint8_t)(s[i] - (lag != 0u ? s[i - lag] : 0u));
+        hist[v]++;
+    }
+    cnt = n - lag;
+    for (i = 0u; i < 256u; i++) {
+        if (hist[i] != 0u) {
+            /* log2(cnt / hist[i]) in 1/16 units, linear between powers */
+            uint32_t q = (uint32_t)(((uint64_t)cnt << 8) / hist[i]);
+            uint32_t e = 0u;
+            uint32_t t = q;
+            while (t > 1u) {
+                t >>= 1;
+                e++;
+            }
+            sum += (uint64_t)hist[i] *
+                   (16u * (e - 8u) + (((q << 4) >> e) - 16u));
+        }
+    }
+    return (uint32_t)(sum / cnt);
+}
+
+/* Row width (in units of `unit` bytes) with the smallest vertical delta, or
+ * 0 when no row distance is clearly better than the previous sample. */
+static uint32_t enc_find_stride(const uint8_t *s, uint32_t n, uint32_t unit)
+{
+    uint32_t probe = (n < 8192u) ? n : 8192u;
+    uint32_t max_w = probe / (2u * unit);
+    uint32_t best_w = 0u;
+    uint64_t best = ~(uint64_t)0;
+    uint64_t left = 0u;
+    uint32_t w;
+    uint32_t i;
+    if (max_w > ENC_STRIDE_MAX) {
+        max_w = ENC_STRIDE_MAX;
+    }
+    for (w = 2u; w <= max_w; w++) {
+        uint32_t lag = w * unit;
+        uint32_t cnt = 0u;
+        uint64_t sum = 0u;
+        for (i = lag; i < probe; i += 7u) {
+            int d = (int)s[i] - (int)s[i - lag];
+            sum += (uint64_t)(d < 0 ? -d : d);
+            cnt++;
+        }
+        if (cnt < 32u) {
+            break;
+        }
+        sum = (sum * 256u) / cnt;
+        if (sum < best) {
+            best = sum;
+            best_w = w;
+        }
+    }
+    {
+        uint32_t cnt = 0u;
+        for (i = unit; i < probe; i += 7u) {
+            int d = (int)s[i] - (int)s[i - unit];
+            left += (uint64_t)(d < 0 ? -d : d);
+            cnt++;
+        }
+        if (cnt == 0u) {
+            return 0u;
+        }
+        left = (left * 256u) / cnt;
+    }
+    return (best_w != 0u && best * 4u < left * 3u) ? best_w : 0u;
+}
+
+static void enc_add_cand(enc_cand out[], int *cnt, int type, uint32_t aux)
+{
+    int i;
+    for (i = 0; i < *cnt; i++) {
+        if (out[i].type == type && out[i].aux == aux) {
+            return;
+        }
+    }
+    if (*cnt < ENC_MAX_CANDS) {
+        out[*cnt].type = type;
+        out[*cnt].aux = aux;
+        (*cnt)++;
+    }
+}
+
+static int enc_build_screen_candidates(const uint8_t *s, uint32_t n,
+                                       const lolz_enc_cfg *cfg,
+                                       enc_cand out[])
+{
+    int cnt = enc_build_candidates(s, n, cfg, out, ENC_MAX_CANDS);
+    uint32_t plain;
+    uint32_t unit;
+    int t;
+    if (n < 64u || enc_sample_all_same(s, n)) {
+        return cnt;
+    }
+    plain = enc_residual_cost(s, n, 0u);
+    for (unit = 1u; unit <= 4u; unit++) {
+        uint32_t w;
+        /* keep a raw model if horizontal deltas are not much worse than the
+           bytes themselves, or if rows line up at some width */
+        if (enc_residual_cost(s, n, unit) <= plain + plain / 16u) {
+            enc_add_cand(out, &cnt, (int)unit, 0u);
+        }
+        w = enc_find_stride(s, n, unit);
+        if (w != 0u) {
+            enc_add_cand(out, &cnt, (int)unit, w);
+        }
+    }
+    for (t = 12; t <= 15; t++) {
+        enc_add_cand(out, &cnt, t, 0u);
+    }
+    return cnt;
+}
+
 static int enc_write_ring_bytes(lolz_enc_state *st, const uint8_t *data,
                                 uint32_t len)
 {
@@ -411,6 +549,32 @@ static int enc_write_ring_bytes(lolz_enc_state *st, const uint8_t *data,
  * chunk type/aux (forced, type-0/raw with detect off, or candidates compared
  * conservatively) and adding its header events + record bytes.
  */
+/* The chunk's ring positions before any trial encode.  Trials write the
+ * chunk into the ring, but the decoder still has the previous dictionary
+ * cycle there until the real encode reaches each position. */
+static uint8_t *enc_ring_save(lolz_enc_state *st, size_t n)
+{
+    uint8_t *save = (uint8_t *)malloc(n);
+    size_t i;
+    if (save != NULL) {
+        for (i = 0u; i < n; i++) {
+            save[i] = lolz_ring_read_u(&st->ring,
+                                       (st->ppos + i) % st->dict_bytes);
+        }
+    }
+    return save;
+}
+
+static void enc_ring_restore(lolz_enc_state *st, const uint8_t *save,
+                             size_t n)
+{
+    size_t i;
+    for (i = 0u; i < n; i++) {
+        lolz_ring_write_u(&st->ring, (st->ppos + i) % st->dict_bytes,
+                          save[i]);
+    }
+}
+
 static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
                             lolz_enc_matcher *m, lolz_enc_snap *snap,
                             lolz_enc_msnap *msnap,
@@ -421,12 +585,14 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
                             int raw_allowed, int *raw_used, enc_run_stats *rs,
                             lolz_ctx *c)
 {
-    enc_cand cands[8];
+    enc_cand cands[ENC_MAX_CANDS];
     int ncand;
     int best_type = 0;
     uint32_t best_aux = 0u;
     uint64_t best_cost = 0u;
     int i;
+    uint8_t *ring_save = NULL;
+    size_t ring_n = 0u;
 
     if (raw_used != NULL) {
         *raw_used = 0;
@@ -443,19 +609,89 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
         ncand = 1;
         cands[0].type = cfg->force_type;
         cands[0].aux = (cfg->force_aux >= 0) ? (uint32_t)cfg->force_aux : 0u;
+    } else if (cfg->screen) {
+        ncand = enc_build_screen_candidates(sdata, clen, cfg, cands);
     } else {
-        ncand = enc_build_candidates(sdata, clen, cfg, cands, 8);
+        ncand = enc_build_candidates(sdata, clen, cfg, cands,
+                                     ENC_MAX_CANDS);
     }
     lolz_enc_state_snapshot(st, snap);
+    if (ncand > 1) {
+        lolz_enc_msnap_take(m, msnap);
+        ring_n = ((uint64_t)clen < st->dict_bytes) ? (size_t)clen
+                                                  : (size_t)st->dict_bytes;
+        ring_save = enc_ring_save(st, ring_n);
+        if (ring_save == NULL) {
+            return lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+        }
+    }
+    /* Rank many candidates on the head of the chunk, keep the generic model
+       plus the best ones for the full trial. */
+    if (cfg->screen && ncand > ENC_SCREEN_KEEP && clen > ENC_SCREEN_SAMPLE) {
+        size_t score[ENC_MAX_CANDS];
+        uint32_t sample = ENC_SCREEN_SAMPLE;
+        int keep = ENC_SCREEN_KEEP;
+        int saved_mode = m->parser_mode;
+        /* ranking only needs relative sizes: the fast parser is enough */
+        m->parser_mode = LOLZ_ENC_PARSER_GREEDY;
+        for (i = 1; i < ncand; i++) { /* 0 is always kept */
+            uint8_t *payload = NULL;
+            lolz_enc_state_restore(st, snap);
+            enc_ring_restore(st, ring_save, ring_n);
+            lolz_enc_msnap_restore(m, msnap);
+            lolz_enc_parser_reset(m);
+            lolz_enc_evvec_reset(chunk_ev);
+            if (!lolz_enc_state_encode_chunk_ldmf(
+                    st, m, chunk_ev, sdata, (size_t)sample, cands[i].type,
+                    cands[i].aux, cfg->match_min, spans, nspans, c) ||
+                chunk_ev->failed) {
+                if (!c->failed) {
+                    free(ring_save);
+                    return lolz_fail(c, LOLY_ERR_INTERNAL,
+                                     "token encoding failed");
+                }
+                free(ring_save);
+                return 0;
+            }
+            score[i] = lolz_enc_rans_flush(chunk_ev, &payload);
+            free(payload);
+        }
+        m->parser_mode = saved_mode;
+        if (keep > ncand) {
+            keep = ncand;
+        }
+        for (i = 1; i < keep; i++) {
+            int j;
+            int best = i;
+            enc_cand tc;
+            size_t ts;
+            for (j = i + 1; j < ncand; j++) {
+                if (score[j] < score[best]) {
+                    best = j;
+                }
+            }
+            tc = cands[i];
+            cands[i] = cands[best];
+            cands[best] = tc;
+            ts = score[i];
+            score[i] = score[best];
+            score[best] = ts;
+        }
+        ncand = keep;
+        lolz_enc_state_restore(st, snap);
+        enc_ring_restore(st, ring_save, ring_n);
+        lolz_enc_msnap_restore(m, msnap);
+        lolz_enc_parser_reset(m);
+    }
     best_type = cands[0].type;
     best_aux = cands[0].aux;
     if (ncand > 1) {
-        lolz_enc_msnap_take(m, msnap);
         for (i = 0; i < ncand; i++) {
             uint8_t *payload = NULL;
             size_t plen;
             uint64_t cost;
             lolz_enc_state_restore(st, snap);
+            enc_ring_restore(st, ring_save, ring_n);
             lolz_enc_msnap_restore(m, msnap);
             lolz_enc_evvec_reset(chunk_ev);
             if (!lolz_enc_state_encode_chunk_ldmf(st, m, chunk_ev, sdata,
@@ -465,17 +701,21 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
                                                   cfg->match_min, spans,
                                                   nspans, c)) {
                 if (!c->failed) {
+                    free(ring_save);
                     return lolz_fail(c, LOLY_ERR_INTERNAL,
                                      "token encoding failed");
                 }
+                free(ring_save);
                 return 0;
             }
             if (chunk_ev->failed) {
+                free(ring_save);
                 return lolz_fail(c, LOLY_ERR_INTERNAL, "token event failed");
             }
             plen = lolz_enc_rans_flush(chunk_ev, &payload);
             if (payload == NULL || plen == 0u || plen > 0xFFFFFFFFu) {
                 free(payload);
+                free(ring_save);
                 return lolz_fail(c, LOLY_ERR_INTERNAL,
                                  "payload rANS flush failed");
             }
@@ -493,8 +733,10 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
             }
         }
         lolz_enc_state_restore(st, snap);
+        enc_ring_restore(st, ring_save, ring_n);
         lolz_enc_msnap_restore(m, msnap);
     }
+    free(ring_save);
     if (best_type == 0x3F && raw_allowed) {
         lolz_enc_hdr_chunk(hdr_ev, hs, 0x3Fu, clen, 0u, 0u);
         if (hdr_ev->failed) {
@@ -980,6 +1222,7 @@ static int encode_thread_stream(lolz_ctx *c, const uint8_t *input, size_t len,
                                cfg->max_chain, cfg->no_lz, st.hist, c)) {
         goto done;
     }
+    m.parser_short_rep = cfg->short_rep;
     (void)lolz_enc_parser_init(&m, cfg->parser_mode, cfg->parser_paths,
                                cfg->parser_oh, cfg->parser_os,
                                cfg->parser_long_skip,
@@ -1045,8 +1288,11 @@ static int encode_thread_stream(lolz_ctx *c, const uint8_t *input, size_t len,
                 buf_free(&rec);
                 goto done;
             }
-            if (!raw_used && c_end > saved_upto) {
-                saved_upto = c_end;
+            /* The decoder saves a source span at the first token that
+             * starts at or after its end.  Only the chunk's first token is
+             * known to start there, so count up to the chunk start. */
+            if (!raw_used && (uint64_t)abs_off > saved_upto) {
+                saved_upto = (uint64_t)abs_off;
             }
             chunk_idx++;
             pos += (uint64_t)clen;
@@ -1579,6 +1825,7 @@ static int encode_mtt1_one_block(lolz_ctx *c, const uint8_t *bdata,
                                cfg->max_chain, cfg->no_lz, st.hist, c)) {
         goto done;
     }
+    m.parser_short_rep = cfg->short_rep;
     (void)lolz_enc_parser_init(&m, cfg->parser_mode, cfg->parser_paths,
                                cfg->parser_oh, cfg->parser_os,
                                cfg->parser_long_skip,
@@ -2038,15 +2285,19 @@ int lolz_enc_stream_encode(const uint8_t *input, size_t len,
 {
     *blocks_out = 0u;
     if (cfg->parser_mode != LOLZ_ENC_PARSER_AUTO) {
+        lolz_enc_cfg cw = *cfg;
         enc_run_stats rs;
         rs.chunks = 0u;
         rs.raw_chunks = 0u;
-        return encode_core(input, len, cfg, c, blocks_out, &rs);
+        cw.screen = 0;
+        return encode_core(input, len, &cw, c, blocks_out, &rs);
     }
     {
         lolz_enc_cfg cg = *cfg;
         lolz_enc_cfg co = *cfg;
         lolz_enc_cfg ct = *cfg;
+        lolz_enc_cfg cs = *cfg;
+        lolz_enc_cfg cr;
         enc_buf best;
         enc_buf tmp;
         enc_run_stats best_rs;
@@ -2063,7 +2314,18 @@ int lolz_enc_stream_encode(const uint8_t *input, size_t len,
         best_rs.raw_chunks = 0u;
         tune_model = (cfg->bm != 0 || cfg->bc != 0 || cfg->bll != 4 ||
                       cfg->blr != 4 || cfg->blo != 8);
-        passes = tune_model ? 3u : 2u;
+        passes = (tune_model ? 3u : 2u) + (cfg->screen ? 2u : 0u);
+        /* Levels 4 and 5: the first passes encode exactly as 0.4.0 did; class
+         * 0 and segmented chunks are extra candidates, kept only if smaller,
+         * so the output is never larger. */
+        if (cfg->screen) {
+            cg.short_rep = 0;
+            co.short_rep = 0;
+            ct.short_rep = 0;
+        }
+        cg.screen = 0;
+        co.screen = 0;
+        ct.screen = 0;
         cg.parser_mode = LOLZ_ENC_PARSER_GREEDY;
         co.parser_mode = LOLZ_ENC_PARSER_OPTIMAL;
         tmp_rs.chunks = 0u;
@@ -2137,6 +2399,65 @@ int lolz_enc_stream_encode(const uint8_t *input, size_t len,
             c->progress_pass = 3u;
             c->processed_input = 0u;
             if (!capture_run(input, len, &ct, c, &tmp, &tmp_blocks,
+                             &tmp_rs)) {
+                buf_free(&best);
+                return 0;
+            }
+            if (tmp.len < best.len) {
+                buf_free(&best);
+                best = tmp;
+                tmp.p = NULL;
+                tmp.len = 0u;
+                tmp.cap = 0u;
+                best_blocks = tmp_blocks;
+                cs = ct;
+            } else {
+                buf_free(&tmp);
+            }
+        }
+        /* Class 0 candidate, whole chunks. */
+        if (!all_raw && cfg->screen) {
+            cr = cs;
+            cr.parser_mode = LOLZ_ENC_PARSER_OPTIMAL;
+            cr.screen = 0;
+            cr.short_rep = 1;
+            tmp_rs.chunks = 0u;
+            tmp_rs.raw_chunks = 0u;
+            tmp_blocks = 0u;
+            c->progress_pass = passes - 1u;
+            c->processed_input = 0u;
+            if (!capture_run(input, len, &cr, c, &tmp, &tmp_blocks,
+                             &tmp_rs)) {
+                buf_free(&best);
+                return 0;
+            }
+            if (tmp.len < best.len) {
+                buf_free(&best);
+                best = tmp;
+                tmp.p = NULL;
+                tmp.len = 0u;
+                tmp.cap = 0u;
+                best_blocks = tmp_blocks;
+            } else {
+                buf_free(&tmp);
+            }
+        }
+        /* Segmented candidate: short chunks, each with its own data model.
+         * Not worth its cost when the data already shrinks below 1/64. */
+        if (!all_raw && cfg->screen && best.len > len / 64u) {
+            cs.parser_mode = LOLZ_ENC_PARSER_OPTIMAL;
+            cs.screen = 1;
+            cs.short_rep = 1;
+            cs.gm = ENC_SCREEN_GM;
+            if (cs.chunk_max > ENC_SCREEN_CHUNK) {
+                cs.chunk_max = ENC_SCREEN_CHUNK;
+            }
+            tmp_rs.chunks = 0u;
+            tmp_rs.raw_chunks = 0u;
+            tmp_blocks = 0u;
+            c->progress_pass = passes;
+            c->processed_input = 0u;
+            if (!capture_run(input, len, &cs, c, &tmp, &tmp_blocks,
                              &tmp_rs)) {
                 buf_free(&best);
                 return 0;

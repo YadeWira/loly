@@ -619,6 +619,18 @@ to OS glue:
   `lolz_mono_us()` (`clock_gettime` on POSIX / `QueryPerformanceCounter` on
   Windows).  Full builds and their thread/mutex implementation are unchanged.
 
+## Verification: 0.5.0 (2026-12-22, Wine 10)
+
+- Release, static Linux x64, Linux x86, Windows x64/x86 (full and decoder-only
+  variants as built by the Makefile targets) compiled without warnings and passed
+  selftest (91/91 on seven builds).
+- `tools/release/check_repro.sh --all`: PASS for all 9 targets.
+- Original-packer streams decoded byte-exact by the Linux x64, linux-x86 and
+  windows-x64 decoder builds; Windows and Linux encoder output identical (54/54).
+- `tests/regress/run.sh` passes on Linux (also with the original unpacker) and the
+  full Windows x64 build; on a decoder-only build it stops at its encode step.
+- Not covered: native Windows VMs.
+
 ## Verification: 0.4.0 (2026-12-21, merged main)
 
 Environment: host x86_64 Linux (Debian 13), FPC 3.2.2, GCC 14.2, mingw-w64 12.0,

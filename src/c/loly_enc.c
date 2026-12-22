@@ -338,6 +338,11 @@ static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
     if (lmode == 0 && block_units > 4u * dict_units) {
         block_units = 4u * dict_units;
     }
+    /* mtt1: a block larger than the dictionary makes the original decoder
+     * write wrong data (block units are 2 MiB, dictionary units 16 MiB). */
+    if (lmode == 1 && block_units > 8u * dict_units) {
+        block_units = 8u * dict_units;
+    }
     if (os_exp > oh) {
         os_exp = oh;
     }
@@ -383,10 +388,14 @@ static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
     cfg->parser_os = (uint32_t)os_exp;
     cfg->parser_long_skip = long_skip;
     cfg->parser_short_lens = 0;
+    cfg->short_rep = 1;
     cfg->chunk_max = chunk_max;
     cfg->raw_fallback = 1;
     cfg->lmode = lmode;
     cfg->detect = (options->detect == 0) ? 0 : 1;
+    /* Levels 4 and 5 with detection also try a segmented encode and keep
+       it only when smaller (see lolz_enc_stream_encode). */
+    cfg->screen = (cfg->detect && level >= 4) ? 1 : 0;
     cfg->gm = 2;
     cfg->dmX = 0;
     cfg->dmY = 0;

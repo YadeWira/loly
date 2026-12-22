@@ -1037,7 +1037,9 @@ static uint64_t decode_chunk_main(lolz_dec_state *st, const uint8_t *payload,
         block_idx = 0u;
     }
     if (pos_start == 0u) {
-        uint64_t idx = ((uint64_t)block_idx * 0x1000000ULL + 0xFFFFFFULL) %
+        /* previous byte of the ring: the last byte of the previous 16 MiB
+           block, or of the dictionary for the first one */
+        uint64_t idx = ((uint64_t)block_idx * 0x1000000ULL + dict_bytes - 1u) %
                        dict_bytes;
         last = lolz_ring_get_u_fast(ring, idx);
     } else {
@@ -1081,7 +1083,9 @@ static uint64_t decode_chunk_main(lolz_dec_state *st, const uint8_t *payload,
         if (lolz_rans_bin_fast(&r, m16, slot_off, 14, 5) != 0) {
             outcome = 1;
         } else {
-            if (sid != 99u && sid <= 8u) {
+            /* 9..13 (float chunk types 32..36, -dtf1) code the second bit too;
+               they never select a special model */
+            if (sid != 99u) {
                 outcome = (lolz_rans_bin_fast(&r, m16, slot_off + 2u, 14, 5) != 0)
                               ? 2
                               : 0;
@@ -1121,6 +1125,9 @@ static uint64_t decode_chunk_main(lolz_dec_state *st, const uint8_t *payload,
             int newst = 0;
             uint64_t dist;
             uint64_t src;
+            uint8_t junk[16];
+            uint32_t njunk = 0u;
+            uint64_t junk_at = 0u;
             if (!decode_match(st, &r, ctx, lit_state, last, rep0s,
                               st->hist[0], &length, &dm1, &newst)) {
                 if (r.error) {
@@ -1128,10 +1135,31 @@ static uint64_t decode_chunk_main(lolz_dec_state *st, const uint8_t *payload,
                 }
                 return 0u;
             }
+            if ((uint64_t)length > total - rel) {
+                lolz_fail(c, LOLY_ERR_FILE, "token exceeds chunk");
+                return 0u;
+            }
             dist = dm1 + 1u;
             {
                 uint64_t dm = dist % dict_bytes;
                 src = (cur >= dm) ? (cur - dm) : (cur + dict_bytes - dm);
+            }
+            /* A source that starts in an earlier 16 MiB block and runs past
+               its end is copied by the original in 16-byte steps, which
+               leaves up to 15 bytes of junk ahead of the match (visible to
+               distances close to the dictionary size). */
+            if (dm1 >= (cur & 0xFFFFFFu) &&
+                (src & 0xFFFFFFu) + length > 0x1000000u) {
+                uint32_t k = 0x1000000u - (uint32_t)(src & 0xFFFFFFu);
+                uint32_t w = (k + 15u) & ~15u;
+                uint64_t end = (src | 0xFFFFFFu) + 1u;
+                uint32_t j;
+                for (j = length; j < w; j++) {
+                    uint64_t rp = end + (j - k);
+                    junk[njunk++] = (rp < dict_bytes)
+                        ? lolz_ring_get_u_fast(ring, rp) : 0u;
+                }
+                junk_at = cur + length;
             }
             if (dist == 1u) {
                 uint8_t b = lolz_ring_get_u_fast(ring, src);
@@ -1144,6 +1172,12 @@ static uint64_t decode_chunk_main(lolz_dec_state *st, const uint8_t *payload,
             } else if (!copy_match_bytes(ring, dict_bytes, src, &cur,
                                         length, &last, c)) {
                 return 0u;
+            }
+            if (njunk != 0u) {
+                uint32_t j;
+                for (j = 0u; j < njunk && junk_at + j < dict_bytes; j++) {
+                    lolz_ring_set_u_fast(ring, junk_at + j, junk[j]);
+                }
             }
             rel += (uint64_t)length;
             abs_pos += (uint64_t)length;
@@ -1167,9 +1201,16 @@ static uint64_t decode_chunk_main(lolz_dec_state *st, const uint8_t *payload,
                 lolz_fail(c, LOLY_ERR_FILE, "rANS stream underrun");
                 return 0u;
             }
+            /* A special token that runs past the chunk end makes the
+               original decoder loop forever: no packer emits one. */
+            if ((uint64_t)nb > total - rel) {
+                lolz_fail(c, LOLY_ERR_FILE, "token exceeds chunk");
+                return 0u;
+            }
             for (i = 0; i < nb; i++) {
                 lolz_ring_set_u_fast(ring, cur + (uint64_t)i, wbytes[i]);
             }
+            lolz_ring_special_tail(ring, cur, (int)sid);
             if (nb > 0 && !lolz_out_bytes(c, wbytes, (size_t)nb)) {
                 return 0u;
             }

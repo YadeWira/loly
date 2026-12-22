@@ -99,6 +99,7 @@ typedef struct lolz_enc_matcher {
     uint32_t parser_os;
     uint32_t parser_long_skip;
     int parser_short_lens;
+    int parser_short_rep;
     struct lolz_enc_parser *parser; /* optimal-parser workspace (lazy) */
 } lolz_enc_matcher;
 
@@ -125,7 +126,6 @@ int lolz_enc_matcher_candidates(lolz_enc_matcher *m, size_t pos,
 typedef struct lolz_enc_msnap {
     int32_t *head3;
     int32_t *head2;
-    int32_t *prev3;
     size_t n;
     size_t inserted;
 } lolz_enc_msnap;

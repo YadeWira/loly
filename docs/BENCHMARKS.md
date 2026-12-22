@@ -1,4 +1,74 @@
-# Benchmarks: loly vs original lolz v22c4b (0.4.0 campaign, 0.3.0 codec)
+# Benchmarks: loly vs original lolz v22c4b
+
+## 0.5.0 measurements (2026-12-22)
+
+Measured on the 0.5.0 tree against 0.4.0 rebuilt from tag sources on the same host.
+The host was shared and heavily loaded (load average about 30-78), so **no wall
+times are reported**: only stream sizes and paired CPU-time (user+sys) ratios.
+All runs use `--threads=1`. Decode speed was not re-measured.
+
+### Corpus survey (134 files, 50,986,537 B of input)
+
+Sample of the local file-format corpus, 12 files per category (2 unknown).
+Original sizes are from packing with `-mt1 -d16m`, not the original's default
+options. All loly streams round-tripped with loly 0.5.0; the original unpacker
+decoded all 268 L4/L5 0.5.0 streams byte-exact.
+
+| level | 0.4.0 B | 0.5.0 B | 0.5.0 vs 0.4.0 | 0.4.0 vs orig | 0.5.0 vs orig | vs 0.4.0 smaller/equal/larger | vs orig smaller/equal/larger | CPU 0.5.0/0.4.0 (total, median, max) |
+|---|---:|---:|---:|---:|---:|---|---|---|
+| L1 | 33,095,966 | 33,095,966 | 0.00% | +6.71% | +6.71% | 0/134/0 | 2/0/132 | 1.00, 1.01, 1.39 |
+| L3 | 31,444,671 | 31,372,854 | -0.23% | +1.38% | +1.15% | 76/11/47 | 46/1/87 | 1.02, 1.02, 1.67 |
+| L4 | 31,392,844 | 31,088,435 | -0.97% | +1.22% | +0.23% | 84/50/0 | 74/0/60 | 2.88, 3.39, 6.05 |
+| L5 | 31,379,382 | 31,073,364 | -0.98% | +1.17% | +0.19% | 88/46/0 | 82/0/52 | 2.73, 3.35, 5.78 |
+
+The worst L3 growth is +2.15 % (53,983 -> 55,146 B). L5 is larger than L3 on 5
+files (871 B in total; 8 files and 2,445 B in 0.4.0).
+
+| category (files) | L1 vs orig | L3 vs orig | L4 vs orig | L5 vs orig | L3 vs 0.4.0 | L4 vs 0.4.0 | L5 vs 0.4.0 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| audio (12) | +5.57% | +0.75% | +0.02% | +0.01% | -0.02% | -0.73% | -0.74% |
+| document (12) | +3.08% | +0.62% | +0.39% | +0.32% | -0.07% | -0.18% | -0.15% |
+| executable (12) | +3.59% | +0.61% | +0.32% | +0.26% | -0.03% | -0.21% | -0.22% |
+| font (12) | +17.88% | +1.09% | +0.26% | +0.09% | -0.62% | -1.05% | -0.91% |
+| image (12) | +2.42% | -0.14% | -0.21% | -0.25% | -0.13% | -0.15% | -0.17% |
+| music (12) | +15.46% | +2.93% | -0.03% | -0.07% | -1.59% | -4.07% | -3.99% |
+| other (12) | +11.28% | +0.85% | +0.25% | -0.04% | -0.11% | -0.18% | -0.21% |
+| poly (12) | +25.94% | +4.11% | +0.10% | +0.06% | -2.19% | -5.34% | -4.98% |
+| text (12) | +53.58% | +1.43% | -0.89% | -0.77% | +0.03% | -0.58% | -0.66% |
+| video (12) | +5.34% | +0.92% | +0.49% | +0.41% | -0.07% | -0.28% | -0.32% |
+| archive (12) | +4.70% | +1.89% | +0.28% | +0.26% | -0.19% | -1.74% | -1.77% |
+| unknown (2) | +14.83% | +0.50% | +0.19% | -0.07% | -0.08% | -0.09% | -0.19% |
+
+### 35-case campaign (14,315,909 B)
+
+| variant | 0.4.0 B | 0.5.0 B | cases smaller/equal/larger vs 0.4.0 |
+|---|---:|---:|---|
+| L1 | 3,667,390 | 3,667,390 | 0/35/0 |
+| L3 | 3,533,876 | 3,533,932 | 2/28/5 |
+| L5 | 3,455,543 | 3,449,051 | 5/30/0 |
+| L3 `--detect=off` | 3,638,900 | 3,638,962 | 5/24/6 |
+| L3 `--ldmf=off` | 3,533,876 | 3,533,932 | 2/28/5 |
+| L3 `--threads=4` | 3,575,233 | 3,575,331 | 3/26/6 |
+| L3 `--lmode=1 --threads=4` | 3,533,868 | 3,533,924 | 2/28/5 |
+
+A separate paired run gave L4 3,482,676 -> 3,451,381 B (-0.90 %, CPU x2.71) and
+L5 CPU x3.51 for -0.19 %. Some files gain nothing: `gen_text_4m` at L5 keeps the
+same size (915,966 B) at several times the encode cost.
+
+13-case subset against the original default options (1,421,142 B):
+
+| level | 0.5.0 B | vs original | smaller/equal/larger |
+|---|---:|---:|---|
+| L1 | 1,501,822 | +5.68% | 5/0/8 |
+| L3 | 1,484,878 | +4.48% | 8/0/5 |
+| L5 | 1,453,277 | +2.26% (0.4.0: +2.67%) | 8/0/5 |
+
+---
+
+The rest of this document is **historical** (0.4.0 campaign, 0.3.0 codec). Its
+loly L3/L5 sizes and all encode times do not describe 0.5.0.
+
+## Benchmarks: 0.4.0 campaign, 0.3.0 codec (historical)
 
 Reproducible benchmark suite in `tools/bench/` and a fresh measurement
 campaign run on the shared host `pcforum` on 2026-12-21 (UTC) for current

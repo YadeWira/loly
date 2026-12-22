@@ -166,12 +166,12 @@ expect_stdout_has "usage: loly a" "-h"
 
 run --version
 expect_rc 0 "--version"
-expect_stdout_has "loly 0.4.0" "--version"
+expect_stdout_has "loly 0.5.0" "--version"
 expect_stdout_has "lolz v22c4b" "--version"
 
 run -V
 expect_rc 0 "-V"
-expect_stdout_has "loly 0.4.0" "-V"
+expect_stdout_has "loly 0.5.0" "-V"
 
 # --- no args / usage errors ----------------------------------------------
 run
@@ -1205,6 +1205,29 @@ expect_exists "$WORK/splitctree.llyc.001" "split container part 001"
 run x -o - "$WORK/splitctree.llyc.001"
 expect_rc 2 "split container stdout rejected"
 expect_stderr_has "container extraction cannot be written to stdout" "split container stdout message"
+
+# --- higher levels never lose to the default level on data with models ------
+# Level 5 also tries segmented chunks; it keeps them only when smaller.
+for f in structured_64k raw24_48k raw32_64k text_64k zero_64k; do
+  run a -q -f --level=3 -o "$WORK/lv3.lly" "$ROOT/tests/fixtures/inputs/$f.bin"
+  expect_rc 0 "level 3 $f"
+  run a -q -f --level=5 -o "$WORK/lv5.lly" "$ROOT/tests/fixtures/inputs/$f.bin"
+  expect_rc 0 "level 5 $f"
+  if [ "$(wc -c < "$WORK/lv5.lly")" -le "$(wc -c < "$WORK/lv3.lly")" ]; then
+    ok
+  else
+    fail "level 5 larger than level 3: $f"
+  fi
+done
+
+# --- original stream that crosses a 16 MiB block boundary -------------------
+run x -q -f --max-output=0 -o "$WORK/orig17m" "$ROOT/tests/regress/orig_d64m_17m.lolz"
+expect_rc 0 "original -d64m stream over 16 MiB"
+if [ "$(sha256sum < "$WORK/orig17m" | cut -d' ' -f1)" = "5faef65c2d486b0af8b684f79e36712f8a08b99bd476083aa541711f01650826" ]; then
+  ok
+else
+  fail "original -d64m stream over 16 MiB: wrong output"
+fi
 
 # --- final report ---------------------------------------------------------
 if [ "$FAILS" -ne 0 ]; then

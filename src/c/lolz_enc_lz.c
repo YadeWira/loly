@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define LOLZ_ENC_DICT_GUARD 32u
+
 /* ------------------------------------------------------------------------- */
 /* Model buffer initial templates (mirror of decoder build_b50 / build_b58)  */
 /* ------------------------------------------------------------------------- */
@@ -402,7 +404,11 @@ int lolz_enc_matcher_init(lolz_enc_matcher *m, const uint8_t *data,
     }
     m->data = data;
     m->n = n;
-    m->dict_bytes = dict_bytes;
+    /* The original decoder clobbers a few bytes just ahead of the cursor
+       (see lolz_ring_special_tail and the 16-byte match copy), so never
+       reference the oldest bytes of the window. */
+    m->dict_bytes = (dict_bytes > LOLZ_ENC_DICT_GUARD)
+                        ? dict_bytes - LOLZ_ENC_DICT_GUARD : dict_bytes;
     if (max_chain < 1u) {
         max_chain = 1u;
     }
@@ -456,10 +462,7 @@ int lolz_enc_msnap_init(lolz_enc_msnap *snap, const lolz_enc_matcher *m,
     snap->head3 = (int32_t *)malloc((size_t)LOLZ_ENC_H3_BUCKETS *
                                     sizeof(int32_t));
     snap->head2 = (int32_t *)malloc(65536u * sizeof(int32_t));
-    snap->prev3 = (m->n > 0u) ? (int32_t *)malloc(m->n * sizeof(int32_t))
-                              : NULL;
-    if (snap->head3 == NULL || snap->head2 == NULL ||
-        (m->n > 0u && snap->prev3 == NULL)) {
+    if (snap->head3 == NULL || snap->head2 == NULL) {
         lolz_enc_msnap_free(snap);
         return lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
     }
@@ -473,7 +476,6 @@ void lolz_enc_msnap_free(lolz_enc_msnap *snap)
     }
     free(snap->head3);
     free(snap->head2);
-    free(snap->prev3);
     memset(snap, 0, sizeof(*snap));
 }
 
@@ -482,20 +484,16 @@ void lolz_enc_msnap_take(const lolz_enc_matcher *m, lolz_enc_msnap *snap)
     memcpy(snap->head3, m->head3,
            (size_t)LOLZ_ENC_H3_BUCKETS * sizeof(int32_t));
     memcpy(snap->head2, m->head2, 65536u * sizeof(int32_t));
-    if (snap->n > 0u) {
-        memcpy(snap->prev3, m->prev3, snap->n * sizeof(int32_t));
-    }
     snap->inserted = m->inserted;
 }
 
+/* prev3[] is not saved: a trial only writes entries at or after
+ * snap->inserted, and those are written again when reinserted. */
 void lolz_enc_msnap_restore(lolz_enc_matcher *m, const lolz_enc_msnap *snap)
 {
     memcpy(m->head3, snap->head3,
            (size_t)LOLZ_ENC_H3_BUCKETS * sizeof(int32_t));
     memcpy(m->head2, snap->head2, 65536u * sizeof(int32_t));
-    if (snap->n > 0u) {
-        memcpy(m->prev3, snap->prev3, snap->n * sizeof(int32_t));
-    }
     m->inserted = snap->inserted;
 }
 
@@ -1108,6 +1106,15 @@ static int emit_rep_match(lolz_enc_state *st, lolz_enc_evvec *ev,
     uint64_t rep0_dist = st->hist[0];
     uint64_t dm1 = st->hist[idx];
 
+    if (length == 1u) {
+        if (idx != 0) {
+            ev->failed = 1;
+            return 0;
+        }
+        code_match_class(st, ev, ctx, 0, lit_state, last, rep0s, rep0_dist);
+        *newst = (int)lolz_state_rep0_a290[lit_state];
+        return 1;
+    }
     if (length == 2u) {
         int k;
         if (idx > 3) {
@@ -1292,7 +1299,7 @@ static int encode_chunk_lz(lolz_enc_state *st, lolz_enc_matcher *m,
         block_idx = 0u;
     }
     if (pos_start == 0u) {
-        uint64_t idx = ((uint64_t)block_idx * 0x1000000ULL + 0xFFFFFFULL) %
+        uint64_t idx = ((uint64_t)block_idx * 0x1000000ULL + dict_bytes - 1u) %
                        dict_bytes;
         last = lolz_ring_read_u(&st->ring, idx);
     } else {
@@ -1372,7 +1379,7 @@ static int encode_chunk_lz(lolz_enc_state *st, lolz_enc_matcher *m,
         if (kind == 0) {
             uint8_t byte = sdata[rel];
             lolz_enc_ev_bin(ev, st->b50, slot_off, 14u, 5u, 0);
-            if (sid != 99u && sid <= 8u) {
+            if (sid != 99u) {
                 lolz_enc_ev_bin(ev, st->b50, slot_off + 2u, 14u, 5u, 0);
             }
             code_literal(st, ev, ctx, byte, stslot, last, rep0s);
@@ -1470,11 +1477,16 @@ static int encode_chunk_special(lolz_enc_state *st, lolz_enc_matcher *m,
         block_idx = 0u;
     }
     if (pos_start == 0u) {
-        uint64_t idx = ((uint64_t)block_idx * 0x1000000ULL + 0xFFFFFFULL) %
+        uint64_t idx = ((uint64_t)block_idx * 0x1000000ULL + dict_bytes - 1u) %
                        dict_bytes;
         last = lolz_ring_read_u(&st->ring, idx);
     } else {
         last = lolz_ring_read_u(&st->ring, cur - 1u);
+    }
+    if (m != NULL) {
+        /* matches must not run past this chunk (or trial sample) */
+        m->chunk_start = (size_t)st->abs_pos;
+        m->chunk_end = (size_t)st->abs_pos + total;
     }
     while (rel < total) {
         uint32_t ctx = 0u;
@@ -1592,6 +1604,7 @@ static int encode_chunk_special(lolz_enc_state *st, lolz_enc_matcher *m,
                 return 0;
             }
             ring_write_slice(st, cur, outbytes, (size_t)width);
+            lolz_ring_special_tail(&st->ring, cur, (int)sid);
             cur = (cur + (uint64_t)width) % dict_bytes;
             rel += (size_t)width;
             last = outbytes[width - 1u];
@@ -1599,7 +1612,7 @@ static int encode_chunk_special(lolz_enc_state *st, lolz_enc_matcher *m,
         } else {
             uint8_t byte = sdata[rel];
             lolz_enc_ev_bin(ev, st->b50, slot_off, 14u, 5u, 0);
-            if (sid != 99u && sid <= 8u) {
+            if (sid != 99u) {
                 lolz_enc_ev_bin(ev, st->b50, slot_off + 2u, 14u, 5u, 0);
             }
             code_literal(st, ev, ctx, byte, stslot, last, rep0s);

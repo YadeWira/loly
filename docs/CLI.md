@@ -10,7 +10,7 @@ line is **not** reproduced by the modern parser; it is available through the
 native legacy compatibility layer (`loly compat ...` and `argv[0]` aliases,
 § Legacy compatibility).
 
-Status note (0.4.0): the **decoder** core is implemented (`loly_decode`,
+Status note (0.5.0): the **decoder** core is implemented (`loly_decode`,
 `loly_inspect`, `loly_decode_stream`, `loly_inspect_stream` in `src/c/`), so
 `x`, `t`, `info` and `list` work on lolz v22c4b streams; 0.3.0 added
 folder/container handling (`.llyc` v1/v2), embedded OSREP v7 and optional
@@ -43,7 +43,7 @@ The ldmf long-distance match finder is implemented for `mtt0` streams
 (`--ldmf=on` emits the per-thread blob, long-distance match spans and
 ldmf-aware token skipping; levels 3..5 enable it, levels 1..2 leave it off);
 `mtt1` (`--lmode=1`) forces it off as the format requires.  `--threads=N`
-(0 = auto) drives real workers/multi-stream framing: `mtt0` splits input into
+(default 1; 0 = auto) drives real workers/multi-stream framing: `mtt0` splits input into
 `mt` independent per-thread streams (own models/ring/ldmf blob/H, round-major
 records; effective cap 16 because the header `mt` field is 4 bits), `mtt1`
 encodes independent blocks in a worker pool with inline `[V][H][L][data]`.
@@ -363,7 +363,7 @@ modern CLI (they belong to the legacy compatibility layer).
 | `--output-dir=DIR` | a, x | output directory (not `-`) |
 | `-` | a, x, t, info, list, bench | input path meaning stdin (spooled; no mixing with files; single occurrence) |
 | `-f`, `--force` | a, x | replace an existing output (see rules above) |
-| `-th N`, `--threads=N` | a, x, t, bench | worker threads: 0 (auto) or 1..256 (default: auto) |
+| `-th N`, `--threads=N` | a, x, t, bench | worker threads: 0 (auto) or 1..256 (default: **1**; it was auto up to 0.4.0) |
 | `--max-output=SIZE` | x, t | cap decoded output; binary K/M/G suffix (`256M` default, `0` = no limit); checked by the decoder both against declared sizes and bytes emitted |
 | `--no-verify` | a | skip decoding the encoded temp stream and byte-comparing it with the input before publishing |
 | `--no-sync` | a, x | skip `fsync` of the temporary and the destination directory before/after publishing (faster, less durable) |
@@ -529,18 +529,25 @@ again by the C codec core:
 Preset levels (`--level=N`; encoder parameter fields left unset use the
 preset value, then explicit options override it):
 
-| level | dict | block-size | chunk preset | parser | chain | parser-paths | ldmf | ldmf-parser |
-|---:|---|---|---|---|---:|---:|---|---|
-| 1 | 16M | 16M | 256K | greedy | 64 | 1 | off | 0 |
-| 2 | 32M | 32M | 512K | lazy | 80 | 2 | off | 0 |
-| 3 (default) | 64M | 32M | 2M | auto | 64 | 4 | on | 0 |
-| 4 | 256M | 64M | 2M | auto | 128 | 8 | on | 1 |
-| 5 | 1024M | 128M | 2M | auto | 192 | 16 | on | 2 |
+| level | dict | block-size | chunk preset | parser | chain | parser-paths | ldmf | ldmf-parser | extra candidates (0.5.0, detect on) |
+|---:|---|---|---|---|---:|---:|---|---|---|
+| 1 | 16M | 16M | 256K | greedy | 64 | 1 | off | 0 | none |
+| 2 | 32M | 32M | 512K | lazy | 80 | 2 | off | 0 | none |
+| 3 (default) | 64M | 32M | 2M | auto | 64 | 4 | on | 0 | none (class 0 in optimal parse) |
+| 4 | 256M | 64M | 2M | auto | 128 | 8 | on | 1 | class 0, segmented |
+| 5 | 1024M | 128M | 2M | auto | 192 | 16 | on | 2 | class 0, segmented |
 
 Other encoder parameters take the original defaults (lmode 0, ldmf-min-len
 8, ldmf-memory 1, detect on, oh 12, os 8, fba 256, fbb 0) unless given.
-`--threads` is the common switch; the CLI passes 0 (= auto) or 1..256 to the
-encoder. Encoder parameter options are only accepted for `a` (usage error 2
+`--threads` is the common switch; the CLI passes 1 by default, or 0 (= auto) or
+1..256, to the encoder.
+
+Since 0.5.0 the optimal parser emits class 0 (one-byte rep0) tokens. With
+detection on, levels 4 and 5 also try class 0 whole chunks and a segmented
+candidate (chunks of up to 32 KiB, each with its own data model and row-width
+hints) and keep one only if it is smaller. This costs about 2.7-2.9x the encode
+CPU time of 0.4.0 at those levels (`docs/BENCHMARKS.md`). `mtt1` block size is
+also capped at the dictionary size. Encoder parameter options are only accepted for `a` (usage error 2
 on other commands).
 
 Parser/option mapping:
@@ -579,12 +586,12 @@ Parser/option mapping:
   `-ldl` granularity exponent, `-ldc` memory ratio and `-lde` matcher clone
   heuristics; the wire format is unchanged.  `--lmode=1` (`mtt1`) forces ldmf
   off (byte8 bit0 = 0, no blob), as the original packer does.
-- **`--threads=N`** (default auto, 0 passed by the CLI; explicit 1..256
+- **`--threads=N`** (default 1; 0 = auto; explicit 1..256
   validated) uses real workers/multi-stream framing as described above.
   In `mtt0`, multi-stream encoding resets models per stream, so more threads
-  can trade some ratio for speed (e.g. the 35-fixture corpus: 0.7090 at auto
+  can trade some ratio for speed (e.g. the 35-fixture corpus: 0.7090
   single-stream vs 0.7183 at `--threads 4` quick); `mtt1` independent blocks
-  parallelize with smaller changes.  `--threads=1` reproduces the previous
+  parallelize with smaller changes.  `--threads=1` (the default) gives
   single-stream output.
 - **`--block-size`** is capped for `mtt0` by `min(SIZE, dictionary/2)` (the
   original packer validation `blockbyte <= 4*dict_units - 1`), so streams with

@@ -29,7 +29,7 @@ build matrix in `docs/PLATFORMS.md`.
   `loly_dec.h`). The FreePascal mirror is `LOLY_ABI_VERSION = 2` in
   `src/fpc/loly_capi.pas`.
 - **Codec version string**: `loly_codec_version()` returns a static string
-  (`"0.4.0"` for this tree); `loly_codec_capabilities()` returns a bitmask of
+  (`"0.5.0"` for this tree); `loly_codec_capabilities()` returns a bitmask of
   `LOLY_CAP_DECODE | LOLY_CAP_ENCODE | LOLY_CAP_INSPECT` (`7` in the full
   library, `5` in decoder-only builds). Stream format version is 22 (lolz
   v22c4b). The C API covers raw v22c4b streams only; `.llyc` containers
@@ -530,7 +530,7 @@ end;
   `LOLY_DEC_F_TEST_ONLY`, malformed-input and missing-sink error contracts.
   Built by `make examples` (`build/examples/loly_c_api_demo`).
 - `examples/loly_pascal_demo.pas` — the same roundtrip through `loly_capi`.
-- `tests/api_smoke.sh` (run by `make check`, **19 checks** in 0.4.0) verifies
+- `tests/api_smoke.sh` (run by `make check`, **19 checks** since 0.4.0) verifies
   the archive contents (full vs decoder-only), runs and recompiles the C
   example with strict warnings, compiles/runs a decoder-only C probe against
   `lib-linux-x64-decoder/libloly.a`, and compiles/runs the Pascal example

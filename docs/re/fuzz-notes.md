@@ -550,3 +550,37 @@ python3 -I tests/extra/run_mutation_fuzz.py \
   --seed 140014 --jobs 8 \
   --work-dir /mnt/IA_LAB/agentes/loly/work/wp14/loly_run_mut
 ```
+
+## Original packer defect: `-mt>1 -dt0` with ldmf stores wrong data
+
+`lolz_x64.exe` can write a stream that does not contain the input. No decoder
+can recover the original from such a stream; loly decodes exactly what is
+stored (the format has no checksum, so there is no error to report).
+
+Observed (v22c4b under Wine) on one 160 MiB input made of 48 MiB of mixed
+corpus data, 64 MiB of other mixed data and the first 48 MiB again:
+
+| options | result of `loly x` against the input |
+|---|---|
+| `-mt4 -dt0 -d16m` (two runs) | differs from offset 120 MiB on |
+| `-mt4 -dt0 -d16m -ldmf0` | identical |
+| `-mt4 -d16m` (detection on) | identical |
+| `-mt1 -dt0 -d16m` | identical |
+| `-mt4 -dt0` (auto dictionary 48 MiB) | identical |
+
+Evidence that the packer is at fault:
+
+- The wrong region holds raw (type `0x3F`) chunks, whose bytes are stored
+  verbatim in the stream. Those 32 KiB runs are found byte for byte in the
+  `.lolz` file and are not the input at that position: they come from about
+  111.92 MiB earlier in the input.
+- Every coded chunk of the stream ends with all payload bytes consumed and the
+  rANS state back at `0x800000`, so the decoder stays in step with the encoder.
+
+The original unpacker cannot be used as a cross-check because it page-faults on
+`-dt0` streams. The cause inside the packer was not traced, and the exact
+trigger conditions are not known beyond the table above. Do not use `-dt0` with
+more than one thread in the original packer unless the result is verified
+against the input. `loly a --detect=off` is not affected: it emits only type 0
+and raw chunks, and large multi-threaded outputs unpack correctly with the
+original unpacker.

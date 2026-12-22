@@ -820,7 +820,7 @@ int lolz_enc_ldmf_encode_blob(uint64_t total_size,
         uint64_t len = (uint64_t)pieces[i].len;
         uint64_t a;
         uint64_t bb;
-        if (len == 0u || len > 65535u) {
+        if (len == 0u || len > LOLZ_ENC_LDMF_MAX_PIECE) {
             lolz_fail(ctx, LOLY_ERR_INTERNAL, "bad ldmf piece length");
             goto done;
         }
@@ -1373,8 +1373,8 @@ int lolz_enc_ldmf_plan_build(const uint8_t *data, size_t len,
                 lim = chunk_ends[ci];
             }
             take64 = lim - cur;
-            if (take64 > 65535u) {
-                take64 = 65535u;
+            if (take64 > LOLZ_ENC_LDMF_MAX_PIECE) {
+                take64 = LOLZ_ENC_LDMF_MAX_PIECE;
             }
             if (take64 == 0u) {
                 free(matches);

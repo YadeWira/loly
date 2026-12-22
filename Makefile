@@ -459,6 +459,7 @@ check: all examples $(LIB_ARCHIVE) $(LIB_DEC_ARCHIVE)
 	tests/cli/container_smoke.sh
 	tests/cli/srep_smoke.sh
 	tests/api_smoke.sh
+	tests/regress/run.sh $(BUILD)/loly
 
 check_static: static-linux-x64 static-linux-x64-decoder
 	@file "$(SLX64_BUILD)/loly" | grep -q 'statically linked'

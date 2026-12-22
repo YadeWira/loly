@@ -1,6 +1,83 @@
 loly NEWS
 =========
 
+0.5.0 (2026-12-22) — decoder and encoder correctness fixes, smaller L3-L5 output, default one thread
+---------------------------------------------------------------------------------------------------
+
+**IMPORTANT: read this if you used loly 0.1.0 through 0.4.0.**
+
+1. **Those versions could not decode many original lolz streams**, although the
+   documentation claimed "100 %" decoding. Affected (error or wrong output):
+   * inputs over 16 MiB packed with a dictionary above 16 MiB (this includes the
+     original packer's default `-d64m`);
+   * DXT5 content under the original's default `-dm34`;
+   * streams that depend on the bytes just after a raw24 or DXT5 token;
+   * `-dtf1` float chunks.
+2. **Their encoder could write streams that the original decoder rejects or
+   decodes wrongly**: dictionary above 16 MiB (levels 2-5 allow one) on a stream
+   or block longer than 16 MiB, ldmf pieces over 32 KiB, a raw chunk over an
+   ldmf source, and `--lmode=1` with a block larger than the dictionary. loly
+   shared some of these mistakes, so its own round-trip check did not see them.
+   **Verify such files against the originals and recompress from the originals.**
+3. Streams made by older loly from data larger than the dictionary may, in rare
+   cases, **decode differently or be rejected in 0.5.0**, which now follows the
+   original decoder. Raw streams carry no checksum, so this can be silent:
+   compare with the original file (`.llyc` containers check SHA-256, so `loly t`
+   reports it). If the original is gone, extract with the loly version that
+   made the file, then recompress with 0.5.0.
+
+Decoder fixes:
+
+* "Previous byte" at the start of each 16 MiB block now comes from the previous
+  block (or the end of the dictionary), not from the end of the current one.
+* DXT5 alpha cost uses the original's byte-wise zigzag (`-dm` adaptive
+  selection).
+* Ring bytes overwritten by the original after 3-byte raw and 6-byte DXT tokens,
+  and by 16-byte match copies across a 16 MiB block end, are reproduced.
+* States 9..13 (float chunk types 32..36) code the second outcome bit.
+* A token running past the end of its chunk is a clean error (the original loops
+  forever on it).
+
+Encoder fixes: the items in point 2; matches no longer use the oldest 32 bytes of
+the window; trial encodes restore the dictionary ring; alpha zigzag as above.
+
+Compression changes:
+
+* The optimal parser now emits class 0 (one-byte rep0) tokens (affects levels
+  3-5; levels 1 and 2 do not use that parser).
+* Levels 4 and 5 (detection on) also try class 0 whole chunks and a segmented
+  encode (32 KiB chunks, each with its own data model, with row-width hints) and
+  keep a candidate only when it is smaller.
+* Measured on 134 corpus files (`--threads=1`): L4 -0.97 % and L5 -0.98 % total
+  size against 0.4.0 with no file larger; L3 -0.23 % total but 47 of 134 files
+  larger (worst +2.15 %); L1 identical.
+* **Cost:** L4/L5 encoding uses about 2.7-2.9x the CPU time of 0.4.0 (up to about
+  6x on single files), sometimes for no gain. L1 and L3 encode CPU time is
+  essentially unchanged.
+
+Behaviour changes:
+
+* **The default `--threads` is now 1** (it was auto), in `loly a` and in
+  `loly compat`, matching the original's `-mt1`. More threads split the
+  dictionary and cost ratio. Large inputs take longer in wall time by default;
+  use `--threads=0` for the old automatic choice.
+
+Defects found in the **original** v22c4b (not reproduced by loly's encoder):
+
+* `-rt1` (rolz) can write streams that the original unpacker crashes or hangs on,
+  so the data cannot be recovered; loly rejects them. The author states that `-rt` and `-lm` do
+  not work (<https://krinkels.org/resources/lolz.264/>).
+* `-dt0` with `-mt>1` can store data that is not the input (`docs/re/fuzz-notes.md`).
+* `-gm01`, `-gm11` and `-gm21` on 24-bit raw content wrote streams that the
+  original unpacker crashes on; loly cannot decode them either.
+
+Verification: 57 original-packer streams (100 KB to 70 MB): the original unpacker
+decodes 50 and loly matches all 50 (Linux x64, linux-x86 decoder, windows-x64
+decoder under Wine); the other 7 (`-dt0`) decode to the exact input. 130 of 130
+loly encode jobs were unpacked byte-exact by the original. New
+`tests/regress/` (part of `make check`); selftest 91/91 on seven builds;
+reproducible-build check passed for all nine targets.
+
 0.4.0 (2026-12-21) — container metadata, split volumes, streams/API, reproducible builds, OSREP v6/SREP library, benchmarks
 ---------------------------------------------------------------------------------------------------------------------------
 

@@ -11,8 +11,14 @@
 
 #include "lolz_common.h"
 
+/* Longest descriptor piece.  The format allows 65535, but the original
+ * decoder reads pieces it has swapped out to its temp file through a 32 KiB
+ * buffer and crashes on longer ones; the original packer stays <= 32767. */
+#define LOLZ_ENC_LDMF_MAX_PIECE 32767u
+
 /* A single ldmf descriptor piece (destination, source, length).  Length is
- * 1..65535; source spans advance monotonically without overlap and stay
+ * 1..LOLZ_ENC_LDMF_MAX_PIECE; source spans advance monotonically without
+ * overlap and stay
  * before their destination. */
 typedef struct lolz_enc_ldmf_piece {
     uint64_t dest;

@@ -32,7 +32,7 @@ and timing code: POSIX pthreads/`clock_gettime`/`sysconf` on Unix,
   count (the `auto` parser uses pass 1/2 greedy and 2/2 optimal; workers
   aggregate processed bytes through the shared mutex-serialised callback).
 - Decoder modules (WP13) implement `loly_decode`, `loly_inspect`,
-  `loly_codec_version` ("0.4.0") and `loly_codec_capabilities`
+  `loly_codec_version` ("0.5.0") and `loly_codec_capabilities`
   (`LOLY_CAP_DECODE | LOLY_CAP_ENCODE | LOLY_CAP_INSPECT`), porting
   `tools/ref/lolz_refdec.py`:
   - `lolz_common.c/.h` — decode context, error filling, input loading for all
@@ -259,7 +259,7 @@ effective parameters are resolved there:
 | `--ldmf-min-len=N` | minimum long-distance match length `1 << N` bytes (5..12; default 8 = 256); finder rejects shorter spans (also quantizes min length, approximating `-ldl` granularity) |
 | `--ldmf-memory=N` | hash-table memory budget `16 MiB << min(N,4)` (0..9; default 1 = 32 MiB); table capacity is sized `min(next_pow2(2*grid), budget_slots)` and bounded probes cap work (approximates `-ldc`) |
 | `--ldmf-parser=0\|1\|2` | hash grid step 16/8/4 bytes (default preset 0/1/2 for levels 3/4/5); step is doubled when the `--ldmf-memory` budget cannot hold the grid at <= ~75% load (approximates the original `-lde` matcher clones by search density) |
-| `--threads` | requested worker threads (0 = auto, 1..256 validated; effective cap 16 because the header `mt` field is 4 bits).  Auto resolves to `min(online CPUs, 16, floor(len / 2 MiB))`, at least 1, so inputs smaller than 2 MiB stay single-stream (baseline corpora unchanged); explicit counts split even small inputs.  In `mtt0` the count is the stream count `S` (also capped by input bytes) stored in header `mt`; each stream owns its models/ring/matcher/H/ldmf blob and records are written round-major/thread-minor.  In `mtt1` it is the worker-pool size (capped by block count) and stored in header `mt`; independent blocks keep fresh state and inline `[V][H][L][data]`.  Deterministic for fixed input/options/effective thread count; progress/cancel shared across workers. |
+| `--threads` | requested worker threads (CLI default 1 since 0.5.0; 0 = auto, 1..256 validated; effective cap 16 because the header `mt` field is 4 bits).  Auto resolves to `min(online CPUs, 16, floor(len / 2 MiB))`, at least 1, so inputs smaller than 2 MiB stay single-stream (baseline corpora unchanged); explicit counts split even small inputs.  In `mtt0` the count is the stream count `S` (also capped by input bytes) stored in header `mt`; each stream owns its models/ring/matcher/H/ldmf blob and records are written round-major/thread-minor.  In `mtt1` it is the worker-pool size (capped by block count) and stored in header `mt`; independent blocks keep fresh state and inline `[V][H][L][data]`.  Deterministic for fixed input/options/effective thread count; progress/cancel shared across workers. |
 
 The internal stream encoder `lolz_enc_stream_encode` accepts `cm=0` as well;
 the CLI has no `--cm` switch so it always asks for cm=1.  The cm=0 path was
@@ -449,8 +449,8 @@ Python refdec and original Wine oracle):
    unless `--block-size` is set).  Progress caches are serialised through a
    global mutex per run; per-worker ldmf hash tables dominate memory at high
    thread counts.
-4. Parser/model tuning beyond the exposed knobs: class 0 (len-1 rep0) and
-   class 11 (rolz), `-ac/-x/-al`, `-lm` extra literal models, model context
+4. Parser/model tuning beyond the exposed knobs: class 11 (rolz; class 0
+   is emitted since 0.5.0), `-ac/-x/-al`, `-lm` extra literal models, model context
    fields (`-bm/-bc/-bll/-blr/-blo`) exposed only as fixed defaults, and
    further optimal-DP improvements (within-slice price updates, exact
    fba/fbb big-match rollback, special-model DP prices).

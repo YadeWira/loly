@@ -1,0 +1,34 @@
+#!/bin/sh
+# usage: tests/regress/run.sh [LOLY]   (default build/loly)
+# Env: LOLY_ORACLE=tools/oracle/oracle.sh also checks new streams with Wine.
+set -eu
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+LOLY=${1:-$DIR/../../build/loly}
+case "$LOLY" in /*) ;; *) LOLY=$PWD/$LOLY ;; esac
+T=$(mktemp -d "${TMPDIR:-/tmp}/loly-regress.XXXXXX")
+trap 'rm -rf "${T:?}"' EXIT
+fail() { echo "regress: FAIL $*" >&2; exit 1; }
+decode() { # stream sha256
+    "$LOLY" x -q -f -o "$T/out" "$DIR/$1.lolz" || fail "$1: decode"
+    [ "$(sha256sum < "$T/out" | cut -d' ' -f1)" = "$2" ] || fail "$1: output"
+}
+decode orig_d64m_17m 5faef65c2d486b0af8b684f79e36712f8a08b99bd476083aa541711f01650826
+decode tail_raw24 388ee5cac86665a228a53cfbd514aff716f2bec576b9c35562dee6eacde230e3
+decode tail_dxt5 3e1cab1469a28370f33f57c5d23df07678cca0597d5bb6fcfb3af09dd9224537
+decode straddle_copy d47785c55f630944237dda469d1f257c7cb71a95eea67ba32d3b70668ff9492e
+if "$LOLY" x -q -f -o "$T/out" "$DIR/cross_chunk.lolz" 2>/dev/null; then
+    fail "cross_chunk: accepted"
+fi
+python3 -I "$DIR/gen_inputs.py" "$T"
+for n in tail_raw24 tail_dxt5 straddle_copy; do
+    "$LOLY" a -q -f --level=1 --ldmf=off --dict=16M -o "$T/$n.lolz" "$T/$n" ||
+        fail "$n: encode"
+    "$LOLY" x -q -f -o "$T/out" "$T/$n.lolz" || fail "$n: redecode"
+    cmp -s "$T/$n" "$T/out" || fail "$n: roundtrip"
+    if [ -n "${LOLY_ORACLE:-}" ]; then
+        O=$(CDPATH= cd -- "$(dirname -- "$LOLY_ORACLE")" && pwd)/$(basename -- "$LOLY_ORACLE")
+        (cd "$T" && "$O" unpack "$n.lolz" "$n.orig") || fail "$n: oracle"
+        cmp -s "$T/$n" "$T/$n.orig" || fail "$n: oracle output"
+    fi
+done
+echo "regress: all checks passed"

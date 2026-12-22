@@ -2352,7 +2352,9 @@ begin
   if cfg.lmodeGiven then
     e.lmode := Integer(cfg.lmode);
   if threadsGiven then
-    e.threads := threadsVal;
+    e.threads := threadsVal
+  else
+    e.threads := 1;  { as the original (-mt1) and `loly a` }
   if cfg.ttGiven then
     e.parser_paths := Integer(cfg.parser_paths);
   if cfg.ldmfGiven or (cfg.lmode = 1) then

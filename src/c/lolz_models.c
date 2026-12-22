@@ -962,7 +962,9 @@ static int64_t alpha_zig(int64_t y)
 /* Forward zigzag used by the cost functions (mirrors refdec zz, masked to 8 bits). */
 static int64_t alpha_zig_fwd(int64_t d)
 {
-    int64_t v = (d >= 0) ? (d << 1) : ((-d << 1) - 1);
+    /* byte-wise zigzag: the delta wraps to int8 first (original 0x14001a1a8..c6) */
+    int64_t w = (int64_t)((((uint64_t)d & 0xFFu) ^ 0x80u)) - 128;
+    int64_t v = (w >= 0) ? (w << 1) : ((-w << 1) - 1);
     return v & 0xFF;
 }
 

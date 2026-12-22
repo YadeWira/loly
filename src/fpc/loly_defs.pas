@@ -13,7 +13,7 @@ uses
 
 const
   LOLY_NAME = 'loly';
-  LOLY_VERSION = '0.4.0';
+  LOLY_VERSION = '0.5.0';
   LOLY_FORMAT_NAME = 'lolz';
   LOLY_FORMAT_TAG = 'v22c4b';
   LOLY_FORMAT_NOTE = 'lolz v22c4b stream format';
@@ -198,7 +198,7 @@ begin
   o.Command := cmdNone;
   o.Inputs := nil;
   o.InputCount := 0;
-  o.Threads := 0;
+  o.Threads := 1;  { more threads split the dictionary: ratio cost }
   o.MaxOutput := DEFAULT_MAX_OUTPUT;
   o.Runs := 3;
   o.Progress := pmAuto;

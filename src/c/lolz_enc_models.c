@@ -408,7 +408,9 @@ static uint32_t rec2_cost(const dxt_color_ctx *ctx, uint16_t *m70)
 
 static int64_t alpha_zig_fwd(int64_t d)
 {
-    int64_t v = (d >= 0) ? (d << 1) : ((-d << 1) - 1);
+    /* byte-wise zigzag: the delta wraps to int8 first, as in the decoder */
+    int64_t w = (int64_t)((((uint64_t)d & 0xFFu) ^ 0x80u)) - 128;
+    int64_t v = (w >= 0) ? (w << 1) : ((-w << 1) - 1);
     return v & 0xFF;
 }
 

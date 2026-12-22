@@ -97,7 +97,7 @@ parsing, and routes `loly compat ...` to the compat unit.
 - Decoder: positional `IN OUT` -> opens input with `OpenInputFile`, checks output policy,
   writes through the atomic sink with `TlolyDecOptions` (`flags=0`,
   `max_output` from compat `--max-output`, default `0` = unlimited, `threads` from compat
-  `--threads` else 0 auto, progress callback stops on signals), then fsync/rename
+  `--threads` else 1 (since 0.5.0), progress callback stops on signals), then fsync/rename
   publishes. Default overwrite replaces an existing regular file/symlink atomically; the
   original `-1` exit is mapped to family exit `1` (no silent failure).
 - Errors/exit codes: `0` ok, `1` file/codec/CLS-transfer failure, `2` usage error, `3`
@@ -209,7 +209,7 @@ compat `--level=N`).
 | `-ldl<N>` | min length 5..12; values <5 wrap to 12 (8) | `--ldmf-min-len=N` | mapped to min long-match length `1<<N` |
 | `-ldc<N>` | memory ratio 0..9; negatives -> 9 (1) | `--ldmf-memory=N` | mapped to hash budget `16 MiB << min(N,4)` (approximation) |
 | `-lde<N>` | parser level 0..2 (0) | `--ldmf-parser=N` | mapped to grid step 16/8/4 (approximation) |
-| `-dt<0/1>`, `-dt` | detection enable (1); `-dt0` off, other char/absent = on | `--detect=on|off` | mapped |
+| `-dt<0/1>`, `-dt` | detection enable (1); `-dt0` off, other char/absent = on | `--detect=on|off` | mapped; the original packer's `-dt0` output can be corrupt with `-mt>1` (`docs/re/fuzz-notes.md`), loly's is not affected |
 | `-dto/-dta/-dtm/-dtf/-dtd` | detection sub-flags (1/0/1/0/1); if all five 0 battery forces detection off | aggregate `--detect=off/on` | selective sub-detector disabling unsupported; subflags recorded |
 | `-dtw/-dtp/-dtb` | width algorithm / probs / brute knobs (1/1/0) | ignored (accepted) | tolerated like original; modern detector has no switch |
 | `-pc<N>` | position context 0..4 (2) | ignored (accepted) | no modern switch; stream valid |

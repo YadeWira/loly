@@ -21,6 +21,7 @@ typedef struct lolz_enc_cfg {
     uint32_t parser_os;   /* soft slice exponent 0..oh (-os)             */
     uint32_t parser_long_skip; /* long-match jump threshold (fba/fbb)    */
     int parser_short_lens;/* relax truncated match lengths (internal)    */
+    int short_rep;        /* optimal parser may emit class 0 tokens      */
     uint32_t chunk_max;   /* max uncompressed bytes per coded chunk      */
     int raw_fallback;     /* emit raw type-0x3f chunk if coded not smaller */
     int lmode;            /* 0 = mtt0 shared stream, 1 = mtt1 blocks     */
@@ -33,6 +34,7 @@ typedef struct lolz_enc_cfg {
     int bll;              /* literal low o1 context shift (0..8)         */
     int blr;              /* literal high rep0lit context shift (0..6)   */
     int blo;              /* literal high o1 context shift (0..8)        */
+    int screen;           /* 1 = also try short chunks with all types  */
     int force_type;       /* internal test hook: -1 auto, else chunk type */
     int force_aux;        /* internal test hook: forced aux (when >=0)   */
     int match_min;        /* internal test hook: -1 default guard        */

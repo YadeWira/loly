@@ -374,6 +374,26 @@ not adjacent (dictionary wraps). The block count is used to wrap source addresse
 of distances/lengths against block bounds or remaining output; malformed streams can read/
 write out of bounds or hang (see §4.6).
 
+### 4.1a Corrections found for loly 0.5.0 (override the text and pseudocode where they differ)
+
+* **Previous byte at a 16 MiB block start** (`pos == 0`): it is the last byte of
+  the *previous* block, or of the dictionary for the first block:
+  `ring[(block_idx * 0x1000000 + dict_bytes - 1) % dict_bytes]`. It is not
+  `block_base[block_idx] + 0xffffff`.
+* **Special-token tail writes:** the 3-byte token (state 7) is stored with a
+  4-byte write and the 6-byte token (state 1) with an 8-byte write. The 1 or 2
+  bytes after the token are zeroed in the ring (not output). The write is linear
+  and does not wrap at the end of the dictionary.
+* **Match copies across a block end:** a source that starts in an earlier 16 MiB
+  block and runs past its end is copied in 16-byte steps, leaving up to 15 junk
+  bytes after the match.
+* **States 9..13** (chunk types 32..36, `-dtf1`) code the second outcome bit like
+  states 0..8; they select no special model. Only state 99 skips it.
+* **ldmf pieces:** the field allows 65535 bytes, but the decoder reads pieces
+  swapped to its temp file through a 32 KiB buffer and crashes on longer ones;
+  the original packer stays at or below 32767.
+* A token running past the chunk end makes the original loop forever.
+
 ### 4.2 Token start: context selection and 3-way outcome
 
 At each token, the literal/dictionary model context is computed. `pos_context_mask =

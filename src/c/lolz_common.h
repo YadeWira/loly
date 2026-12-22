@@ -185,6 +185,24 @@ static inline uint8_t lolz_ring_read_fast(lolz_ring *r, int64_t idx)
     return lolz_ring_read(r, idx);
 }
 
+/* The original stores a 3-byte raw token (state 7) with a 4-byte write and a
+   6-byte DXT token (state 1) with an 8-byte write, so the ring bytes just
+   after such a token are zeroed although they are not output.  Literal
+   contexts and matches at a distance close to the dictionary size read them.
+   The write is linear: at the end of the dictionary it lands in a guard area
+   and does not wrap to position 0.  `cur' is the token start. */
+static inline void lolz_ring_special_tail(lolz_ring *r, uint64_t cur, int sid)
+{
+    uint64_t i = cur + ((sid == 7) ? 3u : 6u);
+    uint64_t end = cur + ((sid == 7) ? 4u : 8u);
+    if (sid != 7 && sid != 1) {
+        return;
+    }
+    for (; i < end && i < r->size; i++) {
+        lolz_ring_set_u_fast(r, i, 0u);
+    }
+}
+
 /* Input loading. */
 int lolz_input_validate(const loly_input_t *in, char *msg);
 int lolz_input_load(const loly_input_t *in, uint8_t **buf, size_t *len,

@@ -35,7 +35,12 @@ Decisions (Wira, 2026-12-20):
   reproducible/static builds and a 5-job CI matrix. Raw v22c4b streams and default v2
   containers unchanged;
   decoder remains single-threaded and no solid container mode.
-- Future ideas/backlog (after 0.4.0): see `docs/ROADMAP.md` (solid container mode,
+- 0.5.0 (2026-12-22): fixes for original streams that 0.1.0-0.4.0 could not decode and for
+  loly streams the original could not read (see `NEWS`), class 0 tokens, segmented L4/L5
+  candidate, default `--threads=1`. Lesson: round-trips with loly alone cannot show a
+  mistake shared by encoder and decoder; check large original-packed streams and the
+  original unpacker.
+- Future ideas/backlog (after 0.5.0): see `docs/ROADMAP.md` (solid container mode,
   encoder/decoder tuning, CLS Windows/VM matrix, verification follow-ups, optional
   non-v22c4b extensions).
 - File extension policy (Wira, 2026-12-21): loly's default compressed-output extension

@@ -1,6 +1,6 @@
 # loly roadmap / future ideas
 
-Status: ideas and work items **after** the 0.4.0 release. Nothing here is a compatibility
+Status: ideas and work items **after** the 0.5.0 release. Nothing here is a compatibility
 promise; item order/scope can change with Wira's priorities. Only lolz **v22c4b** is in
 scope (older lolz versions are discarded; reading ytool `.ytp` containers is discarded /
 not planned).
@@ -10,8 +10,8 @@ not planned).
 1. **Verification follow-ups (small):** runtime verification against a real
    `libsrep.so`/`srep.dll`, filter benchmark on larger/real corpora, real Windows 10/7/x86
    VM test runs, a first macOS CI run.
-2. **Medium-hard (codec tuning):** encoder class 0/extra literal models/exposed
-   model-context knobs, special-model price-optimal selection, detector segmentation/
+2. **Medium-hard (codec tuning):** reduce the L4/L5 CPU cost, L3 per-file
+   regressions, extra literal models/exposed model-context knobs, special-model price-optimal selection, detector segmentation/
    width tuning, further ldmf/level presets; decoder memory/cache tuning and extra
    fuzz/sanitizer campaigns.
 3. **Hard:** optional container solid/whole-container mode; multithreaded decoder and
@@ -20,6 +20,14 @@ not planned).
 4. **Hardest / last:** Windows CLS transfer worker (`named events/mappings`), optional
    32-bit `cls-lolz.dll` (`ClsMain`), and optional non-v22c4b extensions (separate
    container/layer or future format version).
+
+## Completed in 0.5.0 (2026-12-22)
+
+- Decoder fidelity fixes (16 MiB block start, DXT5 alpha cost, special-token and
+  block-straddle ring writes, float chunk states) and matching encoder fixes;
+  regression streams in `tests/regress/`. See `NEWS`.
+- Class 0 tokens; segmented candidate with width hints at levels 4/5; default
+  `--threads=1`.
 
 ## Completed in 0.4.0 (2026-12-21, WP41–WP48)
 
@@ -112,7 +120,7 @@ not planned).
   archives with docs, `SHA256SUMS`; extension default `.lly` (`.loly` alias, `.lolz`
   input supported); Wine verification and CI.
 
-## After 0.4.0
+## After 0.5.0
 
 ### Verification follow-ups
 
