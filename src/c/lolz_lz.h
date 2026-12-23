@@ -23,6 +23,8 @@ typedef struct lolz_templates {
 int lolz_templates_build(lolz_templates *t, lolz_ctx *c);
 void lolz_templates_free(lolz_templates *t);
 
+typedef struct lolz_rolz lolz_rolz;
+
 typedef struct lolz_dec_state {
     const lolz_params *p;
     uint64_t dict_bytes;
@@ -38,6 +40,7 @@ typedef struct lolz_dec_state {
     int hdr_flagctx;
     int hdr_prev_type;
     lolz_ldmf_state *ldmf;
+    lolz_rolz *rolz;          /* NULL unless the stream declares rt=1 */
     uint64_t hist[22];
     uint64_t abs_pos;
     uint64_t ppos;

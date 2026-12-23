@@ -16,6 +16,12 @@ decode orig_d64m_17m 5faef65c2d486b0af8b684f79e36712f8a08b99bd476083aa541711f016
 decode tail_raw24 388ee5cac86665a228a53cfbd514aff716f2bec576b9c35562dee6eacde230e3
 decode tail_dxt5 3e1cab1469a28370f33f57c5d23df07678cca0597d5bb6fcfb3af09dd9224537
 decode straddle_copy d47785c55f630944237dda469d1f257c7cb71a95eea67ba32d3b70668ff9492e
+decode rolz_mix e3ef7e563a3043a06537f3f8fd3779f67f3a940387f0a831a5cdca97a5680a60
+decode rolz_raw e3ef7e563a3043a06537f3f8fd3779f67f3a940387f0a831a5cdca97a5680a60
+decode rolz_cm0 8aecb4bb9c9234e53c0f347336f61af59ed45833e02f4c39512c072c6ad7b676
+if "$LOLY" x -q -f -o "$T/out" "$DIR/rolz_bad_index.lolz" 2>/dev/null; then
+    fail "rolz_bad_index: accepted"
+fi
 if "$LOLY" x -q -f -o "$T/out" "$DIR/cross_chunk.lolz" 2>/dev/null; then
     fail "cross_chunk: accepted"
 fi

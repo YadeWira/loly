@@ -312,6 +312,176 @@ void lolz_templates_free(lolz_templates *t)
 }
 
 /* ------------------------------------------------------------------------- */
+/* rolz (match class 11), only for streams with rt=1                         */
+/* ------------------------------------------------------------------------- */
+
+/* The original keeps, for each value of the previous byte, a ring of the last
+   (rd+1)*0x800 dictionary positions produced after that byte.  Literals, all
+   matches (class 11 included), raw chunks and special tokens of states 0..4
+   add to it, one entry per byte.  Predictor tokens (states 5..8) and ldmf
+   copies do not.  A token names an entry by its age.  Rings are never reset
+   during the life of a stream state. */
+
+/* Byte offsets in the class 11 model buffer (b68 of the original). */
+#define ROLZ_LEN_ESC 0x9b200u   /* ctx*0x2200 + state*0x22 below this */
+#define ROLZ_SLOT    0x9bbb2u   /* 8 rows of 16 symbols */
+#define ROLZ_BITS    0x9c4c2u   /* binary probabilities of the extra bits */
+#define ROLZ_BYTES   (ROLZ_BITS + 0x200u)
+
+typedef struct rolz_ring {
+    uint32_t *pos;
+    uint32_t cap;
+    uint32_t next;
+    uint32_t n;                 /* valid entries, at most `size' */
+} rolz_ring;
+
+struct lolz_rolz {
+    uint32_t size;              /* entries per ring */
+    uint32_t base[16];          /* first index of each of the 16 codes */
+    uint8_t bits[16];
+    uint16_t *model;
+    rolz_ring ring[256];        /* grown on demand */
+};
+
+static void rolz_free(lolz_rolz *z)
+{
+    int i;
+    if (z == NULL) {
+        return;
+    }
+    for (i = 0; i < 256; i++) {
+        free(z->ring[i].pos);
+    }
+    free(z->model);
+    free(z);
+}
+
+static lolz_rolz *rolz_create(int rd)
+{
+    uint32_t b = lolz_rolz_slots_a2c0[rd & 0xFF];
+    uint32_t count = b & 0x1Fu;
+    uint32_t max_bits = (b >> 5) + 8u;
+    uint32_t bits = 1u;
+    uint32_t step = 2u;
+    uint32_t base = 1u;
+    uint32_t idx = 1u;
+    uint32_t i;
+    lolz_rolz *z = (lolz_rolz *)calloc(1u, sizeof(*z));
+    if (z == NULL) {
+        return NULL;
+    }
+    z->model = (uint16_t *)calloc(ROLZ_BYTES / 2u, sizeof(uint16_t));
+    if (z->model == NULL) {
+        free(z);
+        return NULL;
+    }
+    z->size = ((uint32_t)rd + 1u) * 0x800u;
+    /* code 0 is index 0; then `count' codes of each width, one fewer per
+       wider step until the widest one */
+    while (idx < 16u) {
+        for (i = 0; i < count && idx < 16u; i++) {
+            z->base[idx] = base;
+            z->bits[idx] = (uint8_t)bits;
+            idx++;
+            base += step;
+        }
+        if (bits < max_bits) {
+            count = (count >= 2u) ? count - 1u : 1u;
+            bits++;
+            step *= 2u;
+        }
+    }
+    fill_models16(z->model, 0u, 0x2480u * 2u);
+    fill_models16(z->model, ROLZ_LEN_ESC, 0x24u * 2u + 1u);
+    fill_models16(z->model, ROLZ_SLOT, 8u);
+    fill_bin16(z->model, ROLZ_BITS, (ROLZ_BYTES - ROLZ_BITS) >> 5, 0x2000u);
+    return z;
+}
+
+/* Record that the byte at dictionary position `pos' follows byte `key'. */
+static int rolz_put(lolz_rolz *z, uint8_t key, uint64_t pos, lolz_ctx *c)
+{
+    rolz_ring *g = &z->ring[key];
+    if (g->next == g->cap) {
+        if (g->cap == z->size) {
+            g->next = 0u;
+        } else {
+            uint32_t cap = g->cap ? g->cap * 2u : 64u;
+            uint32_t *p;
+            if (cap > z->size) {
+                cap = z->size;
+            }
+            p = (uint32_t *)realloc(g->pos, (size_t)cap * sizeof(uint32_t));
+            if (p == NULL) {
+                return lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+            }
+            g->pos = p;
+            g->cap = cap;
+        }
+    }
+    g->pos[g->next++] = (uint32_t)pos;
+    if (g->n < z->size) {
+        g->n++;
+    }
+    return 1;
+}
+
+/* rolz_put for `len' bytes taken from `data', written at position `pos';
+   `key' is the byte before them. */
+static int rolz_put_bytes(lolz_rolz *z, uint8_t key, uint64_t pos,
+                          const uint8_t *data, uint64_t len,
+                          uint64_t dict_bytes, lolz_ctx *c)
+{
+    uint64_t i;
+    pos %= dict_bytes;
+    for (i = 0; i < len; i++) {
+        if (!rolz_put(z, key, pos, c)) {
+            return 0;
+        }
+        key = data[i];
+        if (++pos == dict_bytes) {
+            pos = 0u;
+        }
+    }
+    return 1;
+}
+
+/* Same, for bytes already copied into the ring. */
+static int rolz_put_copied(lolz_rolz *z, uint8_t key, uint64_t pos,
+                           lolz_ring *ring, uint32_t len,
+                           uint64_t dict_bytes, lolz_ctx *c)
+{
+    uint32_t i;
+    for (i = 0; i < len; i++) {
+        if (!rolz_put(z, key, pos, c)) {
+            return 0;
+        }
+        key = lolz_ring_get_u_fast(ring, pos);
+        if (++pos == dict_bytes) {
+            pos = 0u;
+        }
+    }
+    return 1;
+}
+
+/* Position of the u-th most recent entry after byte `key'. */
+static int rolz_get(const lolz_rolz *z, uint8_t key, uint32_t u,
+                    uint32_t *pos)
+{
+    const rolz_ring *g = &z->ring[key];
+    int64_t j;
+    if (u >= g->n) {
+        return 0;
+    }
+    j = (int64_t)g->next - 1 - (int64_t)u;
+    if (j < 0) {
+        j += (int64_t)z->size;
+    }
+    *pos = g->pos[j];
+    return 1;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Decoder state                                                             */
 /* ------------------------------------------------------------------------- */
 
@@ -347,6 +517,13 @@ int lolz_state_init(lolz_dec_state *st, const lolz_params *p,
     memcpy(st->b70, tpl->b70, B70_BYTES);
     memcpy(st->b78, tpl->b78, B78_BYTES);
     memcpy(st->b90, tpl->b90, B90_BYTES);
+    if (p->rt == 1) {
+        st->rolz = rolz_create(p->rd);
+        if (st->rolz == NULL) {
+            lolz_state_free(st);
+            return lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+        }
+    }
     st->hdr_flagctx = 0;
     st->hdr_prev_type = 0;
     st->ldmf = NULL;
@@ -384,6 +561,8 @@ void lolz_state_free(lolz_dec_state *st)
     st->b70 = NULL;
     st->b78 = NULL;
     st->b90 = NULL;
+    rolz_free(st->rolz);
+    st->rolz = NULL;
     lolz_ring_free(&st->ring);
     if (st->ldmf != NULL) {
         lolz_ldmf_state_free(st->ldmf);
@@ -702,8 +881,9 @@ static void hist_shift_insert(lolz_dec_state *st, int count, uint64_t v)
 
 static int decode_match(lolz_dec_state *st, lolz_rans *r, uint32_t ctx,
                         int lit_state, uint8_t last, uint32_t rep0s,
-                        uint64_t rep0_dist, uint32_t *length_out,
-                        uint64_t *dm1_out, int *newst_out)
+                        uint64_t rep0_dist, uint64_t cur,
+                        uint32_t *length_out, uint64_t *dm1_out,
+                        int *newst_out)
 {
     uint16_t *m16 = st->b50;
     int cm = st->p->cm;
@@ -871,12 +1051,59 @@ static int decode_match(lolz_dec_state *st, lolz_rans *r, uint32_t ctx,
         return 1;
     }
     if (k == 11) {
-        if (st->p->rt == 0) {
-            return lolz_fail(st->ctx, LOLY_ERR_FILE,
-                             "rolz class 11 without rt");
+        lolz_rolz *z = st->rolz;
+        uint32_t len;
+        uint32_t row;
+        uint32_t base;
+        uint32_t nbits;
+        uint32_t node = 1u;
+        uint32_t src = 0u;
+        uint32_t i;
+        int slot;
+        uint64_t dm1;
+        if (z == NULL) {
+            return lolz_fail(st->ctx, LOLY_ERR_FILE, (st->p->rt == 0)
+                                 ? "rolz class 11 without rt"
+                                 : "rolz-only mode (rt=2) is not supported");
         }
-        return lolz_fail(st->ctx, LOLY_ERR_FILE,
-                         "rolz class 11 not implemented");
+        len = decode_length(r, z->model,
+                            ctx * 0x2200u + (uint32_t)lit_state * 0x22u,
+                            ROLZ_LEN_ESC);
+        if (r->error) {
+            return 0;
+        }
+        row = lolz_bitlen32(len);
+        if (row > 7u) {
+            row = 7u;
+        }
+        slot = lolz_rans_sym16_fast(r, z->model, ROLZ_SLOT + row * 0x22u,
+                                    &lolz_target16_step2_2980[0][0], 5);
+        base = z->base[slot & 15];
+        nbits = z->bits[slot & 15];
+        for (i = 0; i < nbits; i++) {
+            int b = lolz_rans_bin_fast(r, z->model,
+                                       ROLZ_BITS + base * 2u + node * 2u, 14,
+                                       5);
+            node = node * 2u + (uint32_t)b;
+        }
+        if (r->error) {
+            return 0;
+        }
+        if (!rolz_get(z, last, base + (node & ((1u << nbits) - 1u)), &src)) {
+            return lolz_fail(st->ctx, LOLY_ERR_FILE,
+                             "rolz index past the history");
+        }
+        /* from here on an ordinary match at a distance not in the stream */
+        dm1 = (cur > src) ? cur - src - 1u : cur + st->dict_bytes - src - 1u;
+        st->hist[21] = st->hist[20];
+        st->hist[20] = st->hist[19];
+        st->hist[19] = st->hist[18];
+        st->hist[18] = st->hist[17];
+        st->hist[17] = dm1;
+        *length_out = len + 2u;
+        *dm1_out = dm1;
+        *newst_out = (int)lolz_state_match_123_11_a270[lit_state];
+        return 1;
     }
     {
         int idx = k - 12;
@@ -1028,6 +1255,7 @@ static uint64_t decode_chunk_main(lolz_dec_state *st, const uint8_t *payload,
     uint32_t block_idx = (uint32_t)(ppos_start >> 24);
     uint64_t pos_start = ppos_start & 0xFFFFFFULL;
     uint8_t last;
+    lolz_rolz *rolz = st->rolz;
     if (nbytes == 0u) {
         return 0u;
     }
@@ -1106,6 +1334,9 @@ static uint64_t decode_chunk_main(lolz_dec_state *st, const uint8_t *payload,
                 return 0u;
             }
             lolz_ring_set_u_fast(ring, cur, byte);
+            if (rolz != NULL && !rolz_put(rolz, last, cur, c)) {
+                return 0u;
+            }
             if (!lolz_out_byte_fast(c, byte)) {
                 return 0u;
             }
@@ -1129,7 +1360,7 @@ static uint64_t decode_chunk_main(lolz_dec_state *st, const uint8_t *payload,
             uint32_t njunk = 0u;
             uint64_t junk_at = 0u;
             if (!decode_match(st, &r, ctx, lit_state, last, rep0s,
-                              st->hist[0], &length, &dm1, &newst)) {
+                              st->hist[0], cur, &length, &dm1, &newst)) {
                 if (r.error) {
                     lolz_fail(c, LOLY_ERR_FILE, "rANS stream underrun");
                 }
@@ -1147,8 +1378,9 @@ static uint64_t decode_chunk_main(lolz_dec_state *st, const uint8_t *payload,
             /* A source that starts in an earlier 16 MiB block and runs past
                its end is copied by the original in 16-byte steps, which
                leaves up to 15 bytes of junk ahead of the match (visible to
-               distances close to the dictionary size). */
-            if (dm1 >= (cur & 0xFFFFFFu) &&
+               distances close to the dictionary size).  With rt set it
+               copies byte by byte and leaves none. */
+            if (st->p->rt == 0 && dm1 >= (cur & 0xFFFFFFu) &&
                 (src & 0xFFFFFFu) + length > 0x1000000u) {
                 uint32_t k = 0x1000000u - (uint32_t)(src & 0xFFFFFFu);
                 uint32_t w = (k + 15u) & ~15u;
@@ -1161,17 +1393,26 @@ static uint64_t decode_chunk_main(lolz_dec_state *st, const uint8_t *payload,
                 }
                 junk_at = cur + length;
             }
-            if (dist == 1u) {
-                uint8_t b = lolz_ring_get_u_fast(ring, src);
-                lolz_ring_fill(ring, (int64_t)cur, (uint64_t)length, b);
-                if (!lolz_out_fill(c, b, (uint64_t)length)) {
+            {
+                uint64_t start = cur;
+                uint8_t before = last;
+                if (dist == 1u) {
+                    uint8_t b = lolz_ring_get_u_fast(ring, src);
+                    lolz_ring_fill(ring, (int64_t)cur, (uint64_t)length, b);
+                    if (!lolz_out_fill(c, b, (uint64_t)length)) {
+                        return 0u;
+                    }
+                    last = b;
+                    cur = (cur + (uint64_t)length) % dict_bytes;
+                } else if (!copy_match_bytes(ring, dict_bytes, src, &cur,
+                                            length, &last, c)) {
                     return 0u;
                 }
-                last = b;
-                cur = (cur + (uint64_t)length) % dict_bytes;
-            } else if (!copy_match_bytes(ring, dict_bytes, src, &cur,
-                                        length, &last, c)) {
-                return 0u;
+                if (rolz != NULL &&
+                    !rolz_put_copied(rolz, before, start, ring, length,
+                                     dict_bytes, c)) {
+                    return 0u;
+                }
             }
             if (njunk != 0u) {
                 uint32_t j;
@@ -1211,6 +1452,11 @@ static uint64_t decode_chunk_main(lolz_dec_state *st, const uint8_t *payload,
                 lolz_ring_set_u_fast(ring, cur + (uint64_t)i, wbytes[i]);
             }
             lolz_ring_special_tail(ring, cur, (int)sid);
+            if (rolz != NULL && sid <= 4u &&
+                !rolz_put_bytes(rolz, last, cur, wbytes, (uint64_t)nb,
+                                dict_bytes, c)) {
+                return 0u;
+            }
             if (nb > 0 && !lolz_out_bytes(c, wbytes, (size_t)nb)) {
                 return 0u;
             }
@@ -1224,6 +1470,7 @@ static uint64_t decode_chunk_main(lolz_dec_state *st, const uint8_t *payload,
     st->lit_state = lit_state;
     st->ppos = cur;
     st->abs_pos = abs_pos;
+    st->last_byte = last;
     return rel;
 }
 
@@ -1269,6 +1516,13 @@ int lolz_decode_block(lolz_dec_state *st, const uint8_t *record,
                 if (!lolz_out_bytes(c, src, (size_t)b64)) {
                     return 0;
                 }
+                /* B > 0 here, so the chunk has a last byte */
+                if (st->rolz != NULL &&
+                    !rolz_put_bytes(st->rolz, st->last_byte, st->ppos, src,
+                                    b64, st->dict_bytes, c)) {
+                    return 0;
+                }
+                st->last_byte = src[b64 - 1u];
                 rec_pos += (size_t)b64;
                 st->ppos = (st->ppos + b64) % st->dict_bytes;
                 st->abs_pos += b64;

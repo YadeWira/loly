@@ -61,6 +61,9 @@ extern const uint8_t lolz_state_data_a2a0[16];
 /* lolz_state_ldmf_a2b0: VA 0x14000a2b0, 16 bytes, const uint8_t[16] (bytes (next slot 0..15)) -- Model-state transition after match/LDMF branch (all 0x0d). */
 extern const uint8_t lolz_state_ldmf_a2b0[16];
 
+/* lolz_rolz_slots_a2c0: VA 0x14000a2c0, 256 bytes, const uint8_t[256] (bytes, indexed by header rd (ring = (rd+1)*0x800 entries)) -- rolz (class 11) distance-index code, one byte per header rd value: bits 0..4 = codes with the first width, bits 5..7 = widest code - 8. Read as byte (ring size >> 11) at 0x14000a2bf. */
+extern const uint8_t lolz_rolz_slots_a2c0[256];
+
 /* lolz_code_len_a6d7: VA 0x14000a6d7, 16 bytes, const uint8_t[16] (bytes: bitlen per slot (2^bitlen = slot range); no terminator) -- Bit lengths for the 16-slot chunk A/value length code table (state+0xbc0 builder); cumulative base sum 0x1058 (builder stops at >=0x1000). */
 extern const uint8_t lolz_code_len_a6d7[16];
 

@@ -714,26 +714,46 @@ For k=4..10:
 
 ### 5.7 Class 11 (rolz) and `FUN_140036730`
 
-Class 11 is the rt!=0 path:
-* length = `FUN_1400364c0(state,&x,&in, b68 + ctx*0x2200 + state*0x22,
-  b68+0x9b200) + 2` (see b68 layout §2.4).
-* `u = FUN_140036730(state,&x,&in, (uint)length, b68+0x9bbb2)`:
-  - `row = min(bitlen(length), 7)`; model `b68+0x9bbb2 + row*0x22` (16-sym, target
-    `0x140002980/2990`, shift 5).
-  - slot = decoded symbol; if slot==15 then `bits = *(uint*)(state+0x1490)` (this field
-    is zero-initialized and never written in this x64 binary, so effectively 0): decode
-    `bits` binary bits with probs at `param5 + row*0x100 + 0x110 + node*2` (14-bit,
-    shift5) and set `slot = (node & mask) + 15`; with bits=0 slot stays15.
-  - table `state+0xba0` (built at b8a0 from `0x14000a2bf`, entries `{base uint32,
-    bitlen uint8}`) → `base, nbits`.
-  - if nbits != 0: decode bits using binary tree probs at
-    `param5 + base*2 + 0x910 + node*2`, final value `base + (node & mask)`.
-  - returns that value as an index/Qword into rolz occurrence structures.
-* In 35820 lines759-768: `lVar23 = *(uint*)(state+0x88 + last*4) +
-  ~u` (mod state+0xc28 count); then `dist_minus1 = ~(*(uint*)(*(qword*)
-  (state+0xc90 + last*8) + lVar23*4))`; i.e. look up the per-byte occurrence position
-  table (rolz) to produce distance-1. New state = a270. (Exact rolz table indexing and
-  table0xba0 builder are WP8/WP2 territory; mark medium confidence.)
+Implemented by loly (`lolz_lz.c`, "Rolz" section) and checked against the x64
+and x86 unpackers for `rt=1`.  It replaces the earlier reading of this section.
+
+Class 11 is a match whose source comes from a table of recent positions that
+followed the same previous byte:
+
+* length = `FUN_1400364c0(b68 + ctx*0x2200 + state*0x22, b68+0x9b200) + 2`.
+* slot = 16-symbol model `b68+0x9bbb2 + min(bitlen(length),7)*0x22` (target
+  `0x140002980/2990`, shift 5).  Slot 15 has `state+0x1490` extra escape bits;
+  that field is never written, so there are none.
+* `(base, nbits) = table[slot]`, built from **one byte** of the table at
+  `0x14000a2c0` selected by the header `rd` value (`0x14000a2bf + (c28>>11)`):
+  bits 0..4 count the codes of width `bits5..7 + 7`, the rest are one bit wider
+  (the first 16 codes get widths 0..).  Extra bits come from a binary tree
+  (14-bit, shift 5) at `b68+0x9c4c2 + base*2 + node*2`.  The index `u` reaches
+  114 for `rd` 28/29 and 30 for `rd=31`.
+* `source = ring[last][(count[last] - 1 - u) mod c28]`; `ring` holds dictionary
+  positions.  `u` must be below the number of entries written.  The distance is
+  `cur - source` (plus the dictionary size if it wraps) and it enters the
+  rep history like a new distance, at slot 17 of 17..21.  New state = a270.
+
+**Rings.**  256 rings (one per previous byte) of `c28 = (rd+1)*0x800` 32-bit
+positions, allocated and cleared once per decoder state and only when `rt != 0`.
+Each produced position is appended to the ring of the byte before it:
+
+| source of the bytes | appended |
+|---|---|
+| literal | yes |
+| any match, class 11 included | every byte |
+| raw chunk | every byte; the first is keyed by the last byte of the previous chunk |
+| special tokens 0..4 (raw pixel/DXT tokens) | every byte of the token (2, 6, 4, 4, 8) |
+| predictor tokens 5..8 (data chunk types 1..4) | no |
+| ldmf spans | no (they do not change the last byte either) |
+
+**Copies.**  With `rt != 0` matches are copied byte by byte, so the 16-byte-step
+copy that leaves junk ahead of the cursor when a source straddles a 16 MiB block
+end does not happen.
+
+`rt=2` takes the same decoder branches as `rt=1`; the packer crashes with `-rt2`,
+so loly rejects class 11 for it.
 
 ---
 

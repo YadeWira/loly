@@ -16,7 +16,7 @@ gcc -std=c99 -Wall -Wextra -c src/c/lolz_tables.c -o /tmp/lolz_tables.o
 
 `src/c/lolz_tables.h` declares `extern const` arrays; `src/c/lolz_tables.c` defines them. Multi-byte tables are little-endian interpretations of the original PE bytes. Comment blocks in `lolz_tables.c` carry source VA, length, raw SHA-256, units and role.
 
-## Extracted tables (77 tables, 25898 source bytes)
+## Extracted tables (78 tables, 26154 source bytes)
 
 | C symbol | Source VA | Bytes | C type | Role |
 |---|---|---:|---|---|
@@ -35,6 +35,7 @@ gcc -std=c99 -Wall -Wextra -c src/c/lolz_tables.c -o /tmp/lolz_tables.o
 | `lolz_state_rep0_a290` | `0x14000a290` | 16 | `uint8_t[16]` | Model-state transition after short rep0 (0x0c x10, 0x0e x5, 0x0c). |
 | `lolz_state_data_a2a0` | `0x14000a2a0` | 16 | `uint8_t[16]` | Model-state transition after data-symbol token (all 0x0f). |
 | `lolz_state_ldmf_a2b0` | `0x14000a2b0` | 16 | `uint8_t[16]` | Model-state transition after match/LDMF branch (all 0x0d). |
+| `lolz_rolz_slots_a2c0` | `0x14000a2c0` | 256 | `uint8_t[256]` | rolz (class 11) distance-index code, one byte per header rd value. |
 | `lolz_code_len_a6d7` | `0x14000a6d7` | 16 | `uint8_t[16]` | Bit lengths for the 16-slot chunk A/value length code table (state+0xbc0 builder); cumulative base sum 0x1058 (builder stops at >=0x1000). |
 | `lolz_code_dist_a6e7` | `0x14000a6e7` | 31 | `uint8_t[31]` | Bit lengths for the 31-slot distance code table (state+0xbe0 builder); cumulative base sum 0x80000100 (builder threshold 0x7fffffe0). |
 | `lolz_code_residual_a706` | `0x14000a706` | 16 | `uint8_t[16]` | Bit lengths for the 16-slot residual value/bitlen code table (state+0xc00 builder); cumulative base sum 0x101 (threshold 0x100). |
@@ -124,7 +125,6 @@ Flagged (historical artifacts left unmodified):
 
 ## Unresolved
 
-- 0x14000a2c0..0x14000a3bf (256 bytes): 0x40..0xb0 value data embedded between the state transitions and SIMD constants; no reference from any decompiled decoder function or objdump RIP-relative operand was found. Not extracted as a decoder table (likely unused/encoder-side or dead data).
 - 0x140005a80..0x140005a97 (24 zero bytes): compiler-generated zero-store constant used by 0x140028a40 to clear the tail of the ldmf history ring; not a data table.
 - 0x140001000..0x14000109f (CRT _initterm pointer lists), 0x140002fa0..0x140005a97 CRT/runtime strings and pointers, and 0x14000a8e0.. CPUID feature-name data are not codec tables.
 - Encoder-side tables in lolz_x64.exe (.rdata around 0x14008e000 and .data around 0x1400a2000) are out of scope for this decoder manifest.

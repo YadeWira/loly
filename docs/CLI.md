@@ -109,6 +109,10 @@ loly --help, -h                help text
 
 - `info` and `list` are synonyms for the same inspection API (`loly_inspect`);
   they differ only in human-readable formatting.
+- `x` and `t` also read ROLZ streams (original `-rt1`); `a` never writes them.
+  Such a stream needs up to about 8 more bytes of memory per output byte, at most
+  `256 * (rd+1) * 8 KiB` per stream (64 MiB with the default `rd` of 31).
+  `rt=2` and `lm` streams are rejected.
 - `selftest` takes no input files and no `--json`; it checks size parsing,
   output naming, JSON escaping, temporary-name validation and atomic
   create/commit/no-clobber/force/abort behavior in a private temp directory.

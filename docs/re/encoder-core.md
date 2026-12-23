@@ -640,7 +640,8 @@ the same way the decoder does:
   `history[idx-1..0]` right; `>=17` shifts words 0..20 and handles packed
   tail (`0x14004c010:364-414`); sentinel handling at `:411`.  The parser uses
   the same rule when computing match distance for each rep candidate.
-* **class 11**: does not update rep history (decoder semantics).
+* **class 11**: inserts its distance into the rep history at slot 17 of 17..21
+  (decoder semantics, `lz-core.md` §5.7).
 * Encoder state transitions: literal updates `E+0x2dc` via `0x140093c60[state]`;
   match classes via `93c70/93c80/93c90`; special via `93ca0`; ldmf via
   `93cb0`.

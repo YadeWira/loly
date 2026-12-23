@@ -235,6 +235,13 @@ TABLES = [
       "Model-state transition after match/LDMF branch (all 0x0d).",
       DOC_LZ + " §4.6, §6.1", "state", "bytes (next slot 0..15)"),
 
+    T("lolz_rolz_slots_a2c0", 0x14000A2C0, "uint8_t", (256,),
+      "rolz (class 11) distance-index code, one byte per header rd value: "
+      "bits 0..4 = codes with the first width, bits 5..7 = widest code - 8. "
+      "Read as byte (ring size >> 11) at 0x14000a2bf.",
+      DOC_LZ + " §5.7", "code_table",
+      "bytes, indexed by header rd (ring = (rd+1)*0x800 entries)"),
+
     # ---- code-length / distance / ldmf map byte tables ----------------
     T("lolz_code_len_a6d7", 0x14000A6D7, "uint8_t", (16,),
       "Bit lengths for the 16-slot chunk A/value length code table "
@@ -1164,11 +1171,6 @@ def build_manifest(tables_data, pe, binary_sha, binary_size):
         "tables": entries,
         "cross_checks": cross_checks,
         "unresolved": [
-            "0x14000a2c0..0x14000a3bf (256 bytes): 0x40..0xb0 value data "
-            "embedded between the state transitions and SIMD constants; no "
-            "reference from any decompiled decoder function or objdump "
-            "RIP-relative operand was found. Not extracted as a decoder "
-            "table (likely unused/encoder-side or dead data).",
             "0x140005a80..0x140005a97 (24 zero bytes): compiler-generated "
             "zero-store constant used by 0x140028a40 to clear the tail of "
             "the ldmf history ring; not a data table.",

@@ -36,7 +36,8 @@ void lolz_parse_settings(const uint8_t hdr9[9], lolz_params *p)
 int lolz_settings_validate(const lolz_params *p, char *msg)
 {
     /* Reserved/constant bits of the v22c4b settings block. */
-    if (p->rd != 0x1f) {
+    /* rd sizes the rolz history; only an rt=1 stream may change it */
+    if (p->rd != 0x1f && p->rt != 1) {
         snprintf(msg, 256, "invalid stream header (reserved byte 4)");
         return 0;
     }

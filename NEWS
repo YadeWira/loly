@@ -1,6 +1,16 @@
 loly NEWS
 =========
 
+Unreleased
+----------
+
+* Added: the decoder reads ROLZ streams (header `rt=1`) the same way the
+  original v22c4b unpacker does: `x`, `t`, `info`, the library API, the
+  decoder-only builds.  loly does not write them.  A stream that declares
+  `rt=1` needs extra memory to decode: up to about 8 bytes per output byte, at most
+  `256 * (rd+1) * 8 KiB` per stream (`rd` is a header field, 0..255; 64 MiB per
+  stream with the default 31).  `rt=2` and `lm` are still rejected.
+
 0.6.0 (2026-12-23) — faster compression, one progress bar per file, FPC 3.2.4
 ------------------------------------------------------------------------------
 

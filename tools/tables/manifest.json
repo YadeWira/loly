@@ -29,7 +29,7 @@
     "Target C symbols are declared in src/c/lolz_tables.h and defined in src/c/lolz_tables.c.",
     "Encoder-only tables (lolz_x64.exe .rdata/.data, e.g. 0x14008e000 area) are out of scope for this decoder manifest."
   ],
-  "table_count": 77,
+  "table_count": 78,
   "tables": [
     {
       "id": "lolz_rep_class_a690",
@@ -289,6 +289,23 @@
       "unit": "bytes (next slot 0..15)",
       "role": "Model-state transition after match/LDMF branch (all 0x0d).",
       "doc_ref": "docs/re/lz-core.md §4.6, §6.1"
+    },
+    {
+      "id": "lolz_rolz_slots_a2c0",
+      "c_symbol": "lolz_rolz_slots_a2c0",
+      "c_type": "const uint8_t[256]",
+      "kind": "code_table",
+      "source_va": "0x14000a2c0",
+      "length_bytes": 256,
+      "sha256": "bfb676c560a276950ba2417e718618ff5465105c8942dc5ccba4374745b5c7dc",
+      "shape": [
+        256
+      ],
+      "element_type": "uint8_t",
+      "endianness": "little",
+      "unit": "bytes, indexed by header rd (ring = (rd+1)*0x800 entries)",
+      "role": "rolz (class 11) distance-index code, one byte per header rd value: bits 0..4 = codes with the first width, bits 5..7 = widest code - 8. Read as byte (ring size >> 11) at 0x14000a2bf.",
+      "doc_ref": "docs/re/lz-core.md §5.7"
     },
     {
       "id": "lolz_code_len_a6d7",
@@ -1521,7 +1538,6 @@
     }
   },
   "unresolved": [
-    "0x14000a2c0..0x14000a3bf (256 bytes): 0x40..0xb0 value data embedded between the state transitions and SIMD constants; no reference from any decompiled decoder function or objdump RIP-relative operand was found. Not extracted as a decoder table (likely unused/encoder-side or dead data).",
     "0x140005a80..0x140005a97 (24 zero bytes): compiler-generated zero-store constant used by 0x140028a40 to clear the tail of the ldmf history ring; not a data table.",
     "0x140001000..0x14000109f (CRT _initterm pointer lists), 0x140002fa0..0x140005a97 CRT/runtime strings and pointers, and 0x14000a8e0.. CPUID feature-name data are not codec tables.",
     "Encoder-side tables in lolz_x64.exe (.rdata around 0x14008e000 and .data around 0x1400a2000) are out of scope for this decoder manifest."
