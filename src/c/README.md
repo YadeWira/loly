@@ -248,7 +248,7 @@ effective parameters are resolved there:
 
 | option | mapping in the encoder |
 |---|---|
-| `--level=N` (default 3) | preset `dict`/`block size`/`chunk cap`/`parser mode`/`max_chain`/`parser_paths`/ldmf/ldmf_parser: 1:16M/16M/256K/greedy/64/1/off/0; 2:32M/32M/512K/lazy/80/2/off/0; 3:64M/32M/2M/auto/64/4/on/0; 4:256M/64M/2M/auto/128/8/on/1; 5:1024M/128M/2M/auto/192/16/on/2 |
+| `--level=N` (default 3) | preset `dict`/`block size`/`chunk cap`/`parser mode`/`max_chain`/`parser_paths`/ldmf/ldmf_parser: 1:16M/16M/256K/greedy/16/1/off/0; 2:32M/32M/512K/lazy/32/2/off/0; 3:64M/32M/2M/auto/64/4/on/0; 4:256M/64M/2M/auto/128/8/on/1; 5:1024M/128M/2M/auto/192/16/on/2 |
 | `--dict=SIZE` | caps dictionary units: `min(ceil(len/16M), floor(SIZE/16M))`, clamped 1..127 (header dict field; ring is lazy-paged) |
 | `--block-size=SIZE` | caps block units: `min(ceil(len/2M), floor(SIZE/2M))`, clamped 1..255; `blockbyte=units-1`; `mtt0` also capped at `4*dict_units` (block size <= dictionary/2, original packer validation, required for oracle-decodable small-dictionary multi-block streams) |
 | `--parser-paths=N` | optimal-parser DP arrivals per position (`-tt`), 1..256; used by optimal/auto (not by greedy/lazy); effective value is further capped by the row memory budget (~255 at default oh 12, 63 at oh 14, 256 at oh 8) |
@@ -263,7 +263,7 @@ effective parameters are resolved there:
 | `--ldmf-min-len=N` | minimum long-distance match length `1 << N` bytes (5..12; default 8 = 256); finder rejects shorter spans (also quantizes min length, approximating `-ldl` granularity) |
 | `--ldmf-memory=N` | hash-table memory budget `16 MiB << min(N,4)` (0..9; default 1 = 32 MiB); table capacity is sized `min(next_pow2(2*grid), budget_slots)` and bounded probes cap work (approximates `-ldc`) |
 | `--ldmf-parser=0\|1\|2` | hash grid step 16/8/4 bytes (default preset 0/1/2 for levels 3/4/5); step is doubled when the `--ldmf-memory` budget cannot hold the grid at <= ~75% load (approximates the original `-lde` matcher clones by search density) |
-| `--threads` | requested worker threads (CLI default 1 since 0.5.0; 0 = auto, 1..256 validated; effective cap 16 because the header `mt` field is 4 bits).  Auto resolves to `min(online CPUs, 16, floor(len / 2 MiB))`, at least 1, so inputs smaller than 2 MiB stay single-stream (baseline corpora unchanged); explicit counts split even small inputs.  In `mtt0` the count is the stream count `S` (also capped by input bytes) stored in header `mt`; each stream owns its models/ring/matcher/H/ldmf blob and records are written round-major/thread-minor.  In `mtt1` it is the worker-pool size (capped by block count) and stored in header `mt`; independent blocks keep fresh state and inline `[V][H][L][data]`.  Deterministic for fixed input/options/effective thread count; progress/cancel shared across workers. |
+| `--threads` | requested worker threads (`LOLY_AUTO`, the `loly a` default: auto at levels 1-3, one stream at 4-5, with the AUTO candidate passes on helper threads whenever there is one stream; an explicit 1 is strictly serial; 0 = auto, 1..256 validated; effective cap 16 because the header `mt` field is 4 bits).  Auto resolves to `min(online CPUs, 16, floor(len / 8 MiB))`, at least 1, so every stream gets at least 8 MiB and inputs under 16 MiB stay single-stream; explicit counts split even small inputs.  In `mtt0` the count is the stream count `S` (also capped by input bytes) stored in header `mt`; each stream owns its models/ring/matcher/H/ldmf blob and records are written round-major/thread-minor.  In `mtt1` it is the worker-pool size (capped by block count) and stored in header `mt`; independent blocks keep fresh state and inline `[V][H][L][data]`.  Deterministic for fixed input/options/effective thread count; progress/cancel shared across workers. |
 
 The internal stream encoder `lolz_enc_stream_encode` accepts `cm=0` as well;
 the CLI has no `--cm` switch so it always asks for cm=1.  The cm=0 path was
@@ -383,8 +383,8 @@ Python refdec and original Wine oracle):
 ### Wave 10 multithreading results (2026-12-21)
 
 - True workers/multi-stream framing implemented as described above.  Default
-  auto `--threads` (0 from the CLI) resolves to 1 for inputs <2 MiB and to
-  `min(online CPUs,16,floor(len/2MiB))` otherwise; explicit 1..256 is capped
+  auto `--threads` (0 from the CLI) resolves to 1 for inputs <16 MiB and to
+  `min(online CPUs,16,floor(len/8MiB))` otherwise; explicit 1..256 is capped
   to 16.  `mtt0` splits input round-major/thread-minor (including the final
   partial round q/r share with thread 0 getting the remainder, capped at one
   block) with independent per-thread state/H/ldmf blobs and verifies record
@@ -446,7 +446,7 @@ Python refdec and original Wine oracle):
    with ldmf spans), and raw chunks with spans are never emitted.  Per-thread
    ldmf blobs/spans now work for mtt0 `mt>1`; `mtt1` still forces ldmf off.
 3. Multithreading refinements: `mtt0` auto uses multiple streams on inputs
-   >=2 MiB, which resets models per stream and can reduce compression on
+   >=16 MiB, which resets models per stream and can reduce compression on
    highly repetitive data (a format property; explicit `--threads=1` keeps
    single-stream output).  `mtt1` parallelism is limited by block count
    (existing block-size resolution can yield one block on moderate inputs

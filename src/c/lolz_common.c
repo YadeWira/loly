@@ -16,6 +16,7 @@ void lolz_err_init(lolz_ctx *c)
     c->status = LOLY_OK;
     c->failed = 0;
     c->err[0] = '\0';
+    c->degraded = 0;
 }
 
 int lolz_fail(lolz_ctx *c, loly_status_t st, const char *fmt, ...)

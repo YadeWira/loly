@@ -14,6 +14,8 @@
 #include <string.h>
 
 #define ENC_TWO_MIB ((uint64_t)2u * 1024u * 1024u)
+/* Smallest input share of one stream or worker when the count is automatic. */
+#define ENC_AUTO_STREAM_MIN ((uint64_t)8u << 20)
 #define ENC_MAX_STREAMS 16
 
 typedef struct enc_buf {
@@ -593,6 +595,13 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
     int i;
     uint8_t *ring_save = NULL;
     size_t ring_n = 0u;
+    uint8_t *win = NULL;
+    size_t win_len = 0u;
+    lolz_enc_snap wsnap;
+    lolz_enc_msnap wmsnap;
+    int win_i = -1;
+    memset(&wsnap, 0, sizeof(wsnap));
+    memset(&wmsnap, 0, sizeof(wmsnap));
 
     if (raw_used != NULL) {
         *raw_used = 0;
@@ -701,27 +710,59 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
                                                   cfg->match_min, spans,
                                                   nspans, c)) {
                 if (!c->failed) {
+                    lolz_enc_snap_free(&wsnap);
+                    lolz_enc_msnap_free(&wmsnap);
+                    free(win);
                     free(ring_save);
                     return lolz_fail(c, LOLY_ERR_INTERNAL,
                                      "token encoding failed");
                 }
+                lolz_enc_snap_free(&wsnap);
+                lolz_enc_msnap_free(&wmsnap);
+                free(win);
                 free(ring_save);
                 return 0;
             }
             if (chunk_ev->failed) {
+                lolz_enc_snap_free(&wsnap);
+                lolz_enc_msnap_free(&wmsnap);
+                free(win);
                 free(ring_save);
                 return lolz_fail(c, LOLY_ERR_INTERNAL, "token event failed");
             }
             plen = lolz_enc_rans_flush(chunk_ev, &payload);
             if (payload == NULL || plen == 0u || plen > 0xFFFFFFFFu) {
                 free(payload);
+                lolz_enc_snap_free(&wsnap);
+                lolz_enc_msnap_free(&wmsnap);
+                free(win);
                 free(ring_save);
                 return lolz_fail(c, LOLY_ERR_INTERNAL,
                                  "payload rANS flush failed");
             }
             cost = (raw_allowed && plen >= (size_t)clen) ?
                        (uint64_t)clen : (uint64_t)plen;
-            free(payload);
+            if (i == 0 || cost + 8u <= best_cost) {
+                free(win);
+                win = payload;
+                win_len = plen;
+                win_i = i;
+                if (i + 1 < ncand) { /* a later trial will overwrite it */
+                    if (wsnap.b50 == NULL &&
+                        (!lolz_enc_snap_init(&wsnap, c) ||
+                         !lolz_enc_msnap_init(&wmsnap, m, c))) {
+                        lolz_enc_snap_free(&wsnap);
+                        lolz_enc_msnap_free(&wmsnap);
+                        free(win);
+                        free(ring_save);
+                        return 0;
+                    }
+                    lolz_enc_state_snapshot(st, &wsnap);
+                    lolz_enc_msnap_take(m, &wmsnap);
+                }
+            } else {
+                free(payload);
+            }
             if (i == 0) {
                 best_cost = cost;
                 best_type = cands[0].type;
@@ -732,11 +773,20 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
                 best_aux = cands[i].aux;
             }
         }
-        lolz_enc_state_restore(st, snap);
-        enc_ring_restore(st, ring_save, ring_n);
-        lolz_enc_msnap_restore(m, msnap);
+        if (win_i != ncand - 1) {
+            /* the ring holds the same chunk bytes after every trial */
+            lolz_enc_state_restore(st, &wsnap);
+            lolz_enc_msnap_restore(m, &wmsnap);
+        }
     }
+    lolz_enc_snap_free(&wsnap);
+    lolz_enc_msnap_free(&wmsnap);
     free(ring_save);
+    if (best_type == 0x3F && win != NULL) {
+        /* raw, or re-encoded below as type 0: the kept trial is not used */
+        free(win);
+        win = NULL;
+    }
     if (best_type == 0x3F && raw_allowed) {
         lolz_enc_hdr_chunk(hdr_ev, hs, 0x3Fu, clen, 0u, 0u);
         if (hdr_ev->failed) {
@@ -761,7 +811,8 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
         best_aux = 0u;
     }
     lolz_enc_evvec_reset(chunk_ev);
-    if (!lolz_enc_state_encode_chunk_ldmf(st, m, chunk_ev, sdata,
+    if (win == NULL &&
+        !lolz_enc_state_encode_chunk_ldmf(st, m, chunk_ev, sdata,
                                           (size_t)clen, best_type, best_aux,
                                           cfg->match_min, spans, nspans, c)) {
         if (!c->failed) {
@@ -772,9 +823,14 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
     if (chunk_ev->failed) {
         return lolz_fail(c, LOLY_ERR_INTERNAL, "token event failed");
     }
+    /* With two or more candidates the winner was already encoded: keep that
+     * payload and end state instead of encoding it a second time. */
     {
-        uint8_t *payload = NULL;
-        size_t plen = lolz_enc_rans_flush(chunk_ev, &payload);
+        uint8_t *payload = win;
+        size_t plen = win_len;
+        if (win == NULL) {
+            plen = lolz_enc_rans_flush(chunk_ev, &payload);
+        }
         int use_raw;
         if (payload == NULL || plen == 0u || plen > 0xFFFFFFFFu) {
             free(payload);
@@ -1116,7 +1172,8 @@ static void enc_worker_ctx_init(lolz_ctx *wc, const lolz_ctx *parent,
 }
 
 /* Effective thread/stream count: explicit 1..256 capped to 16 (the 4-bit
- * header field); auto 0 = min(online CPUs, 16, len/2MiB), at least 1. */
+ * header field); auto 0 = min(online CPUs, 16, len/8MiB), at least 1: every
+ * stream starts with empty models and history, so it needs enough input. */
 static int enc_resolve_threads(int requested, size_t len)
 {
     int eff;
@@ -1129,7 +1186,7 @@ static int enc_resolve_threads(int requested, size_t len)
             n = 1;
         }
         eff = (n > ENC_MAX_STREAMS) ? ENC_MAX_STREAMS : n;
-        per = (uint64_t)len / ENC_TWO_MIB;
+        per = (uint64_t)len / ENC_AUTO_STREAM_MIN;
         if (per < 1u) {
             per = 1u;
         }
@@ -1410,7 +1467,7 @@ static int encode_mtt0(const uint8_t *input, size_t len,
     lolz_ctx wctx[ENC_MAX_STREAMS];
     enc_mtt0_job jobs[ENC_MAX_STREAMS];
     lolz_thread pth[ENC_MAX_STREAMS];
-    int created = 0;
+    int started[ENC_MAX_STREAMS];
     int ctl_inited = 0;
     enc_shared_ctl ctl;
     uint8_t hdr9[9];
@@ -1594,6 +1651,7 @@ static int encode_mtt0(const uint8_t *input, size_t len,
             goto done;
         }
         ctl_inited = 1;
+        memset(started, 0, sizeof(started));
         for (t = 0; t < S; t++) {
             enc_worker_ctx_init(&wctx[t], c, &ctl, &wprog[t]);
             jobs[t].ctl = &ctl;
@@ -1605,21 +1663,19 @@ static int encode_mtt0(const uint8_t *input, size_t len,
             jobs[t].ldmf_on = ldmf_on;
             jobs[t].res = &res[t];
             jobs[t].ok = 0;
-            if (!lolz_thread_create(&pth[t], enc_mtt0_worker,
-                                    &jobs[t])) {
-                int j;
-                lolz_fail(c, LOLY_ERR_INTERNAL,
-                          "unable to create encoder thread");
-                enc_shared_cancel(&ctl);
-                for (j = 0; j < created; j++) {
-                    (void)lolz_thread_join(pth[j]);
-                }
-                goto done;
+            started[t] = lolz_thread_create(&pth[t], enc_mtt0_worker,
+                                            &jobs[t]);
+        }
+        /* Streams without a thread run here: same output, only slower. */
+        for (t = 0; t < S; t++) {
+            if (!started[t]) {
+                (void)enc_mtt0_worker(&jobs[t]);
             }
-            created++;
         }
         for (t = 0; t < S; t++) {
-            (void)lolz_thread_join(pth[t]);
+            if (started[t]) {
+                (void)lolz_thread_join(pth[t]);
+            }
         }
         {
             int first_fail = -1;
@@ -2108,22 +2164,18 @@ static int encode_mtt1(const uint8_t *input, size_t len,
             wa[t].ok = 0;
             if (!lolz_thread_create(&pth[t], enc_mtt1_worker,
                                     &wa[t])) {
-                int j;
-                lolz_fail(c, LOLY_ERR_INTERNAL,
-                          "unable to create encoder thread");
-                enc_shared_cancel(&common.ctl);
-                for (j = 0; j < created; j++) {
-                    (void)lolz_thread_join(pth[j]);
-                }
-                lolz_mutex_destroy(&common.next_lock);
-                enc_shared_ctl_destroy(&common.ctl);
-                free(wa);
-                free(pth);
-                goto done;
+                break;
             }
             created++;
         }
-        for (t = 0; t < W; t++) {
+        /* The created workers drain the block queue; without any, or for
+         * the slots never started, the calling thread does. */
+        for (t = created; t < W; t++) {
+            wa[t].common = &common;
+            wa[t].parent = c;
+            (void)enc_mtt1_worker(&wa[t]);
+        }
+        for (t = 0; t < created; t++) {
             (void)lolz_thread_join(pth[t]);
         }
         {
@@ -2262,6 +2314,7 @@ static int capture_run(const uint8_t *input, size_t len,
     tc.progress_pass = c->progress_pass;
     tc.progress_pass_count = c->progress_pass_count;
     ok = encode_core(input, len, cfg, &tc, blocks_out, rs);
+    c->degraded |= tc.degraded;
     if (ok) {
         ok = lolz_out_flush(&tc);
     }
@@ -2279,6 +2332,282 @@ static int capture_run(const uint8_t *input, size_t len,
     return 1;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Candidate passes of the AUTO mode on helper threads                       */
+/*                                                                           */
+/* The passes are independent complete encodes.  A helper never calls the    */
+/* caller's progress callback: it publishes its position, and the calling    */
+/* thread reports it, pass by pass, when it collects the results in the      */
+/* serial order.  Anything that cannot run on a helper (no thread, no        */
+/* memory) runs on the calling thread instead, with the same result.         */
+/* ------------------------------------------------------------------------- */
+
+#define ENC_PAR_MIN_INPUT ((size_t)64u * 1024u)
+
+typedef struct enc_par {
+    lolz_mutex lock;
+    int enabled;
+    uint64_t mem_left;    /* budget for the helpers' working memory */
+} enc_par;
+
+typedef struct enc_job {
+    lolz_enc_cfg cfg;
+    enc_par *par;
+    const uint8_t *input;
+    size_t len;
+    lolz_ctx ctx;
+    lolz_thread th;
+    int running;          /* thread created and not yet joined */
+    int finished;         /* a result is waiting in out/blocks/rs */
+    int ok;
+    int stop;             /* guarded by par->lock */
+    int done;             /* guarded by par->lock */
+    uint64_t processed;   /* guarded by par->lock */
+    enc_buf out;
+    uint64_t blocks;
+    enc_run_stats rs;
+} enc_job;
+
+static void enc_par_init(enc_par *par, const lolz_enc_cfg *cfg, size_t len)
+{
+    uint64_t mem = lolz_phys_mem() / 4u;
+    uint64_t cap = (sizeof(void *) < 8u) ? ((uint64_t)256u << 20)
+                                         : ((uint64_t)4u << 30);
+    memset(par, 0, sizeof(*par));
+    if (!cfg->parallel || len < ENC_PAR_MIN_INPUT ||
+        enc_resolve_threads(cfg->threads, len) != 1 || lolz_num_cpus() < 2) {
+        return;
+    }
+    par->mem_left = (mem == 0u || mem > cap) ? cap : mem;
+    par->enabled = lolz_mutex_init(&par->lock);
+}
+
+static void enc_par_destroy(enc_par *par)
+{
+    if (par->enabled) {
+        lolz_mutex_destroy(&par->lock);
+        par->enabled = 0;
+    }
+}
+
+/* Rough upper estimate of one pass: dictionary ring, match finder, output and
+ * the fixed model/event tables. */
+static uint64_t enc_pass_memory(const lolz_enc_cfg *cfg, size_t len)
+{
+    return (uint64_t)cfg->dict_field * ((uint64_t)16u << 20) +
+           (uint64_t)len * 6u + ((uint64_t)96u << 20);
+}
+
+static int enc_job_progress(void *user_data, const loly_codec_progress_t *p)
+{
+    enc_job *j = (enc_job *)user_data;
+    int stop;
+    lolz_mutex_lock(&j->par->lock);
+    j->processed = (uint64_t)p->processed_input;
+    stop = j->stop;
+    lolz_mutex_unlock(&j->par->lock);
+    return stop;
+}
+
+static void *enc_job_main(void *arg)
+{
+    enc_job *j = (enc_job *)arg;
+    j->ok = capture_run(j->input, j->len, &j->cfg, &j->ctx, &j->out,
+                        &j->blocks, &j->rs);
+    lolz_mutex_lock(&j->par->lock);
+    j->done = 1;
+    lolz_mutex_unlock(&j->par->lock);
+    return NULL;
+}
+
+/* Settings of a pass that the calling thread will run itself; a helper that
+ * already has them is left alone. */
+static void enc_job_config(enc_job *j, const lolz_enc_cfg *cfg)
+{
+    if (!j->running && !j->finished) {
+        j->cfg = *cfg;
+    }
+}
+
+/* Prepare a pass and, when allowed, start it on a helper thread. */
+static void enc_job_start(enc_job *j, enc_par *par, const uint8_t *input,
+                          size_t len, const lolz_enc_cfg *cfg,
+                          const lolz_ctx *c)
+{
+    uint64_t need;
+    memset(j, 0, sizeof(*j));
+    j->cfg = *cfg;
+    if (!par->enabled) {
+        return;
+    }
+    need = enc_pass_memory(cfg, len);
+    if (need > par->mem_left) {
+        return;
+    }
+    j->par = par;
+    j->input = input;
+    j->len = len;
+    j->ctx = *c;
+    lolz_err_init(&j->ctx);
+    j->ctx.progress = enc_job_progress;
+    j->ctx.progress_user = j;
+    j->running = lolz_thread_create(&j->th, enc_job_main, j);
+    if (j->running) {
+        par->mem_left -= need;
+    }
+}
+
+static void enc_job_join(enc_job *j)
+{
+    if (j->running) {
+        (void)lolz_thread_join(j->th);
+        j->running = 0;
+        j->finished = 1;
+        j->par->mem_left += enc_pass_memory(&j->cfg, j->len);
+    }
+}
+
+/* Cancel (if still running) and discard a pass whose result is not needed. */
+static void enc_job_drop(enc_job *j)
+{
+    if (j->running) {
+        lolz_mutex_lock(&j->par->lock);
+        j->stop = 1;
+        lolz_mutex_unlock(&j->par->lock);
+        enc_job_join(j);
+    }
+    if (j->finished) {
+        if (j->ok) {
+            buf_free(&j->out);
+        }
+        j->finished = 0;
+    }
+}
+
+static void enc_jobs_drop(enc_job *jobs, int n)
+{
+    int i;
+    for (i = 0; i < n; i++) {
+        enc_job_drop(&jobs[i]);
+    }
+}
+
+/* Report the helper's progress as pass c->progress_pass until it ends. */
+static int enc_job_watch(enc_job *j, lolz_ctx *c)
+{
+    uint64_t seen = 0u;
+    uint64_t last_us = lolz_mono_us();
+    uint32_t pause_us = 50u;
+    if (!lolz_progress(c, LOLY_STAGE_HEADER)) {
+        return 0;
+    }
+    for (;;) {
+        uint64_t processed;
+        uint64_t now_us;
+        int done;
+        lolz_mutex_lock(&j->par->lock);
+        processed = j->processed;
+        done = j->done;
+        lolz_mutex_unlock(&j->par->lock);
+        if (done) {
+            return 1;
+        }
+        now_us = lolz_mono_us();
+        if (processed != seen || now_us - last_us >= 100000u) {
+            seen = processed;
+            last_us = now_us;
+            c->processed_input = processed;
+            if (!lolz_progress(c, LOLY_STAGE_ENCODE)) {
+                return 0;
+            }
+        }
+        lolz_thread_pause(j->th, pause_us);
+        if (pause_us < 10000u) {
+            pause_us *= 2u;
+        }
+    }
+}
+
+/* Result of one pass, from its helper if it has one, else encoded here.
+ * jobs/n are all the passes, so that a helper that failed (usually out of
+ * memory) can be retried alone. */
+static int enc_job_collect(enc_job *j, enc_job *jobs, int n,
+                           const uint8_t *input, size_t len, lolz_ctx *c,
+                           enc_buf *out, uint64_t *blocks,
+                           enc_run_stats *rs)
+{
+    c->processed_input = 0u;
+    if (j->running) {
+        if (!enc_job_watch(j, c)) {
+            return 0;
+        }
+        enc_job_join(j);
+    }
+    if (j->finished) {
+        if (j->ok && !j->ctx.degraded) {
+            j->finished = 0;
+            *out = j->out;
+            *blocks = j->blocks;
+            *rs = j->rs;
+            c->processed_input = c->total_input;
+            if (!lolz_progress(c, LOLY_STAGE_ENCODE)) {
+                buf_free(out);
+                return 0;
+            }
+            return 1;
+        }
+        /* Failed, or squeezed for memory: retry it alone. */
+        if (j->ok) {
+            buf_free(&j->out);
+        }
+        j->finished = 0;
+        {
+            int i;
+            for (i = 0; i < n; i++) {
+                enc_job_join(&jobs[i]);
+            }
+        }
+        c->processed_input = 0u;
+    }
+    return capture_run(input, len, &j->cfg, c, out, blocks, rs);
+}
+
+/* A pass run by the calling thread while helpers may be active: if it fails,
+ * or had to cut corners, for lack of memory, wait for them to finish and try
+ * once more. */
+static int enc_main_pass(enc_job *jobs, int n, const uint8_t *input,
+                         size_t len, const lolz_enc_cfg *cfg, lolz_ctx *c,
+                         enc_buf *out, uint64_t *blocks, enc_run_stats *rs)
+{
+    lolz_ctx probe = *c;
+    int i;
+    int helpers = 0;
+    for (i = 0; i < n; i++) {
+        helpers += jobs[i].running;
+    }
+    probe.degraded = 0;
+    if (capture_run(input, len, cfg, &probe, out, blocks, rs)) {
+        if (helpers == 0 || !probe.degraded) {
+            return 1;
+        }
+        buf_free(out);
+    } else if (helpers == 0 || probe.status == LOLY_ERR_CANCELLED) {
+        return lolz_fail(c, probe.status, "%s", probe.err);
+    }
+    for (i = 0; i < n; i++) {
+        enc_job_join(&jobs[i]);
+    }
+    rs->chunks = 0u;
+    rs->raw_chunks = 0u;
+    c->processed_input = 0u;
+    return capture_run(input, len, cfg, c, out, blocks, rs);
+}
+
+static int enc_auto_passes(const uint8_t *input, size_t len,
+                           const lolz_enc_cfg *cfg, lolz_ctx *c,
+                           uint64_t *blocks_out, enc_par *par,
+                           enc_job jobs[4]);
+
 int lolz_enc_stream_encode(const uint8_t *input, size_t len,
                            const lolz_enc_cfg *cfg, lolz_ctx *c,
                            uint64_t *blocks_out)
@@ -2292,6 +2621,24 @@ int lolz_enc_stream_encode(const uint8_t *input, size_t len,
         cw.screen = 0;
         return encode_core(input, len, &cw, c, blocks_out, &rs);
     }
+    {
+        enc_par par;
+        enc_job jobs[4];
+        int ok;
+        memset(jobs, 0, sizeof(jobs));
+        enc_par_init(&par, cfg, len);
+        ok = enc_auto_passes(input, len, cfg, c, blocks_out, &par, jobs);
+        enc_jobs_drop(jobs, 4);
+        enc_par_destroy(&par);
+        return ok;
+    }
+}
+
+static int enc_auto_passes(const uint8_t *input, size_t len,
+                           const lolz_enc_cfg *cfg, lolz_ctx *c,
+                           uint64_t *blocks_out, enc_par *par,
+                           enc_job jobs[4])
+{
     {
         lolz_enc_cfg cg = *cfg;
         lolz_enc_cfg co = *cfg;
@@ -2312,7 +2659,8 @@ int lolz_enc_stream_encode(const uint8_t *input, size_t len,
         buf_init(&best);
         best_rs.chunks = 0u;
         best_rs.raw_chunks = 0u;
-        tune_model = (cfg->bm != 0 || cfg->bc != 0 || cfg->bll != 4 ||
+        tune_model = cfg->model_pass &&
+                     (cfg->bm != 0 || cfg->bc != 0 || cfg->bll != 4 ||
                       cfg->blr != 4 || cfg->blo != 8);
         passes = (tune_model ? 3u : 2u) + (cfg->screen ? 2u : 0u);
         /* Levels 4 and 5: the first passes encode exactly as 0.4.0 did; class
@@ -2333,13 +2681,27 @@ int lolz_enc_stream_encode(const uint8_t *input, size_t len,
         c->progress_pass = 1u;
         c->progress_pass_count = passes;
         c->processed_input = 0u;
-        if (!capture_run(input, len, &cg, c, &tmp, &tmp_blocks, &tmp_rs)) {
+        /* Passes 2 and 3 do not depend on pass 1.  Pass 3 assumes that the
+         * optimal parser wins pass 2, which it almost always does. */
+        enc_job_start(&jobs[0], par, input, len, &co, c);
+        if (tune_model) {
+            ct.parser_mode = LOLZ_ENC_PARSER_OPTIMAL;
+            ct.bm = 0;
+            ct.bc = 0;
+            ct.bll = 4;
+            ct.blr = 4;
+            ct.blo = 8;
+            enc_job_start(&jobs[1], par, input, len, &ct, c);
+        }
+        if (!enc_main_pass(jobs, 4, input, len, &cg, c, &tmp, &tmp_blocks,
+                           &tmp_rs)) {
             return 0;
         }
         if (len == 0u ||
             (tmp_rs.chunks > 0u && tmp_rs.raw_chunks == tmp_rs.chunks)) {
             /* Greedy already fell back to raw for every chunk: skip the
              * expensive optimal parse (identical-or-worse guard). */
+            enc_jobs_drop(jobs, 4);
             c->progress_pass = 1u;
             c->progress_pass_count = 1u;
             c->processed_input = c->total_input;
@@ -2365,7 +2727,8 @@ int lolz_enc_stream_encode(const uint8_t *input, size_t len,
         tmp_blocks = 0u;
         c->progress_pass = 2u;
         c->processed_input = 0u;
-        if (!capture_run(input, len, &co, c, &tmp, &tmp_blocks, &tmp_rs)) {
+        if (!enc_job_collect(&jobs[0], jobs, 4, input, len, c, &tmp,
+                             &tmp_blocks, &tmp_rs)) {
             buf_free(&best);
             return 0;
         }
@@ -2387,19 +2750,18 @@ int lolz_enc_stream_encode(const uint8_t *input, size_t len,
          * small/medium streams; keep the baseline bytes whenever it is not
          * strictly smaller so output never regresses. */
         if (!all_raw && tune_model) {
-            ct.parser_mode = best_parser;
-            ct.bm = 0;
-            ct.bc = 0;
-            ct.bll = 4;
-            ct.blr = 4;
-            ct.blo = 8;
+            if (best_parser != LOLZ_ENC_PARSER_OPTIMAL) {
+                enc_job_drop(&jobs[1]);
+                ct.parser_mode = best_parser;
+            }
+            enc_job_config(&jobs[1], &ct);
             tmp_rs.chunks = 0u;
             tmp_rs.raw_chunks = 0u;
             tmp_blocks = 0u;
             c->progress_pass = 3u;
             c->processed_input = 0u;
-            if (!capture_run(input, len, &ct, c, &tmp, &tmp_blocks,
-                             &tmp_rs)) {
+            if (!enc_job_collect(&jobs[1], jobs, 4, input, len, c, &tmp,
+                                 &tmp_blocks, &tmp_rs)) {
                 buf_free(&best);
                 return 0;
             }
@@ -2415,19 +2777,34 @@ int lolz_enc_stream_encode(const uint8_t *input, size_t len,
                 buf_free(&tmp);
             }
         }
-        /* Class 0 candidate, whole chunks. */
+        /* Both extra candidates take their models from pass 3's outcome. */
         if (!all_raw && cfg->screen) {
             cr = cs;
             cr.parser_mode = LOLZ_ENC_PARSER_OPTIMAL;
             cr.screen = 0;
             cr.short_rep = 1;
+            cs.parser_mode = LOLZ_ENC_PARSER_OPTIMAL;
+            cs.screen = 1;
+            cs.short_rep = 1;
+            cs.gm = ENC_SCREEN_GM;
+            if (cs.chunk_max > ENC_SCREEN_CHUNK) {
+                cs.chunk_max = ENC_SCREEN_CHUNK;
+            }
+            /* The segmented pass is only wanted if best stays above len/64
+             * after the class 0 one; started early, dropped if it is not. */
+            if (best.len > len / 64u) {
+                enc_job_start(&jobs[3], par, input, len, &cs, c);
+            }
+            enc_job_config(&jobs[2], &cr);
+            enc_job_config(&jobs[3], &cs);
+            /* Class 0 candidate, whole chunks. */
             tmp_rs.chunks = 0u;
             tmp_rs.raw_chunks = 0u;
             tmp_blocks = 0u;
             c->progress_pass = passes - 1u;
             c->processed_input = 0u;
-            if (!capture_run(input, len, &cr, c, &tmp, &tmp_blocks,
-                             &tmp_rs)) {
+            if (!enc_main_pass(jobs, 4, input, len, &cr, c, &tmp,
+                               &tmp_blocks, &tmp_rs)) {
                 buf_free(&best);
                 return 0;
             }
@@ -2445,20 +2822,13 @@ int lolz_enc_stream_encode(const uint8_t *input, size_t len,
         /* Segmented candidate: short chunks, each with its own data model.
          * Not worth its cost when the data already shrinks below 1/64. */
         if (!all_raw && cfg->screen && best.len > len / 64u) {
-            cs.parser_mode = LOLZ_ENC_PARSER_OPTIMAL;
-            cs.screen = 1;
-            cs.short_rep = 1;
-            cs.gm = ENC_SCREEN_GM;
-            if (cs.chunk_max > ENC_SCREEN_CHUNK) {
-                cs.chunk_max = ENC_SCREEN_CHUNK;
-            }
             tmp_rs.chunks = 0u;
             tmp_rs.raw_chunks = 0u;
             tmp_blocks = 0u;
             c->progress_pass = passes;
             c->processed_input = 0u;
-            if (!capture_run(input, len, &cs, c, &tmp, &tmp_blocks,
-                             &tmp_rs)) {
+            if (!enc_job_collect(&jobs[3], jobs, 4, input, len, c, &tmp,
+                                 &tmp_blocks, &tmp_rs)) {
                 buf_free(&best);
                 return 0;
             }
@@ -2473,6 +2843,7 @@ int lolz_enc_stream_encode(const uint8_t *input, size_t len,
                 buf_free(&tmp);
             }
         }
+        enc_jobs_drop(jobs, 4);
 
         c->progress_pass = 1u;
         c->progress_pass_count = 1u;

@@ -37,8 +37,12 @@ format notes, benchmarks, compatibility and roadmap.
 work). 0.5.2 changes the default extraction limit: without `--max-output`, `x` is limited
 by the free space of the destination instead of 256 MiB (`t` and stdout are unlimited),
 and adds short options. 0.6.0 redraws progress as one bar per file, adds sizes, ratio and
-time to the success line, and needs FreePascal 3.2.4 to build. Streams and compression are
-the same as in 0.5.0.
+time to the success line, needs FreePascal 3.2.4 to build, and compresses faster. Stream
+formats are unchanged.
+
+> **0.6.0: with very repetitive data the output of levels 1-3 can be several times
+> larger** than before, because `loly a` now uses several streams for inputs of 16 MiB or
+> more (one per 8 MiB of input). `--threads=1` restores the single-stream ratio.
 
 Details: [`NEWS`](NEWS).
 
@@ -65,7 +69,7 @@ from source (`make static-linux-x64`, `make static-linux-x64-decoder`,
 ## Use
 
 ```sh
-loly a data.bin                    # raw v22c4b stream -> data.bin.lly (1 thread; -th 0 = auto)
+loly a data.bin                    # raw v22c4b stream -> data.bin.lly (auto threads; -th 1 = one CPU)
 loly x data.bin.lly                # decompress; also strips .loly/.lolz
 loly t archive.lolz                # verify without writing
 loly info archive.lolz             # stream header/parameters
@@ -173,9 +177,15 @@ x86 decoder-only builds need 32-bit GCC support. Details: [`docs/PLATFORMS.md`](
 | Builds (0.5.0) | No compiler warnings and selftest **91/91** on 7 builds (Windows ones under Wine); reproducible-build check passed for all 9 targets; Windows and Linux encoder output identical in 54/54 compared jobs |
 | Windows (0.5.1) | Real VMs: x64 full, x64 and x86 decoders on Windows 10 and 7, x86 decoder on XP (selftest **91/91**, decoding of Linux-made streams/containers/split volumes matched, non-ASCII names) |
 | Extraction limit (0.5.2) | `make check` on Linux; default extraction above 256 MiB on real Windows 10, 7 (x64 full, x64 and x86 decoders) and XP (x86 decoder); full-disk refusal on Windows 10 and 7, not tested on XP; macOS not compiled locally |
+| Speed and threads (0.6.0) | Levels 1-3 use one stream per 8 MiB of input by default; sizes, times and memory in `docs/BENCHMARKS.md`. Final tree: `make check` and compat 277 on Linux, new streams decoded byte-exact by the original unpacker, x64 encoder byte-identical to Linux on real Windows 10 and 7, x86 decoder on XP |
 | Benchmarks | [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md): 0.5.0 size and CPU-ratio measurements; older campaigns kept as history. `docs/FILTERS-BENCH.md` was measured with the 0.3.0 codec |
 
-Known 0.5.2 limits: no solid/whole-container mode (per-entry independent streams); decoder
+Known 0.6.0 limits: with automatic threads (the levels 1-3 default) inputs of 16 MiB or
+more are split into independent streams, which costs ratio, much of it on very repetitive
+data (up to 8 times larger output in our tests; `--threads=1` avoids it); levels 1-3 output then depends on the CPU count; more
+memory is used to compress and to decompress such files.
+
+Known 0.5.2 limits (still apply): no solid/whole-container mode (per-entry independent streams); decoder
 still single-threaded; the Windows console may show
 `?` for characters its code page or font lacks; the automated test suites run on Linux and
 Wine, the real-Windows checks were separate manual runs; real

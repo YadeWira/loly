@@ -476,7 +476,12 @@ begin
   e.progress := @ProgressCb;
   e.progress_user := nil;
   e.level := opts.Codec.Level;
-  e.threads := opts.Threads;
+  { Not given: LOLY_AUTO, the codec's default, which may encode its candidate
+    passes on helper threads.  An explicit 1 stays strictly serial. }
+  if opts.ThreadsGiven then
+    e.threads := opts.Threads
+  else
+    e.threads := -1;
   e.lmode := opts.Codec.LMode;
   e.parser_paths := opts.Codec.ParserPaths;
   e.ldmf := opts.Codec.LDMF;
@@ -1318,7 +1323,12 @@ procedure FillContainerOptions(const opts: TOptions;
   var opt: TContainerOptions);
 begin
   opt.Level := opts.Codec.Level;
-  opt.Threads := LongWord(opts.Threads);
+  if opts.ThreadsGiven then
+    opt.Threads := LongWord(opts.Threads)
+  else if opts.Codec.Level >= 4 then
+    opt.Threads := 1
+  else
+    opt.Threads := 0;  { auto: the codec default at levels 1-3 }
   opt.LMode := opts.Codec.LMode;
   opt.ParserPaths := opts.Codec.ParserPaths;
   opt.DictSize := opts.Codec.DictSize;

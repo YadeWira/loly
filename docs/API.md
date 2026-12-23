@@ -321,8 +321,9 @@ loly_status_t loly_encode(const loly_input_t *input,
 Options (`loly_enc_options_t`): `struct_size`, `flags` (`LOLY_ENC_F_NONE`),
 `dict_size` (bytes; 0 = preset; 16..2032 MiB), `block_size` (bytes; 0 = preset;
 2..512 MiB), `progress`/`progress_user`, and signed fields left at `LOLY_AUTO`
-(-1) for the preset default: `level` 1..5 (default 3), `threads` 0 auto or
-1..256, `lmode` 0/1, `parser_paths` 1..256, `ldmf` 0/1, `ldmf_min_len` 5..12,
+(-1) for the preset default: `level` 1..5 (default 3), `threads` `LOLY_AUTO`
+(auto at levels 1-3, one stream at 4-5), 0 auto (at least 8 MiB of input per
+stream) or 1..256, `lmode` 0/1, `parser_paths` 1..256, `ldmf` 0/1, `ldmf_min_len` 5..12,
 `ldmf_memory` 0..9, `ldmf_parser` 0..2, `detect` 0/1, `oh` 8..14, `os` 0..oh
 (effective default oh 12), `fba` 0..4096, `fbb` 0..4096; `reserved[8]` must be
 0. Explicit values override presets (see the presets table in `docs/CLI.md`).
@@ -354,9 +355,11 @@ loly_u32 loly_codec_capabilities(void);    /* bitmask LOLY_CAP_DECODE|ENCODE|INS
   after return, and does not retain `user_data`.
 - Callbacks (`write`, `progress`, and the sequential `read_fn` used by
   `loly_decode_stream`/`loly_inspect_stream`) execute synchronously during
-  the call on the calling thread; in multithreaded encoder mode (`threads > 1`
-  / auto), progress callbacks are invoked from worker threads while serialized
-  under an internal mutex. Treat callbacks as requiring their own
+  the call on the calling thread; in multi-stream or `mtt1` encoder mode (several
+  effective threads), progress callbacks are invoked from worker threads while
+  serialized under an internal mutex.  When a single stream's candidate passes
+  run on helper threads (`threads` other than 1), the callback stays on the
+  calling thread. Treat callbacks as requiring their own
   synchronization if they touch shared application state; keep them short and
   do not block or re-enter the codec. A stream `read_fn` must supply at most
   `len` bytes per call and is called repeatedly on the same thread.

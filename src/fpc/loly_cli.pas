@@ -133,7 +133,10 @@ begin
   WriteLn('  -                      read input from stdin (a/x need -o; no mixing with files)');
   WriteLn('  -D DIR, --output-dir=DIR  output directory (created outputs keep their base name)');
   WriteLn('  -f, --force            replace an existing output (a, x)');
-  WriteLn('  -th N, --threads=N     worker threads, 0 (auto) or 1..', MAX_THREADS, ' (default: 1)');
+  WriteLn('  -th N, --threads=N     worker threads, 0 (auto) or 1..', MAX_THREADS);
+  WriteLn('                         a: default is auto at levels 1-3, one stream at 4-5;');
+  WriteLn('                         auto gives each stream at least 8 MiB of input;');
+  WriteLn('                         --threads=1 keeps everything on one CPU');
   WriteLn('  -n, --dry-run          do everything except write or publish (a, x)');
   WriteLn('  -q, --quiet            only errors');
   WriteLn('  --progress=MODE        progress on stderr: auto (TTY default), always, never (a, x, t, bench)');

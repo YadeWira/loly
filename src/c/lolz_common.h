@@ -19,6 +19,9 @@ typedef struct lolz_ctx {
     loly_status_t status;
     int failed;
     char err[256];
+    /* The encoder ran short of memory somewhere it can carry on from, so its
+     * output is valid but not the one it would normally produce. */
+    int degraded;
 
     /* output */
     loly_write_fn write;

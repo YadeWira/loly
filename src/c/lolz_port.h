@@ -76,7 +76,10 @@ static inline int lolz_thread_create(lolz_thread *t, void *(*fn)(void *),
     }
     s->fn = fn;
     s->arg = arg;
-    h = _beginthreadex(NULL, 0u, lolz_thread_entry, s, 0u, NULL);
+    /* 8 MiB reserved whatever the host's default is: the encoder has frames
+     * above 1 MiB.  0x10000: STACK_SIZE_PARAM_IS_A_RESERVATION (XP). */
+    h = _beginthreadex(NULL, 8u * 1024u * 1024u, lolz_thread_entry, s,
+                       0x00010000u, NULL);
     if (h == 0u) {
         free(s);
         return 0;
@@ -109,6 +112,23 @@ static inline uint64_t lolz_mono_us(void)
     return (c / f) * 1000000u + ((c % f) * 1000000u) / f;
 }
 
+/* Wait up to ms milliseconds, returning early when the thread ends. */
+static inline void lolz_thread_pause(lolz_thread t, uint32_t us)
+{
+    (void)WaitForSingleObject((HANDLE)t, (DWORD)((us + 999u) / 1000u));
+}
+
+/* Physical memory in bytes, 0 if unknown.  (GlobalMemoryStatusEx: XP.) */
+static inline uint64_t lolz_phys_mem(void)
+{
+    MEMORYSTATUSEX ms;
+    ms.dwLength = sizeof(ms);
+    if (!GlobalMemoryStatusEx(&ms)) {
+        return 0u;
+    }
+    return (uint64_t)ms.ullTotalPhys;
+}
+
 static inline int lolz_num_cpus(void)
 {
     SYSTEM_INFO si;
@@ -125,6 +145,7 @@ static inline int lolz_num_cpus(void)
 #else /* POSIX */
 
 #include <pthread.h>
+#include <signal.h>
 #include <time.h>
 #include <unistd.h>
 #if defined(__APPLE__)
@@ -154,15 +175,66 @@ static inline void lolz_mutex_unlock(lolz_mutex *m)
     (void)pthread_mutex_unlock(m);
 }
 
+/* Workers get an 8 MiB stack (the macOS default for secondary threads is
+ * 512 KiB) and start with every signal blocked, so the host program's signal
+ * handlers only ever run on its own threads. */
 static inline int lolz_thread_create(lolz_thread *t, void *(*fn)(void *),
                                      void *arg)
 {
-    return pthread_create(t, NULL, fn, arg) == 0;
+    pthread_attr_t attr;
+    sigset_t all;
+    sigset_t old;
+    int have_attr;
+    int masked;
+    int rc;
+    have_attr = pthread_attr_init(&attr) == 0;
+    if (have_attr) {
+        (void)pthread_attr_setstacksize(&attr, (size_t)8u * 1024u * 1024u);
+    }
+    (void)sigfillset(&all);
+    masked = pthread_sigmask(SIG_SETMASK, &all, &old) == 0;
+    rc = pthread_create(t, have_attr ? &attr : NULL, fn, arg);
+    if (masked) {
+        (void)pthread_sigmask(SIG_SETMASK, &old, NULL);
+    }
+    if (have_attr) {
+        (void)pthread_attr_destroy(&attr);
+    }
+    return rc == 0;
 }
 
 static inline int lolz_thread_join(lolz_thread t)
 {
     return pthread_join(t, NULL) == 0;
+}
+
+static inline void lolz_thread_pause(lolz_thread t, uint32_t us)
+{
+    struct timespec ts;
+    (void)t;
+    ts.tv_sec = (time_t)(us / 1000000u);
+    ts.tv_nsec = (long)(us % 1000000u) * 1000L;
+    (void)nanosleep(&ts, NULL);
+}
+
+/* Physical memory in bytes, 0 if unknown. */
+static inline uint64_t lolz_phys_mem(void)
+{
+#if defined(__APPLE__)
+    uint64_t mem = 0u;
+    size_t len = sizeof(mem);
+    if (sysctlbyname("hw.memsize", &mem, &len, NULL, 0) != 0) {
+        return 0u;
+    }
+    return mem;
+#else
+    long pages = sysconf(_SC_PHYS_PAGES);
+    long size = sysconf(_SC_PAGESIZE);
+    if (pages <= 0 || size <= 0) {
+        return 0u;
+    }
+    return (uint64_t)pages * (uint64_t)size;
+#endif
 }
 
 static inline uint64_t lolz_mono_us(void)

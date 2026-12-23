@@ -44,6 +44,8 @@ typedef struct lolz_enc_cfg {
     uint32_t ldmf_memory; /* ldmf memory ratio 0..9 (hash budget)        */
     uint32_t ldmf_parser; /* ldmf parser level 0..2 (grid density)       */
     int threads;          /* 0 = auto, 1..256 requested (effective <=16) */
+    int parallel;         /* 1 = independent AUTO passes may use threads */
+    int model_pass;       /* 1 = AUTO also tries fewer model contexts     */
 } lolz_enc_cfg;
 
 /*

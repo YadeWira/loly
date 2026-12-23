@@ -53,17 +53,18 @@ int lolz_enc_parser_choose(lolz_enc_state *st, lolz_enc_matcher *m,
 /* Exact pre-update token prices from the live encoder models (ctx is the
  * type-0/12..15/0x3e context row value at the token position; 0 for type 0).
  * They mirror the model offsets/updates of lolz_enc_lz.c and clash with no
- * encoder state during planning. */
+ * encoder state during planning.  mc is a caller-owned uint32_t[16], zeroed
+ * whenever st_i/ctx/last/rep0 change. */
 uint32_t lolz_enc_price_literal(const lolz_enc_state *st, uint32_t ctx,
                                 int st_i, uint8_t last, uint32_t rep0s,
                                 uint8_t byte);
 uint32_t lolz_enc_price_new_match(const lolz_enc_state *st, uint32_t ctx,
                                   int st_i, uint8_t last, uint32_t rep0s,
                                   uint64_t rep0_dist, uint32_t length,
-                                  uint64_t dm1);
+                                  uint64_t dm1, uint32_t *mc);
 uint32_t lolz_enc_price_rep_match(const lolz_enc_state *st, uint32_t ctx,
                                   int st_i, uint8_t last, uint32_t rep0s,
                                   uint64_t rep0_dist, uint32_t length,
-                                  int idx, uint64_t dm1);
+                                  int idx, uint64_t dm1, uint32_t *mc);
 
 #endif /* LOLZ_ENC_PARSER_H */

@@ -1,5 +1,69 @@
 # Benchmarks: loly vs original lolz v22c4b
 
+## 0.6.0 speed and threads (2026-12-22)
+
+Host: 64 CPUs, Linux x86_64.  Inputs are copies of files from the local corpus.
+"five files" are a GenBank text, a Mach-O executable, a PostScript file, an XCF
+image and an ASF audio file (1.3-2.6 MiB each; times and sizes are summed).
+`rep21` is 21 copies of a 1 MiB block, `rep64` 16 copies of a 4 MiB block,
+`mix8`/`big32`/`mix128` are concatenations of real files of 8, 32 and 128 MiB.
+
+### Release 0.5.2 against 0.6.0, default options
+
+Wall and CPU time of `loly a` (including its verification), output bytes, peak
+RSS of compression and decompression.  The load column is the highest 1-minute
+load average recorded for the 0.5.2 / 0.6.0 runs (the 0.5.2 runs, and the 0.6.0
+L4-L5 runs, shared the host with other test jobs).
+
+| input | level | wall s | CPU s | output B | compress RSS MB | decompress RSS MB | load |
+|---|---|---:|---:|---:|---:|---:|---:|
+| five files | L1 | 3.7 -> 2.6 | 3.7 -> 2.5 | 5,467,650 -> 5,513,285 (+0.8%) | 43 -> 45 | 23 -> 23 | 18/2 |
+| five files | L2 | 4.8 -> 3.4 | 4.7 -> 3.3 | 5,382,610 -> 5,406,986 (+0.5%) | 50 -> 53 | 23 -> 23 | 17/2 |
+| five files | L3 | 46.7 -> 16.4 | 46.6 -> 18.2 | 4,928,120 -> 4,933,981 (+0.1%) | 107 -> 123 | 23 -> 23 | 16/2 |
+| five files | L4 | 240.1 -> 112.1 | 239.9 -> 172.8 | 4,896,588 -> 4,896,588 | 107 -> 175 | 23 -> 23 | 17/15 |
+| five files | L5 | 433.7 -> 188.6 | 433.4 -> 294.8 | 4,888,404 -> 4,888,404 | 111 -> 187 | 23 -> 23 | 21/18 |
+| big32 | L1 | 42.8 -> 4.9 | 42.8 -> 13.3 | 19,947,230 -> 20,029,637 (+0.4%) | 226 -> 343 | 55 -> 93 | 7/2 |
+| big32 | L2 | 78.7 -> 5.7 | 78.7 -> 17.0 | 19,811,236 -> 19,857,195 (+0.2%) | 247 -> 376 | 70 -> 93 | 11/2 |
+| big32 | L3 | 359.6 -> 19.9 | 359.6 -> 64.4 | 18,735,274 -> 18,742,669 (+0.0%) | 346 -> 589 | 69 -> 92 | 15/2 |
+| big32 | L4 | 1382.0 -> 630.0 | 1381.8 -> 1010.1 | 18,706,366 -> 18,706,366 | 357 -> 711 | 70 -> 70 | 7/5 |
+| big32 | L5 | 1651.1 -> 760.4 | 1650.6 -> 1231.3 | 18,697,413 -> 18,697,413 | 369 -> 689 | 70 -> 69 | 3/2 |
+| rep21 | L1 | 0.7 -> 0.5 | 0.7 -> 0.8 | 466,217 -> 944,121 (+103%) | 144 -> 183 | 35 -> 48 | 9/2 |
+| rep21 | L2 | 0.8 -> 0.6 | 0.8 -> 0.9 | 447,674 -> 901,308 (+101%) | 154 -> 195 | 40 -> 48 | 9/2 |
+| rep21 | L3 | 5.0 -> 2.4 | 5.0 -> 4.6 | 412,341 -> 816,203 (+98%) | 162 -> 200 | 40 -> 48 | 9/2 |
+| rep21 | L4 | 40.3 -> 30.1 | 40.2 -> 37.9 | 395,791 -> 395,791 | 165 -> 254 | 40 -> 40 | 9/8 |
+| rep21 | L5 | 59.7 -> 41.1 | 59.7 -> 54.1 | 393,961 -> 393,961 | 164 -> 265 | 40 -> 40 | 7/9 |
+
+### Choosing the automatic stream count (levels 1-3)
+
+Each cell: wall time / output bytes / compression peak RSS (streams).
+"2 MiB share" is the development build before the minimum was raised: one
+stream per 2 MiB.  "8 MiB share" is 0.6.0.  The last column compares 0.6.0 with
+`--threads=1`.  Run alone on the host, load average 1.6-6.8 before each run
+(part of it decaying from the previous run of this same job).
+
+| input | level | 2 MiB share | 8 MiB share (0.6.0) | `--threads=1` | 0.6.0 size vs one stream |
+|---|---|---|---|---|---:|
+| rep21 | L1 | 0.71 s / 4,703,931 / 333 MB (10) | 0.54 s / 944,121 / 186 MB (2) | 0.61 s / 474,964 / 144 MB (1) | +98.8% |
+| rep21 | L2 | 0.74 s / 4,491,123 / 363 MB (10) | 0.56 s / 901,308 / 190 MB (2) | 0.66 s / 453,391 / 151 MB (1) | +98.8% |
+| rep21 | L3 | 2.99 s / 4,051,317 / 504 MB (10) | 2.41 s / 816,203 / 194 MB (2) | 2.57 s / 412,341 / 162 MB (1) | +97.9% |
+| mix8 | L1 | 1.16 s / 6,020,810 / 172 MB (4) | 3.04 s / 6,022,372 / 85 MB (1) | 3.05 s / 6,022,372 / 85 MB (1) | +0.0% |
+| mix8 | L2 | 1.19 s / 6,001,458 / 189 MB (4) | 3.82 s / 6,002,168 / 92 MB (1) | 3.63 s / 6,002,168 / 91 MB (1) | +0.0% |
+| mix8 | L3 | 5.99 s / 5,882,145 / 341 MB (4) | 10.05 s / 5,875,501 / 198 MB (1) | 12.84 s / 5,875,501 / 168 MB (1) | +0.0% |
+| big32 | L1 | 2.39 s / 20,082,746 / 579 MB (16) | 5.27 s / 20,029,637 / 334 MB (4) | 12.75 s / 20,026,599 / 230 MB (1) | +0.0% |
+| big32 | L2 | 2.43 s / 19,921,664 / 649 MB (16) | 5.79 s / 19,857,195 / 376 MB (4) | 27.07 s / 19,853,777 / 252 MB (1) | +0.0% |
+| big32 | L3 | 7.48 s / 18,844,506 / 1088 MB (16) | 19.50 s / 18,742,669 / 590 MB (4) | 131.67 s / 18,735,274 / 335 MB (1) | +0.0% |
+| mix128 | L1 | 12.14 s / 83,151,884 / 1257 MB (16) | 12.03 s / 83,151,884 / 1264 MB (16) | 66.22 s / 82,618,013 / 791 MB (1) | +0.6% |
+| mix128 | L2 | 14.44 s / 82,571,872 / 1399 MB (16) | 14.84 s / 82,571,872 / 1400 MB (16) | 175.26 s / 81,926,684 / 812 MB (1) | +0.8% |
+| mix128 | L3 | 48.59 s / 78,833,123 / 2332 MB (16) | 48.29 s / 78,833,123 / 2306 MB (16) | 949.94 s / 77,043,838 / 987 MB (1) | +2.3% |
+| rep64 | L1 | 5.71 s / 55,186,269 / 884 MB (16) | 4.24 s / 27,603,013 / 594 MB (8) | 2.63 s / 3,465,891 / 364 MB (1) | +696.4% |
+| rep64 | L2 | 7.17 s / 55,050,893 / 1052 MB (16) | 4.86 s / 27,534,829 / 615 MB (8) | 3.13 s / 3,456,466 / 385 MB (1) | +696.6% |
+| rep64 | L3 | 15.96 s / 51,448,189 / 1844 MB (16) | 11.92 s / 25,745,541 / 1035 MB (8) | 8.07 s / 3,252,747 / 464 MB (1) | +691.5% |
+
+The blocks of the input are dealt to the streams in turn and each stream has
+its own history, so repeated data is often stored again by each of them:
+`--threads=1` keeps the ratio.  Inputs under 16 MiB now use one
+stream, so their levels 1-2 are slower than with the 2 MiB share.
+
 ## 0.5.0 measurements (2026-12-22)
 
 Measured on the 0.5.0 tree against 0.4.0 rebuilt from tag sources on the same host.

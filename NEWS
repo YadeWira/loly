@@ -1,10 +1,56 @@
 loly NEWS
 =========
 
-0.6.0 (2026-12-22) — one progress bar per file, FreePascal 3.2.4
------------------------------------------------------------------
+0.6.0 (2026-12-23) — faster compression, one progress bar per file, FPC 3.2.4
+------------------------------------------------------------------------------
 
-No change to the stream or container formats or to compression.
+No change to the stream or container formats.  Compression speed and the
+default output of `loly a` change.
+
+**Read this if your data is very repetitive.**  Without `--threads`, levels
+1-3 now use several streams for inputs of 16 MiB or more (one per 8 MiB, up to
+the CPU count and 16).  The blocks of the input are dealt to the streams in
+turn and each stream has its own history and models, so repeated data is
+often stored again by each of them: the output can be several times larger: 64 MiB made of one 4 MiB block repeated 16 times
+compressed at level 3 to 25.7 MB instead of 3.3 MB (8 times larger), and 21
+copies of a 1 MiB block to twice the size.  `--threads=1` restores the single-stream
+ratio.
+
+* Changed: the default `--threads` of `loly a` is now auto at levels 1-3 and
+  one stream at levels 4-5 (it was 1 everywhere since 0.5.0).  With auto the
+  output of inputs from 16 MiB depends on the CPU count; give `--threads` to
+  get the same bytes everywhere.  `loly compat` keeps its default of 1.
+  The C API follows with `threads = LOLY_AUTO`.
+* Changed: automatic thread selection (the default, and `--threads=0`) gives
+  each stream at least 8 MiB of input (it was 2 MiB).  Explicit counts of 1 or
+  more split any size, as before.
+* Changed: when there is one stream and `--threads` is not 1, the candidate
+  passes of levels 3-5 run on separate CPUs, with the same output as
+  `--threads=1`.
+* Changed: levels 1 and 2 search shorter match chains (16 and 32, were 64 and
+  80): slightly larger output, less CPU.
+* Changed: level 3 no longer tries the extra model-context pass (levels 4 and
+  5 still do).
+* Faster: the encoder reuses trial parser results instead of computing them
+  again (same output).
+* Higher memory use when compressing and when decompressing multi-stream
+  files.
+* Fixed: failing to start an encoder thread no longer fails the encode; the
+  work runs on the calling thread.
+
+  Measured against the 0.5.2 release on a 64-CPU Linux host, default options
+  (details in `docs/BENCHMARKS.md`); wall time, then output size:
+
+  | input | level | 0.5.2 | 0.6.0 | output |
+  |---|---|---:|---:|---:|
+  | five files, 1.3-2.6 MiB each | 1 / 3 / 5 | 3.7 / 47 / 434 s | 2.6 / 16 / 189 s | +0.8 / +0.1 / 0 % |
+  | 32 MiB of mixed files | 1 / 3 / 5 | 43 / 360 / 1651 s | 4.9 / 20 / 760 s | +0.4 / +0.0 / 0 % |
+  | 21 copies of 1 MiB | 1 / 3 / 5 | 0.7 / 5.0 / 60 s | 0.5 / 2.4 / 41 s | +103 / +98 / 0 % |
+
+  Peak memory of the 32 MiB job: compression 226 -> 343 MB at level 1 and
+  369 -> 689 MB at level 5; decompression of the level 1-3 files 55-70 -> 93 MB.
+  With 16 streams (128 MiB input, level 3) compression peaks at 2.3 GB, against
+  1.0 GB with `--threads=1`.
 
 * Changed: progress is one bar per file (`Compressing`, then `Verifying`;
   `Extracting`; `Testing`; `Benchmarking`) with the file name, percent, speed

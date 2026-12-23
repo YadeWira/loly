@@ -601,24 +601,35 @@ to OS glue:
   `lolz_mono_us()` (`clock_gettime` on POSIX / `QueryPerformanceCounter` on
   Windows).  Full builds and their thread/mutex implementation are unchanged.
 
-## Verification: 0.6.0 (2026-12-22, output and progress)
+## Verification: 0.6.0 (2026-12-22, speed, threads and output)
 
-- **Linux**: `make check` (CLI 593, container 832, srep 516 with the two real SREP
-  roundtrips skipped, API 19, regress), `check_static`, `check_repro` and compat 277
-  passed; selftest 101 checks.  Progress checked on a pseudo-terminal at 40, 80 and 200
-  columns, with Ctrl+C mid-progress, and redirected.  `--json` lines and exit codes
-  matched those of the 0.5.2 binary on a set of success and failure cases.
-- **Windows** builds pass `selftest` under Wine and import only `kernel32`, `msvcrt` and
-  `user32`.
-- **Windows 10** (x64 full, x64 decoder-only, x86 decoder-only): selftest 101,
-  decoding of Linux-made streams and a container with a non-ASCII name, error
-  texts; in a console window the bar redrew on one line with time left, and
-  Ctrl+C erased it and left no temporary files.  CJK characters show as boxes
-  with the default console font.
-- **XP** (x86 decoder): loads and passes selftest 101, same decoding checks; in a
-  cp437 console the bar redrew on one line (CJK shows as `?`).  Ctrl+C was not
-  tried on XP.
-- **Windows 7**: not yet run for 0.6.0.
+Final 0.6.0 tree:
+
+- **Linux**: `make check` (CLI 618, container 832, srep 516, API 19, regress),
+  compat 277, `check_static` and `check_repro --all` (9 targets) passed; all
+  builds without compiler warnings; selftest 101 checks on each.
+- **Original unpacker** (under Wine): decoded byte-exact every new stream tried
+  (46 streams), including multi-stream and `--lmode=1` ones.
+- **Sanitizers**: ThreadSanitizer and ASan/UBSan runs of the C encoder with
+  parallel passes and several streams, cancellation at many points,
+  `--lmode=1` and injected thread-creation failures reported nothing.
+- **Windows** builds pass `selftest` under Wine and import only `kernel32`,
+  `msvcrt` and `user32`.
+- **Windows 10 and 7** (8 CPUs): the x64 encoder's output was byte-identical to
+  Linux in 7 cases (levels 1, 2, 3 and 5; two automatic streams;
+  `--threads=4`; `--lmode=1`); x64, x64 decoder-only and x86 decoder-only
+  decoded the Linux streams; in a console window the bar redrew on one line
+  with the time left.
+- **XP** (x86 decoder): selftest 101 and decoding of the same streams.
+
+Checked earlier on the same day, before the speed changes, and not repeated on
+the final binaries: progress on a pseudo-terminal at 40, 80 and 200 columns,
+Ctrl+C mid-progress, redirected progress; `--json` lines and exit codes against
+the 0.5.2 binary; on Windows 10, decoding of a container with a non-ASCII name,
+error texts and Ctrl+C in a console window (CJK characters show as boxes with
+the default font); on XP the bar in a cp437 console.  In particular, Ctrl+C
+while several encoder threads run was tried on Linux but not on real Windows
+with the final binaries.
 
 ## Verification: 0.5.2 (2026-12-22, Linux and real Windows VMs)
 

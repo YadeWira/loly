@@ -46,7 +46,9 @@ Decisions (Wira, 2026-12-20):
   instead of 256 MiB (a user could not extract a 1.75 GB container); short options;
   streams and compression unchanged.
 - 0.6.0 (2026-12-22): one progress bar per file, size/ratio/time on success lines, error
-  advice; FreePascal 3.2.4 required; streams and compression unchanged.
+  advice; FreePascal 3.2.4 required.  Faster compression: automatic streams at levels
+  1-3 (at least 8 MiB of input each; very repetitive data compresses up to 8x worse than
+  with `--threads=1`), parallel candidate passes; stream formats unchanged.
 - Future ideas/backlog (after 0.6.0): see `docs/ROADMAP.md` (solid container mode,
   encoder/decoder tuning, CLS Windows/VM matrix, verification follow-ups, optional
   non-v22c4b extensions).

@@ -294,6 +294,21 @@ static int rep_selector_index(int idx)
     return -1;
 }
 
+/* price_match_class depends only on the node being expanded, so the caller
+ * keeps one memo per node: mc[k], 0 = not computed yet. */
+static uint32_t price_match_class_memo(uint32_t *mc,
+                                       const lolz_enc_state *st,
+                                       const uint16_t *m16, uint32_t ctx,
+                                       int st_i, uint8_t last, uint32_t rep0s,
+                                       uint64_t rep0_dist, int k)
+{
+    if (mc[k] == 0u) {
+        mc[k] = price_match_class(st, m16, ctx, st_i, last, rep0s,
+                                  rep0_dist, k) + 1u;
+    }
+    return mc[k] - 1u;
+}
+
 uint32_t lolz_enc_price_literal(const lolz_enc_state *st, uint32_t ctx,
                                 int st_i, uint8_t last, uint32_t rep0s,
                                 uint8_t byte)
@@ -334,7 +349,7 @@ uint32_t lolz_enc_price_literal(const lolz_enc_state *st, uint32_t ctx,
 uint32_t lolz_enc_price_new_match(const lolz_enc_state *st, uint32_t ctx,
                                   int st_i, uint8_t last, uint32_t rep0s,
                                   uint64_t rep0_dist, uint32_t length,
-                                  uint64_t dm1)
+                                  uint64_t dm1, uint32_t *mc)
 {
     const uint16_t *m16 = st->b50;
     uint32_t p;
@@ -348,7 +363,7 @@ uint32_t lolz_enc_price_new_match(const lolz_enc_state *st, uint32_t ctx,
         if (dm1 >= 64u) {
             return ENC_PRICE_INF;
         }
-        p += price_match_class(st, m16, ctx, st_i, last, rep0s,
+        p += price_match_class_memo(mc, st, m16, ctx, st_i, last, rep0s,
                                rep0_dist, 1);
         s1 = (uint32_t)(dm1 >> 3);
         s2 = (uint32_t)(dm1 & 7u);
@@ -372,7 +387,7 @@ uint32_t lolz_enc_price_new_match(const lolz_enc_state *st, uint32_t ctx,
         if (slot > 15) {
             return ENC_PRICE_INF;
         }
-        p += price_match_class(st, m16, ctx, st_i, last, rep0s,
+        p += price_match_class_memo(mc, st, m16, ctx, st_i, last, rep0s,
                                rep0_dist, 2);
         p += price_code_sym16(st, m16, base,
                               base + 0x44u + bl * 0x22u,
@@ -388,7 +403,7 @@ uint32_t lolz_enc_price_new_match(const lolz_enc_state *st, uint32_t ctx,
     if (length > ENC_NEW_LEN_MAX) {
         return ENC_PRICE_INF;
     }
-    p += price_match_class(st, m16, ctx, st_i, last, rep0s, rep0_dist, 3);
+    p += price_match_class_memo(mc, st, m16, ctx, st_i, last, rep0s, rep0_dist, 3);
     {
         uint32_t base = 0x313E6u;
         if (slot < 15) {
@@ -419,7 +434,7 @@ uint32_t lolz_enc_price_new_match(const lolz_enc_state *st, uint32_t ctx,
 uint32_t lolz_enc_price_rep_match(const lolz_enc_state *st, uint32_t ctx,
                                   int st_i, uint8_t last, uint32_t rep0s,
                                   uint64_t rep0_dist, uint32_t length,
-                                  int idx, uint64_t dm1)
+                                  int idx, uint64_t dm1, uint32_t *mc)
 {
     const uint16_t *m16 = st->b50;
     uint32_t p;
@@ -434,7 +449,7 @@ uint32_t lolz_enc_price_rep_match(const lolz_enc_state *st, uint32_t ctx,
         if (idx != 0) {
             return ENC_PRICE_INF;
         }
-        p += price_match_class(st, m16, ctx, st_i, last, rep0s,
+        p += price_match_class_memo(mc, st, m16, ctx, st_i, last, rep0s,
                                rep0_dist, 0);
         return p;
     }
@@ -442,7 +457,7 @@ uint32_t lolz_enc_price_rep_match(const lolz_enc_state *st, uint32_t ctx,
         if (idx > 3) {
             return ENC_PRICE_INF;
         }
-        p += price_match_class(st, m16, ctx, st_i, last, rep0s,
+        p += price_match_class_memo(mc, st, m16, ctx, st_i, last, rep0s,
                                rep0_dist, 12 + idx);
         return p;
     }
@@ -461,7 +476,7 @@ uint32_t lolz_enc_price_rep_match(const lolz_enc_state *st, uint32_t ctx,
     if (length < 3u || length > ENC_REP_LEN_MAX) {
         return ENC_PRICE_INF;
     }
-    p += price_match_class(st, m16, ctx, st_i, last, rep0s, rep0_dist, k);
+    p += price_match_class_memo(mc, st, m16, ctx, st_i, last, rep0s, rep0_dist, k);
     flag = (idx != 0) ? 1u : 0u;
     if (k == 10) {
         int sel = rep_selector_index(idx);
@@ -520,6 +535,7 @@ typedef struct plan_ctx {
     uint32_t hard;
     uint32_t horizon;
     int aborted;
+    int nomem;
 } plan_ctx;
 
 static int opt_ensure_nodes(struct lolz_enc_parser *ps, uint32_t need)
@@ -578,6 +594,9 @@ static int opt_relax(plan_ctx *pc, uint32_t dest, uint64_t price,
         (ps->node_count == ps->node_cap &&
          !opt_ensure_nodes(ps, ps->node_cap + 1u))) {
         pc->aborted = 1;
+        if (ps->node_count < ENC_PARSER_NODE_MAX) {
+            pc->nomem = 1;
+        }
         return 0;
     }
     id = ps->node_count++;
@@ -614,6 +633,21 @@ static int opt_relax(plan_ctx *pc, uint32_t dest, uint64_t price,
         pc->horizon = dest;
     }
     return 1;
+}
+
+/* 1 when opt_relax(dest, price) would return without storing */
+static inline int opt_rejects(const plan_ctx *pc, uint32_t dest,
+                              uint64_t price)
+{
+    const struct lolz_enc_parser *ps = pc->ps;
+    uint32_t rc;
+    if (dest > pc->hard) {
+        return 1;
+    }
+    rc = ps->rowcnt[dest];
+    return rc >= pc->eff_paths &&
+           price >= ps->nodes[ps->rows[(size_t)dest * pc->eff_paths +
+                                       rc - 1u]].price;
 }
 
 static uint32_t parser_ctx_at(const lolz_enc_state *st, int typ,
@@ -834,6 +868,7 @@ static int parser_plan(lolz_enc_state *st, lolz_enc_matcher *m, int typ,
     pc.hard = hard;
     pc.horizon = horizon;
     pc.aborted = 0;
+    pc.nomem = 0;
     {
         while (p < pc.horizon && !pc.aborted) {
             uint32_t rc = ps->rowcnt[p];
@@ -888,12 +923,14 @@ static int parser_plan(lolz_enc_state *st, lolz_enc_matcher *m, int typ,
                 uint32_t lp;
                 uint64_t nprice;
                 uint32_t chist[22];
+                uint32_t mc[16];
 
                 if (node->price >= ENC_PARSER_INF) {
                     continue;
                 }
                 st_i = node->st;
                 h0 = node->hist[0];
+                memset(mc, 0, sizeof(mc));
                 ridx = (int64_t)pos - (int64_t)h0 - 1;
                 rep0s = (ridx >= 0 && (size_t)ridx < n) ?
                             (uint32_t)data[ridx] : 0u;
@@ -918,7 +955,7 @@ static int parser_plan(lolz_enc_state *st, lolz_enc_matcher *m, int typ,
                     data[pos - (size_t)h0 - 1u] == byte) {
                     uint32_t sp = lolz_enc_price_rep_match(
                         st, ctx, (int)st_i, last, rep0s, (uint64_t)h0, 1u,
-                        0, (uint64_t)h0);
+                        0, (uint64_t)h0, mc);
                     if (sp < ENC_PRICE_INF) {
                         uint64_t pr = node->price + (uint64_t)sp;
                         if (pr > ENC_PARSER_INF) {
@@ -947,15 +984,21 @@ static int parser_plan(lolz_enc_state *st, lolz_enc_matcher *m, int typ,
                             continue;
                         }
                         work += 1u + (uint64_t)(L >> 5);
+                        if (opt_rejects(&pc, p + L, node->price)) {
+                            continue;
+                        }
                         np = lolz_enc_price_new_match(
                             st, ctx, (int)st_i, last, rep0s,
-                            (uint64_t)h0, L, (uint64_t)dm1);
+                            (uint64_t)h0, L, (uint64_t)dm1, mc);
                         if (np >= ENC_PRICE_INF) {
                             continue;
                         }
                         dprice = node->price + (uint64_t)np;
                         if (dprice > ENC_PARSER_INF) {
                             dprice = ENC_PARSER_INF;
+                        }
+                        if (opt_rejects(&pc, p + L, dprice)) {
+                            continue;
                         }
                         hist_new_match(node->hist, chist, dm1);
                         did = opt_relax(&pc, p + L, dprice, 1u,
@@ -1022,15 +1065,23 @@ static int parser_plan(lolz_enc_state *st, lolz_enc_matcher *m, int typ,
                             continue;
                         }
                         hp = (uint32_t)h0;
+                        if (!short_lens &&
+                            opt_rejects(&pc, p + l, node->price)) {
+                            continue;
+                        }
                         rp = lolz_enc_price_rep_match(
                             st, ctx, (int)st_i, last, rep0s,
-                            (uint64_t)hp, l, idx, (uint64_t)dm1);
+                            (uint64_t)hp, l, idx, (uint64_t)dm1, mc);
                         if (rp >= ENC_PRICE_INF) {
                             continue;
                         }
                         rprice = node->price + (uint64_t)rp;
                         if (rprice > ENC_PARSER_INF) {
                             rprice = ENC_PARSER_INF;
+                        }
+                        if (!short_lens &&
+                            opt_rejects(&pc, p + l, rprice)) {
+                            continue;
                         }
                         hist_rep_match(node->hist, chist, idx, dm1,
                                        ctx_mask);
@@ -1051,7 +1102,7 @@ static int parser_plan(lolz_enc_state *st, lolz_enc_matcher *m, int typ,
                                 uint32_t rp2 = lolz_enc_price_rep_match(
                                     st, ctx, (int)st_i, last, rep0s,
                                     (uint64_t)hp, ll, idx,
-                                    (uint64_t)dm1);
+                                    (uint64_t)dm1, mc);
                                 if (rp2 < ENC_PRICE_INF) {
                                     uint64_t pr2 = node->price +
                                                    (uint64_t)rp2;
@@ -1088,7 +1139,7 @@ static int parser_plan(lolz_enc_state *st, lolz_enc_matcher *m, int typ,
                             {
                                 uint32_t np2 = lolz_enc_price_new_match(
                                     st, ctx, (int)st_i, last, rep0s,
-                                    (uint64_t)h0, ll, (uint64_t)dm1);
+                                    (uint64_t)h0, ll, (uint64_t)dm1, mc);
                                 if (np2 < ENC_PRICE_INF) {
                                     uint64_t pr2 = node->price +
                                                    (uint64_t)np2;
@@ -1130,6 +1181,9 @@ static int parser_plan(lolz_enc_state *st, lolz_enc_matcher *m, int typ,
     }
     while (endpoint > 0u && ps->rowcnt[endpoint] == 0u) {
         endpoint--;
+    }
+    if (pc.nomem) {
+        c->degraded = 1;
     }
     if (endpoint == 0u) {
         /* Degenerate abort/lookahead: emit one literal directly. */

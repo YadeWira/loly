@@ -211,6 +211,55 @@ expect_stderr_has "-o PATH" "glued -o"
 run a -n --threads=0 "$WORK/in.txt"
 expect_rc 0 "threads 0 auto"
 
+# Default threads: auto at levels 1-3, one stream at 4-5; 1 = serial, and the
+# parallel passes of the other settings give the same bytes.
+i=0
+: > "$WORK/thr.bin"
+while [ $i -lt 1200 ]; do
+  echo "line $i of the thread default test $((i * 7919 % 10007))" >> "$WORK/thr.bin"
+  i=$((i + 1))
+done
+while [ "$(wc -c < "$WORK/thr.bin")" -lt 5242880 ]; do
+  cat "$WORK/thr.bin" "$WORK/thr.bin" > "$WORK/thr.tmp" && mv "$WORK/thr.tmp" "$WORK/thr.bin"
+done
+head -c 300000 "$WORK/thr.bin" > "$WORK/thr-small.bin"
+same_as() { # <label> <file> <level> <threads the default must equal>
+  run a -q --level=$3 -f -o "$WORK/thr.def.lly" "$2"
+  expect_rc 0 "$1: default"
+  run a -q --level=$3 --threads=$4 -f -o "$WORK/thr.opt.lly" "$2"
+  expect_rc 0 "$1: --threads=$4"
+  if cmp -s "$WORK/thr.def.lly" "$WORK/thr.opt.lly"; then ok; else fail "$1: default differs from --threads=$4"; fi
+}
+same_as "level 1 default is auto" "$WORK/thr.bin" 1 0
+same_as "level 3 default is auto" "$WORK/thr.bin" 3 0
+same_as "level 4 default is one stream" "$WORK/thr-small.bin" 4 1
+same_as "level 3 parallel passes" "$WORK/thr-small.bin" 3 1
+same_as "level 5 parallel passes" "$WORK/thr-small.bin" 5 1
+run a --level=3 --progress=always -f -o "$WORK/thr.def.lly" "$WORK/thr-small.bin"
+expect_rc 0 "parallel passes progress"
+expect_stderr_has "Compressing thr-small.bin 100%" "parallel passes reach 100%"
+# Automatic count: at least 8 MiB of input per stream; explicit counts split any
+# size.  (On a single CPU everything is one stream.)
+while [ "$(wc -c < "$WORK/thr.bin")" -lt 16777216 ]; do
+  cat "$WORK/thr.bin" "$WORK/thr.bin" > "$WORK/thr.tmp" && mv "$WORK/thr.tmp" "$WORK/thr.bin"
+done
+two=2
+[ "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)" -ge 2 ] || two=1
+stream_count() { # <label> <bytes> <expected> [options...]
+  label=$1 bytes=$2 want=$3
+  shift 3
+  head -c "$bytes" "$WORK/thr.bin" > "$WORK/thr.cut"
+  run a -q --level=1 --no-verify -f -o "$WORK/thr.opt.lly" "$@" "$WORK/thr.cut"
+  expect_rc 0 "$label: encode"
+  run info --json "$WORK/thr.opt.lly"
+  expect_stdout_has "\"threads\":$want," "$label"
+}
+stream_count "auto: under 16 MiB is one stream" 16777215 1
+stream_count "auto: 16 MiB is two streams" 16777216 $two
+stream_count "--threads=0: under 16 MiB is one stream" 16777215 1 --threads=0
+stream_count "--threads=4 ignores the 8 MiB share" 1048576 4 --threads=4
+rm -f "$WORK/thr.bin" "$WORK/thr-small.bin" "$WORK/thr.cut" "$WORK/thr.def.lly" "$WORK/thr.opt.lly"
+
 run a --threads=257 "$WORK/in.txt"
 expect_rc 2 "threads 257"
 

@@ -328,7 +328,10 @@ loly_status_t loly_inspect_stream(loly_stream_read_fn read_fn,
  *   level        1..5 preset (LOLY_AUTO -> default level 3)
  *   dict_size    bytes; 0 = preset default (16..2032 MiB)
  *   block_size   bytes; 0 = preset default (2..512 MiB)
- *   threads      0 = auto, else 1..256
+ *   threads      LOLY_AUTO = level default (auto at levels 1-3, one stream
+ *                at 4-5), 0 = auto (at least 8 MiB of input per stream), else
+ *                1..256.  Only an explicit 1 is
+ *                guaranteed to run on the calling thread alone
  *   lmode        multithread block layout (legacy -mtt): 0 or 1
  *   parser_paths LZ parser paths (legacy -tt): 1..256
  *   ldmf         0 off / 1 on
@@ -352,7 +355,7 @@ typedef struct loly_enc_options {
     loly_progress_fn progress; /* NULL = none                                  */
     void *progress_user;       /* passed to progress unchanged                 */
     int level;                 /* LOLY_AUTO or 1..5                            */
-    int threads;               /* 0 = auto; 1..256                             */
+    int threads;               /* LOLY_AUTO; 0 = auto; 1..256                  */
     int lmode;                 /* LOLY_AUTO or 0..1                            */
     int parser_paths;          /* LOLY_AUTO or 1..256                          */
     int ldmf;                  /* LOLY_AUTO or 0..1                            */

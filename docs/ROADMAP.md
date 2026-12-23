@@ -27,6 +27,8 @@ not planned).
 - One progress bar per file, size/ratio/time on success lines, `total:` line, unknown
   original size for raw streams, option suggestions and error advice.
 - FreePascal 3.2.4 required (`tools/toolchain/setup_fpc.sh`).
+- Faster compression: automatic streams at levels 1-3 (8 MiB of input or more
+  each), parallel candidate passes, shorter match chains at levels 1-2.
 
 ## Completed in 0.5.2 (2026-12-22)
 

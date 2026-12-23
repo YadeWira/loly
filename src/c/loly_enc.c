@@ -70,10 +70,10 @@ typedef struct enc_preset {
 static const enc_preset enc_presets[5] = {
     /* level 1: greedy, fast hash chain, small chunks */
     { 16u * ENC_MIB, 16u * ENC_MIB, 1, 0, 0,
-      LOLZ_ENC_PARSER_GREEDY, 64u, ENC_CHUNK_LEVEL1 },
+      LOLZ_ENC_PARSER_GREEDY, 16u, ENC_CHUNK_LEVEL1 },
     /* level 2: lazy lookahead */
     { 32u * ENC_MIB, 32u * ENC_MIB, 2, 0, 0,
-      LOLZ_ENC_PARSER_LAZY, 80u, ENC_CHUNK_LEVEL2 },
+      LOLZ_ENC_PARSER_LAZY, 32u, ENC_CHUNK_LEVEL2 },
     /* level 3 (default): auto greedy/optimal, tt=4, chain=64 */
     { 64u * ENC_MIB, 32u * ENC_MIB, 4, 1, 0,
       LOLZ_ENC_PARSER_AUTO, 64u, ENC_CHUNK_MAX },
@@ -192,7 +192,8 @@ static int validate_encode_args(const loly_input_t *input,
         snprintf(msg, 256, "encoder block_size out of range (2M..512M)");
         return 0;
     }
-    if (options->threads < 0 || options->threads > 256) {
+    if (options->threads != LOLY_AUTO &&
+        (options->threads < 0 || options->threads > 256)) {
         snprintf(msg, 256, "encoder threads out of range (0 or 1..256)");
         return 0;
     }
@@ -396,6 +397,9 @@ static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
     /* Levels 4 and 5 with detection also try a segmented encode and keep
        it only when smaller (see lolz_enc_stream_encode). */
     cfg->screen = (cfg->detect && level >= 4) ? 1 : 0;
+    /* The model-context candidate costs a third full pass and gains about
+       0.05 %: only levels 4 and 5 run it. */
+    cfg->model_pass = (level >= 4) ? 1 : 0;
     cfg->gm = 2;
     cfg->dmX = 0;
     cfg->dmY = 0;
@@ -412,7 +416,12 @@ static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
     cfg->ldmf_min_len = (uint32_t)1u << (uint32_t)ldmf_min_exp;
     cfg->ldmf_memory = (uint32_t)ldmf_memory;
     cfg->ldmf_parser = (uint32_t)ldmf_parser;
-    cfg->threads = options->threads;
+    /* LOLY_AUTO (the default) is auto streams at levels 1-3, where speed
+     * matters, and one stream at levels 4-5, where ratio does.  An explicit 1
+     * is strictly serial: one stream and no helper threads at all. */
+    cfg->threads = (options->threads == LOLY_AUTO) ? ((level <= 3) ? 0 : 1)
+                                                   : options->threads;
+    cfg->parallel = (options->threads != 1) ? 1 : 0;
     /* Internal verification hooks (not part of the public CLI/ABI). */
     {
         const char *v;
