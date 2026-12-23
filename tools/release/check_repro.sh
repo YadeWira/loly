@@ -155,7 +155,7 @@ build/linux-x86/loly build/windows-x86/loly.exe"
     dst=$1
     mkdir -p "$dst"
     for f in Makefile README.md NEWS LICENSE docs/CLI.md docs/CONTAINER.md \
-             docs/SREP.md docs/PLATFORMS.md contrib/osrep/LICENSE \
+             docs/SREP.md docs/API.md docs/PLATFORMS.md contrib/osrep/LICENSE \
              contrib/osrep/README.md tools/release/make_release.sh $rel_artifacts; do
       mkdir -p "$dst/$(dirname "$f")"
       cp "$ROOT/$f" "$dst/$f"

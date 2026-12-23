@@ -4,13 +4,18 @@ on:
   push:
   pull_request:
 
+env:
+  # Installed by tools/toolchain/setup_fpc.sh from the official, hash-pinned
+  # FreePascal 3.2.4 downloads; the Makefile picks it up from the environment.
+  LOLY_FPC_TOOLCHAIN: ${{ github.workspace }}/.fpc-toolchain
+
 jobs:
   linux-x64:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install FreePascal
-        run: sudo apt-get update && sudo apt-get install -y fp-compiler
+      - name: Set up FreePascal 3.2.4
+        run: tools/toolchain/setup_fpc.sh
       - name: Build (release)
         run: make
       - name: CLI checks
@@ -32,10 +37,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install FreePascal and mingw-w64
+      - name: Install mingw-w64
         run: |
           sudo apt-get update
-          sudo apt-get install -y fp-compiler fp-units-rtl fp-units-win-rtl mingw-w64
+          sudo apt-get install -y mingw-w64
+      - name: Set up FreePascal 3.2.4
+        run: REQUIRE_TARGETS=win64 tools/toolchain/setup_fpc.sh
       - name: Install Wine (optional for selftests)
         continue-on-error: true
         run: sudo apt-get install -y wine || echo "wine install failed; selftest will be skipped"
@@ -76,20 +83,19 @@ jobs:
         run: |
           sudo dpkg --add-architecture i386
           sudo apt-get update
-          sudo apt-get install -y fp-compiler fp-units-rtl fpc-source \
-            gcc-multilib libc6-dev-i386 libc6:i386 mingw-w64
+          sudo apt-get install -y gcc-multilib libc6-dev-i386 libc6:i386 mingw-w64
       - name: Install Wine (optional for selftests)
         continue-on-error: true
         run: sudo apt-get install -y wine wine32:i386 || echo "wine install failed; selftest will be skipped"
-      - name: Set up local i386 FreePascal toolchain
-        run: TOOLCHAIN_DIR="$RUNNER_TEMP/i386-toolchain" tools/toolchain/setup_i386.sh
+      - name: Set up FreePascal 3.2.4
+        run: REQUIRE_TARGETS=win32 tools/toolchain/setup_fpc.sh
       - name: Build Linux and Windows x86 decoder-only targets
         run: |
-          make LOLY_I386_TOOLCHAIN="$RUNNER_TEMP/i386-toolchain" linux-x86 windows-x86
+          make linux-x86 windows-x86
       - name: Linux x86 selftest and static build
         run: |
           ./build/linux-x86/loly selftest
-          make LOLY_I386_TOOLCHAIN="$RUNNER_TEMP/i386-toolchain" static-linux-x86
+          make static-linux-x86
           file build/static-linux-x86/loly
           if ldd build/static-linux-x86/loly >/dev/null 2>&1; then
             echo "ERROR: build/static-linux-x86/loly is dynamically linked" >&2
@@ -121,8 +127,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install FreePascal and mingw-w64
-        run: sudo apt-get update && sudo apt-get install -y fp-compiler fp-units-rtl fp-units-win-rtl mingw-w64
+      - name: Install mingw-w64
+        run: sudo apt-get update && sudo apt-get install -y mingw-w64
+      - name: Set up FreePascal 3.2.4
+        run: REQUIRE_TARGETS=win64 tools/toolchain/setup_fpc.sh
       - name: Reproducible Linux x64 and Windows x64 builds
         run: make check_repro
       - name: Static Linux x64 checks
@@ -132,15 +140,17 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install FreePascal and GCC (Homebrew)
-        run: brew update && brew install fpc gcc
+      - name: Install GCC (Homebrew)
+        run: brew update && brew install gcc
+      - name: Install FreePascal 3.2.4 (official package)
+        run: tools/toolchain/setup_fpc.sh
       - name: Build (release)
         run: |
           GCC_BIN=$(ls "$(brew --prefix gcc)"/bin/gcc-[0-9]* 2>/dev/null | head -1 || true)
           if [ -n "$GCC_BIN" ]; then
-            make CC="$GCC_BIN"
+            make CC="$GCC_BIN" FPC=/usr/local/bin/fpc
           else
-            make
+            make FPC=/usr/local/bin/fpc
           fi
       - name: Selftest
         run: ./build/loly selftest

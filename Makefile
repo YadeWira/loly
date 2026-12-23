@@ -19,16 +19,19 @@
 # objects use -ffile-prefix-map/-fdebug-prefix-map/-fno-ident and release FPC
 # targets pass -Xs explicitly (Windows PE: -k-static, timestamp zero).
 #
-# Requirements: fpc (3.2.2 tested), gcc (C99), POSIX make/shell. No external
+# Requirements: FreePascal 3.2.4, gcc (C99), POSIX make/shell. No external
 # libraries. Every src/c/*.c (except the decoder-only encoder stub) is
 # compiled and linked automatically into the full build.
-# Win64 cross build additionally needs fpc with the win64 RTL (fpc -Twin64),
-# x86_64-w64-mingw32-gcc and the mingw-w64 import/static libraries (kernel32,
-# msvcrt, mingwex, libgcc).  Override WIN_CC/WIN_FPC if needed.
-# 32-bit decoder-only targets need the local i386 toolchain (see
-# tools/toolchain/README.md and docs/PLATFORMS.md); override
-# LOLY_I386_TOOLCHAIN (or X86_FPC/X86_LINUX_RTL/X86_WIN32_RTL/X86_CC/
-# X86_WIN_CC) if it is installed elsewhere.  Decoder-only targets compile a
+# tools/toolchain/setup_fpc.sh installs FreePascal 3.2.4 with every RTL the
+# targets need under LOLY_FPC_TOOLCHAIN (default
+# ~/.local/share/loly/fpc-3.2.4).  When that directory has no compiler, `fpc`
+# from PATH is used.  Either way the version must be FPC_VERSION.
+# Win64 cross build also needs x86_64-w64-mingw32-gcc and the mingw-w64
+# import/static libraries (kernel32, msvcrt, mingwex, libgcc).  Override
+# WIN_CC/WIN_FPC if needed.
+# 32-bit decoder-only targets use the toolchain's ppc386 (override
+# X86_FPC/X86_LINUX_RTL/X86_WIN32_RTL/X86_CC/X86_WIN_CC), see
+# tools/toolchain/README.md and docs/PLATFORMS.md.  Decoder-only targets compile a
 # subset of src/c with -DLOLY_DECODER_ONLY and FPC with -dLOLY_DECODER_ONLY
 # (no encoder modules, no winpthreads).  Static Linux targets also need the
 # static libc/libgcc archives (libc6-dev / gcc-multilib for i386) and link
@@ -36,7 +39,14 @@
 
 CC      ?= gcc
 AR      ?= ar
+
+FPC_VERSION         ?= 3.2.4
+LOLY_FPC_TOOLCHAIN  ?= $(HOME)/.local/share/loly/fpc-$(FPC_VERSION)
+ifneq ($(wildcard $(LOLY_FPC_TOOLCHAIN)/bin/fpc),)
+FPC     ?= $(LOLY_FPC_TOOLCHAIN)/bin/fpc
+else
 FPC     ?= fpc
+endif
 BUILD   ?= build
 SRC     ?= src
 
@@ -49,13 +59,13 @@ REPRO_CFLAGS := -ffile-prefix-map=$(CURDIR)=. -fdebug-prefix-map=$(CURDIR)=. \
                 -fno-ident
 
 WIN_CC  ?= x86_64-w64-mingw32-gcc
-WIN_FPC ?= fpc
+WIN_FPC ?= $(FPC)
 
-# Local i386 FreePascal/C toolchain (produced by tools/toolchain/setup_i386.sh).
-LOLY_I386_TOOLCHAIN ?= /mnt/IA_LAB/agentes/loly/toolchain/i386
-X86_FPC        ?= $(LOLY_I386_TOOLCHAIN)/usr/lib/i386-linux-gnu/fpc/3.2.2/ppc386
-X86_LINUX_RTL  ?= $(LOLY_I386_TOOLCHAIN)/usr/lib/i386-linux-gnu/fpc/3.2.2/units/i386-linux/rtl
-X86_WIN32_RTL  ?= $(LOLY_I386_TOOLCHAIN)/units/i386-win32
+# i386 compiler and RTL units (from the same toolchain directory).
+X86_FPC_LIB    := $(LOLY_FPC_TOOLCHAIN)/lib/fpc/$(FPC_VERSION)
+X86_FPC        ?= $(X86_FPC_LIB)/ppc386
+X86_LINUX_RTL  ?= $(X86_FPC_LIB)/units/i386-linux/rtl
+X86_WIN32_RTL  ?= $(X86_FPC_LIB)/units/i386-win32/rtl
 X86_CC         ?= gcc
 X86_WIN_CC     ?= i686-w64-mingw32-gcc
 
@@ -143,7 +153,7 @@ X86_FPCFLAGS  := -n -Tlinux -Pi386 -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa \
                  -FU$(X86_UNIT_DIR) -FE$(X86_BUILD)
 
 # ---- Windows i386 decoder-only (PE32) -------------------------------------
-# -Xs strips COFF symbols: FPC 3.2.2's internal PE linker otherwise crashes
+# -Xs strips COFF symbols: FPC 3.2.x's internal PE linker otherwise crashes
 # (EAccessViolation) while writing symbols for the i386 C objects.
 WINX_BUILD    := $(BUILD)/windows-x86
 WINX_OBJ_DIR  := $(WINX_BUILD)/obj
@@ -240,9 +250,28 @@ SX86_FPCFLAGS := -n -Tlinux -Pi386 -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa -Xs \
         linux-x64-decoder windows-x64-decoder \
         static-linux-x64 static-linux-x64-decoder static-linux-x86 \
         clean check check_repro check_static _build FORCE \
+        check-fpc check-fpc-win check-fpc-x86 \
         lib lib-linux-x64 lib-linux-x64-decoder lib-decoder examples
 
 all: release
+
+# Refuse to build with any other compiler version.
+# $(call fpc_version_check,compiler)
+define fpc_version_check
+	@v=$$($(1) -iV 2>/dev/null) || v="not found"; \
+	if [ "$$v" != "$(FPC_VERSION)" ]; then \
+	  echo "ERROR: FreePascal $(FPC_VERSION) required, '$(1)' is: $$v" >&2; \
+	  echo "Run tools/toolchain/setup_fpc.sh (or set LOLY_FPC_TOOLCHAIN / FPC=...)." >&2; \
+	  exit 1; \
+	fi
+endef
+
+check-fpc:
+	$(call fpc_version_check,$(FPC))
+check-fpc-win:
+	$(call fpc_version_check,$(WIN_FPC))
+check-fpc-x86:
+	$(call fpc_version_check,$(X86_FPC))
 
 release:
 	@$(MAKE) --no-print-directory MODE=release _build
@@ -250,7 +279,7 @@ release:
 debug:
 	@$(MAKE) --no-print-directory MODE=debug _build
 
-_build: $(C_OBJS)
+_build: $(C_OBJS) | check-fpc
 	@test -d "$(OBJ_DIR)" || mkdir -p "$(OBJ_DIR)"
 	@test -d "$(FPC_UNIT_DIR)" || mkdir -p "$(FPC_UNIT_DIR)"
 	@test -d "$(BUILD)" || mkdir -p "$(BUILD)"
@@ -261,7 +290,7 @@ $(OBJ_DIR)/%.o: $(C_SRC)/%.c $(C_HEADERS)
 	@test -d "$(@D)" || mkdir -p "$(@D)"
 	$(CC) $(CFLAGS) -c $< -o $@
 
-windows-x64: $(WIN_C_OBJS) $(WIN_OBJS_INC)
+windows-x64: $(WIN_C_OBJS) $(WIN_OBJS_INC) | check-fpc-win
 	@test -d "$(WIN_UNIT_DIR)" || mkdir -p "$(WIN_UNIT_DIR)"
 	@test -d "$(WIN_BUILD)" || mkdir -p "$(WIN_BUILD)"
 	@rm -f "$(WIN_BUILD)/loly.exe"
@@ -281,8 +310,7 @@ $(WIN_OBJS_INC): $(WIN_C_OBJS)
 	   done ) > $@
 
 # ---- Linux i386 decoder-only ----------------------------------------------
-linux-x86: $(X86_C_OBJS)
-	@test -x "$(X86_FPC)" || { echo "ERROR: i386 FPC not found at $(X86_FPC) (set LOLY_I386_TOOLCHAIN or run tools/toolchain/setup_i386.sh)" >&2; exit 1; }
+linux-x86: $(X86_C_OBJS) | check-fpc-x86
 	@test -d "$(X86_UNIT_DIR)" || mkdir -p "$(X86_UNIT_DIR)"
 	@test -d "$(X86_BUILD)" || mkdir -p "$(X86_BUILD)"
 	@rm -f "$(X86_BUILD)/loly"
@@ -295,8 +323,7 @@ $(X86_OBJ_DIR)/%.o: $(C_SRC)/%.c $(C_HEADERS)
 	$(X86_CC) $(X86_CFLAGS) -c $< -o $@
 
 # ---- Windows i386 decoder-only --------------------------------------------
-windows-x86: $(WINX_C_OBJS) $(WINX_OBJS_INC)
-	@test -x "$(X86_FPC)" || { echo "ERROR: i386 FPC not found at $(X86_FPC) (set LOLY_I386_TOOLCHAIN or run tools/toolchain/setup_i386.sh)" >&2; exit 1; }
+windows-x86: $(WINX_C_OBJS) $(WINX_OBJS_INC) | check-fpc-x86
 	@test -d "$(WINX_UNIT_DIR)" || mkdir -p "$(WINX_UNIT_DIR)"
 	@test -d "$(WINX_BUILD)" || mkdir -p "$(WINX_BUILD)"
 	@rm -f "$(WINX_BUILD)/loly.exe"
@@ -316,7 +343,7 @@ $(WINX_OBJS_INC): $(WINX_C_OBJS)
 	   done ) > $@
 
 # ---- Linux x64 decoder-only -----------------------------------------------
-linux-x64-decoder: $(LX64D_C_OBJS)
+linux-x64-decoder: $(LX64D_C_OBJS) | check-fpc
 	@test -d "$(LX64D_UNIT_DIR)" || mkdir -p "$(LX64D_UNIT_DIR)"
 	@test -d "$(LX64D_BUILD)" || mkdir -p "$(LX64D_BUILD)"
 	@rm -f "$(LX64D_BUILD)/loly"
@@ -328,7 +355,7 @@ $(LX64D_OBJ_DIR)/%.o: $(C_SRC)/%.c $(C_HEADERS)
 	$(CC) $(LX64D_CFLAGS) -c $< -o $@
 
 # ---- Windows x64 decoder-only ---------------------------------------------
-windows-x64-decoder: $(WX64D_C_OBJS) $(WX64D_OBJS_INC)
+windows-x64-decoder: $(WX64D_C_OBJS) $(WX64D_OBJS_INC) | check-fpc-win
 	@test -d "$(WX64D_UNIT_DIR)" || mkdir -p "$(WX64D_UNIT_DIR)"
 	@test -d "$(WX64D_BUILD)" || mkdir -p "$(WX64D_BUILD)"
 	@rm -f "$(WX64D_BUILD)/loly.exe"
@@ -348,7 +375,7 @@ $(WX64D_OBJS_INC): $(WX64D_C_OBJS)
 	   done ) > $@
 
 # ---- Static Linux x64 full ------------------------------------------------
-static-linux-x64: $(SLX64_C_OBJS) $(SLX64_STUB_O)
+static-linux-x64: $(SLX64_C_OBJS) $(SLX64_STUB_O) | check-fpc
 	@test -d "$(SLX64_UNIT_DIR)" || mkdir -p "$(SLX64_UNIT_DIR)"
 	@test -d "$(SLX64_BUILD)" || mkdir -p "$(SLX64_BUILD)"
 	@rm -f "$(SLX64_BUILD)/loly"
@@ -366,7 +393,7 @@ $(SLX64_STUB_O): Makefile
 	$(CC) -c -O2 -fno-pic -fno-pie $(@D)/static_stub.c -o $@
 
 # ---- Static Linux x64 decoder-only ----------------------------------------
-static-linux-x64-decoder: $(SLX64D_C_OBJS) $(SLX64D_STUB_O)
+static-linux-x64-decoder: $(SLX64D_C_OBJS) $(SLX64D_STUB_O) | check-fpc
 	@test -d "$(SLX64D_UNIT_DIR)" || mkdir -p "$(SLX64D_UNIT_DIR)"
 	@test -d "$(SLX64D_BUILD)" || mkdir -p "$(SLX64D_BUILD)"
 	@rm -f "$(SLX64D_BUILD)/loly"
@@ -384,8 +411,7 @@ $(SLX64D_STUB_O): Makefile
 	$(CC) -c -O2 -fno-pic -fno-pie $(@D)/static_stub.c -o $@
 
 # ---- Static Linux i386 decoder-only ---------------------------------------
-static-linux-x86: $(SX86_C_OBJS) $(SX86_STUB_O)
-	@test -x "$(X86_FPC)" || { echo "ERROR: i386 FPC not found at $(X86_FPC) (set LOLY_I386_TOOLCHAIN or run tools/toolchain/setup_i386.sh)" >&2; exit 1; }
+static-linux-x86: $(SX86_C_OBJS) $(SX86_STUB_O) | check-fpc-x86
 	@test -f "$(SX86_CRTI)" || { echo "ERROR: 32-bit crti.o not found at $(SX86_CRTI) (install gcc-multilib/libc6-dev-i386)" >&2; exit 1; }
 	@test -f "$(SX86_CRTN)" || { echo "ERROR: 32-bit crtn.o not found at $(SX86_CRTN) (install gcc-multilib/libc6-dev-i386)" >&2; exit 1; }
 	@test -d "$(SX86_UNIT_DIR)" || mkdir -p "$(SX86_UNIT_DIR)"
@@ -460,7 +486,7 @@ $(EXAMPLES_BIN): examples/loly_c_api_demo.c $(C_SRC)/loly.h $(C_SRC)/loly_dec.h 
 SHA_KAT_DIR := $(BUILD)/test-sha256
 SHA_KAT_BIN := $(SHA_KAT_DIR)/sha256_kat
 
-$(SHA_KAT_BIN): tests/sha256/sha256_kat.lpr $(FPC_SRC)/loly_sha256.pas $(LIB_OBJ_DIR)/lolz_sha256.o
+$(SHA_KAT_BIN): tests/sha256/sha256_kat.lpr $(FPC_SRC)/loly_sha256.pas $(LIB_OBJ_DIR)/lolz_sha256.o | check-fpc
 	@test -d "$(@D)" || mkdir -p "$(@D)"
 	$(FPC) $(FPCFLAGS) -Fu$(FPC_SRC) -FU$(SHA_KAT_DIR) -FE$(SHA_KAT_DIR) \
 	  -o$@ -k$(LIB_OBJ_DIR)/lolz_sha256.o tests/sha256/sha256_kat.lpr

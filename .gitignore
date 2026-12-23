@@ -16,3 +16,4 @@ __pycache__/
 *.dll
 
 /dist/
+/.fpc-toolchain/

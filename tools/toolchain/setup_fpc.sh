@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# setup_fpc.sh -- reproducible FreePascal 3.2.4 toolchain for loly.
+#
+# Linux x86_64 host: installs under $LOLY_FPC_TOOLCHAIN only (no sudo, no
+# system files, the system FPC is left alone):
+#   - official x86_64-linux distribution (ppcx64 + native RTL)
+#   - official i386-linux distribution   (ppc386, static ELF + i386 RTL)
+#   - Win64 and Win32 RTL units built from the official source tarball
+#     (only for the mingw-w64 cross binutils found on the host)
+#
+# macOS host: installs the official .pkg system-wide with `sudo installer`.
+# Meant for throw-away CI machines; needs CI=true or LOLY_ALLOW_SYSTEM_INSTALL=1.
+#
+# Every download is pinned by SHA-256.
+#
+# Usage:
+#   tools/toolchain/setup_fpc.sh
+#   LOLY_FPC_TOOLCHAIN=/some/path tools/toolchain/setup_fpc.sh
+#   DL_DIR=/some/cache ...        reuse downloaded archives
+#   VERIFY_WINE=1 ...             also run the Windows hello programs in Wine
+#   REQUIRE_TARGETS="win64 win32" fail if one of these cannot be installed
+set -euo pipefail
+
+FPC_VERSION=3.2.4
+BASE_URL="https://downloads.freepascal.org/fpc/dist/$FPC_VERSION"
+MIRROR_URL="https://downloads.sourceforge.net/project/freepascal"
+
+# name|sha256|path under BASE_URL|path under MIRROR_URL
+DIST_X64="fpc-$FPC_VERSION.x86_64-linux.tar|7f46704ed33f53e087a3ed8dcbfeb62281059b6c17fdee385cbd39b0dc8fae3e|x86_64-linux|Linux/$FPC_VERSION"
+DIST_I386="fpc-$FPC_VERSION.i386-linux.tar|6634e3673b4f256d2f63fe2790d6eb6438ef90b576cb8f75daec16e973932862|i386-linux|Linux/$FPC_VERSION"
+DIST_SRC="fpc-$FPC_VERSION.source.tar.gz|dc6c8ad4b89780dbf9b00e281e73f21396cc4070fdc9ba609342e3ba49d04d41|source|Source/$FPC_VERSION"
+DIST_MAC="fpc-$FPC_VERSION.intelarm64-macosx.dmg|e71fa1d8cd9894299793dac0e15510ae000441501930b57458fdbddb5ff86e05|i386-macosx|Mac%20OS%20X/$FPC_VERSION"
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+need_cmd() { command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"; }
+
+TC="${LOLY_FPC_TOOLCHAIN:-$HOME/.local/share/loly/fpc-$FPC_VERSION}"
+case "$TC" in /*) ;; *) TC="$PWD/$TC" ;; esac
+case "$TC" in *[[:space:]]*) die "the toolchain path must not contain spaces: $TC" ;; esac
+
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/loly-fpc.XXXXXX")"
+trap 'rm -rf "${WORK_DIR:?}"' EXIT
+DL_DIR="${DL_DIR:-$WORK_DIR/dl}"
+mkdir -p "$DL_DIR"
+
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{print $1}'
+}
+
+# fetch DIST_ENTRY -> path of the verified file in $FETCHED
+fetch() {
+  local name sha dir mirror got
+  IFS='|' read -r name sha dir mirror <<< "$1"
+  FETCHED="$DL_DIR/$name"
+  if [[ ! -f "$FETCHED" ]]; then
+    need_cmd curl
+    echo "downloading $name"
+    curl -fL --retry 3 -sS --output "$FETCHED.part" "$BASE_URL/$dir/$name" ||
+      curl -fL --retry 3 -sS --output "$FETCHED.part" "$MIRROR_URL/$mirror/$name" ||
+      die "cannot download $name"
+    mv "$FETCHED.part" "$FETCHED"
+  fi
+  got="$(sha256_of "$FETCHED")"
+  [[ "$got" == "$sha" ]] || die "SHA-256 mismatch for $FETCHED: expected $sha, got $got"
+  echo "verified $name ($sha)"
+}
+
+setup_macos() {
+  local mnt pkg
+  [[ "${CI:-}" == "true" || "${LOLY_ALLOW_SYSTEM_INSTALL:-0}" == "1" ]] ||
+    die "on macOS this installs FPC system-wide; set LOLY_ALLOW_SYSTEM_INSTALL=1 to proceed"
+  fetch "$DIST_MAC"
+  mnt="$WORK_DIR/mnt"
+  mkdir -p "$mnt"
+  hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$FETCHED" >/dev/null
+  pkg="$(find "$mnt" -maxdepth 2 -name '*.pkg' | head -1)"
+  [[ -n "$pkg" ]] || die "no .pkg inside $FETCHED"
+  sudo installer -pkg "$pkg" -target /
+  hdiutil detach "$mnt" >/dev/null
+  [[ "$(/usr/local/bin/fpc -iV)" == "$FPC_VERSION" ]] || die "/usr/local/bin/fpc is not $FPC_VERSION"
+  echo "DONE. FPC $FPC_VERSION installed: /usr/local/bin/fpc"
+}
+
+case "$(uname -s)-$(uname -m)" in
+  Darwin-*) setup_macos; exit 0 ;;
+  Linux-x86_64) ;;
+  *) die "unsupported host $(uname -s)-$(uname -m); install FPC $FPC_VERSION from $BASE_URL and build with make FPC=/path/to/fpc" ;;
+esac
+
+need_cmd tar
+need_cmd make
+need_cmd gcc
+
+LIB="$TC/lib/fpc/$FPC_VERSION"
+PPCX64="$LIB/ppcx64"
+PPC386="$LIB/ppc386"
+mkdir -p "$TC/bin" "$TC/etc" "$LIB"
+
+# Unpack base (compiler + RTL) and the units-rtl-* packages of one official
+# distribution into the prefix.
+install_dist() {
+  local cpu=$1 dir member
+  dir="$WORK_DIR/dist-$cpu"
+  mkdir -p "$dir"
+  tar -xf "$FETCHED" -C "$dir"
+  tar -xf "$dir/fpc-$FPC_VERSION.$cpu-linux/binary.$cpu-linux.tar" -C "$dir"
+  for member in "$dir/base.$cpu-linux.tar.gz" "$dir"/units-rtl-*."$cpu"-linux.tar.gz; do
+    [[ -f "$member" ]] || continue
+    tar -xzf "$member" -C "$TC"
+  done
+}
+
+echo "== [1/4] native x86_64 and i386 compilers =="
+fetch "$DIST_X64"; install_dist x86_64
+fetch "$DIST_I386"; install_dist i386
+[[ "$("$PPCX64" -n -iV)" == "$FPC_VERSION" ]] || die "bad ppcx64 at $PPCX64"
+[[ "$("$PPC386" -n -iV)" == "$FPC_VERSION" ]] || die "bad ppc386 at $PPC386"
+
+echo "== [2/4] configuration and wrapper =="
+cat > "$TC/etc/fpc.cfg" <<CFG
+# generated by loly tools/toolchain/setup_fpc.sh
+-viwn
+-Fu$LIB/units/\$fpctarget
+-Fu$LIB/units/\$fpctarget/*
+#ifdef LINUX
+-Fl$(dirname "$(gcc -print-libgcc-file-name)")
+#endif
+CFG
+cat > "$TC/bin/fpc" <<WRAP
+#!/bin/sh
+exec "$PPCX64" -n @"$TC/etc/fpc.cfg" "\$@"
+WRAP
+chmod 755 "$TC/bin/fpc"
+
+echo "== [3/4] Windows RTL units from source =="
+fetch "$DIST_SRC"
+tar -xzf "$FETCHED" -C "$WORK_DIR" "fpc-$FPC_VERSION/rtl"
+
+# build_rtl os cpu compiler binutils-prefix
+build_rtl() {
+  local os=$1 cpu=$2 ppc=$3 prefix=$4 src log
+  if ! command -v "${prefix}gcc" >/dev/null 2>&1; then
+    case " ${REQUIRE_TARGETS:-} " in
+      *" $os "*) die "${prefix}gcc not found (install mingw-w64)" ;;
+    esac
+    echo "skipping $cpu-$os RTL: ${prefix}gcc not found"
+    return 0
+  fi
+  # The RTL Makefiles write to ../../rtl/units, so the copy must be named rtl.
+  src="$WORK_DIR/build-$os/rtl"
+  log="$WORK_DIR/rtl-$os.log"
+  mkdir -p "$WORK_DIR/build-$os"
+  cp -a "$WORK_DIR/fpc-$FPC_VERSION/rtl" "$src"
+  make -C "$src/$os" all FPC="$ppc" PP="$ppc" OS_TARGET="$os" CPU_TARGET="$cpu" \
+    BINUTILSPREFIX="$prefix" OPT="-n -O2 -Ur" >"$log" 2>&1 ||
+    { tail -40 "$log" >&2; die "$cpu-$os RTL build failed"; }
+  rm -rf "${LIB:?}/units/$cpu-$os"
+  mkdir -p "$LIB/units/$cpu-$os/rtl"
+  cp -a "$src/units/$cpu-$os/." "$LIB/units/$cpu-$os/rtl/"
+  [[ -f "$LIB/units/$cpu-$os/rtl/system.ppu" ]] || die "$cpu-$os RTL: system.ppu missing"
+  echo "$cpu-$os RTL: $(find "$LIB/units/$cpu-$os" -name '*.ppu' | wc -l) units"
+}
+build_rtl win64 x86_64 "$PPCX64" x86_64-w64-mingw32-
+build_rtl win32 i386 "$PPC386" i686-w64-mingw32-
+
+echo "== [4/4] smoke tests =="
+cat > "$WORK_DIR/hello.pas" <<'PAS'
+program hello;
+{$mode objfpc}{$H+}
+uses SysUtils, Classes, ctypes;
+begin
+  writeln('hello ', {$I %FPCTARGETCPU%}, '/', {$I %FPCTARGETOS%}, ' ', {$I %FPCVERSION%}, ' ptr=', sizeof(pointer));
+end.
+PAS
+# smoke label runner compiler args...
+smoke() {
+  local label=$1 runner=$2 out
+  shift 2
+  out="$WORK_DIR/smoke-$label"
+  mkdir -p "$out"
+  "$@" -FU"$out" -FE"$out" "$WORK_DIR/hello.pas" >"$out/build.log" 2>&1 ||
+    { cat "$out/build.log" >&2; die "smoke build failed: $label"; }
+  case "$runner" in
+    native) "$out/hello" ;;
+    wine)
+      if [[ "${VERIFY_WINE:-0}" == "1" ]]; then
+        mkdir -p "$WORK_DIR/wineprefix"
+        WINEPREFIX="$WORK_DIR/wineprefix" WINEDEBUG=-all timeout 120 wine "$out/hello.exe"
+      else
+        echo "$label: built (not run)"
+      fi ;;
+  esac
+}
+smoke linux64 native "$TC/bin/fpc"
+# ppc386 output needs no 32-bit libc: static RTL startup, no C libraries.
+smoke linux32 native "$PPC386" -n -Fu"$LIB/units/i386-linux/rtl"
+if [[ -d "$LIB/units/x86_64-win64" ]]; then smoke win64 wine "$TC/bin/fpc" -Twin64; fi
+if [[ -d "$LIB/units/i386-win32" ]]; then
+  smoke win32 wine "$PPC386" -n -Twin32 -Fu"$LIB/units/i386-win32/rtl"
+fi
+# Let Wine write its registry before the work directory is removed.
+if [[ "${VERIFY_WINE:-0}" == "1" && -d "$WORK_DIR/wineprefix" ]]; then
+  WINEPREFIX="$WORK_DIR/wineprefix" wineserver -w 2>/dev/null || true
+fi
+echo "DONE. FPC $FPC_VERSION toolchain at $TC"
