@@ -1946,7 +1946,6 @@ static uint32_t em_state0_rec(lolz_enc_state *st, lolz_enc_evvec *ev,
         uint32_t S = (uint32_t)(abs_i32((int)C - (int)D) +
                                 abs_i32((int)A - (int)B));
         uint32_t base = (S >> 7) * 0x22u + ((E + F) >> 3) * 0x88u;
-        uint32_t m = (u0 - u1) & 0xFFu;
         int64_t v;
         uint32_t b;
         int64_t comb2;
@@ -1958,13 +1957,12 @@ static uint32_t em_state0_rec(lolz_enc_state *st, lolz_enc_evvec *ev,
         uint32_t bl;
         uint32_t boff;
         int64_t ceilv;
-        if (m == 0u || m <= 127u) {
-            v = (int64_t)m;
-            b = 0u;
-        } else {
-            v = (int64_t)m - 256;
-            b = 1u;
-        }
+        /* The true difference, -255..255, so that the decoder rebuilds both
+         * endpoints inside 0..255.  A difference wrapped to a byte rebuilds
+         * them outside that range, and the original decoder then drives its
+         * adaptive selector differently from ours. */
+        v = (int64_t)u0 - (int64_t)u1;
+        b = (v < 0) ? 1u : 0u;
         comb2 = (v >= 0) ? v : -v;
         ceilv = em_sfloor2(v) + (v & 1);
         comb = (uint32_t)(u0 - (uint32_t)ceilv) & 0xFFu;
@@ -1992,7 +1990,6 @@ static uint32_t em_state0_rec(lolz_enc_state *st, lolz_enc_evvec *ev,
         uint32_t absCD = (uint32_t)abs_i32((int)C - (int)D);
         uint32_t bl1 = lolz_bitlen32(absCD);
         uint32_t flag = (C <= D) ? 1u : 0u;
-        uint32_t m_low = (u0 - u1) & 0xFFu;
         int64_t v;
         uint32_t b;
         uint32_t comb;
@@ -2006,13 +2003,8 @@ static uint32_t em_state0_rec(lolz_enc_state *st, lolz_enc_evvec *ev,
         uint32_t cap;
         uint32_t base1;
         int64_t ceilv;
-        if (m_low == 0u || m_low <= 127u) {
-            v = (int64_t)m_low;
-            b = 0u;
-        } else {
-            v = (int64_t)m_low - 256;
-            b = 1u;
-        }
+        v = (int64_t)u0 - (int64_t)u1; /* as in record 1 */
+        b = (v < 0) ? 1u : 0u;
         comb = (uint32_t)((v >= 0) ? v : -v);
         ceilv = em_sfloor2(v) + (v & 1);
         baseB = (uint32_t)(u0 - (uint32_t)ceilv) & 0xFFu;
