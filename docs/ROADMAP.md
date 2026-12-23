@@ -1,6 +1,6 @@
 # loly roadmap / future ideas
 
-Status: ideas and work items **after** the 0.5.2 release. Nothing here is a compatibility
+Status: ideas and work items **after** the 0.6.0 release. Nothing here is a compatibility
 promise; item order/scope can change with Wira's priorities. Only lolz **v22c4b** is in
 scope (older lolz versions are discarded; reading ytool `.ytp` containers is discarded /
 not planned).
@@ -21,6 +21,12 @@ not planned).
 4. **Hardest / last:** Windows CLS transfer worker (`named events/mappings`), optional
    32-bit `cls-lolz.dll` (`ClsMain`), and optional non-v22c4b extensions (separate
    container/layer or future format version).
+
+## Completed in 0.6.0 (2026-12-22)
+
+- One progress bar per file, size/ratio/time on success lines, `total:` line, unknown
+  original size for raw streams, option suggestions and error advice.
+- FreePascal 3.2.4 required (`tools/toolchain/setup_fpc.sh`).
 
 ## Completed in 0.5.2 (2026-12-22)
 
@@ -135,7 +141,7 @@ not planned).
   archives with docs, `SHA256SUMS`; extension default `.lly` (`.loly` alias, `.lolz`
   input supported); Wine verification and CI.
 
-## After 0.5.2
+## After 0.6.0
 
 ### Verification follow-ups
 

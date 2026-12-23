@@ -1,6 +1,32 @@
 loly NEWS
 =========
 
+0.6.0 (2026-12-22) — one progress bar per file, FreePascal 3.2.4
+-----------------------------------------------------------------
+
+No change to the stream or container formats or to compression.
+
+* Changed: progress is one bar per file (`Compressing`, then `Verifying`;
+  `Extracting`; `Testing`; `Benchmarking`) with the file name, percent, speed
+  and time left, within 80 columns.  Internal stages are no longer shown, and
+  no time left is given until it means something (it could read hours on a job
+  of seconds).  Redirected `--progress=always` still prints plain lines, in a
+  new wording.
+* Changed: the success line of `a`/`x` adds sizes, ratio and time after `OK`,
+  `t` adds the time, and several files get a `total:` line.  `-q` and `--json`
+  are unchanged.
+* Changed: `info`/`list` say the original size of a raw stream is unknown
+  instead of `0 B` (`--json` is unchanged).
+* A mistyped option or command suggests the closest one.  Errors about a
+  damaged or incomplete file, a missing output directory, a full disk or too
+  little memory say what to do (the `--json` error strings are unchanged).
+* Build: FreePascal 3.2.4 is now required (the Makefile refuses other
+  versions).  `tools/toolchain/setup_fpc.sh` installs it from the official,
+  SHA-256-pinned downloads and replaces `setup_i386.sh`; CI uses it too.
+  `LOLY_I386_TOOLCHAIN` is replaced by `LOLY_FPC_TOOLCHAIN`.
+* Windows binaries no longer import `oleaut32.dll`.  Linux binaries are
+  larger (about 130 KB on x86_64).
+
 0.5.2 (2026-12-22) — extraction limited by free disk space, short options
 --------------------------------------------------------------------------
 

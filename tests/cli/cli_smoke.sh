@@ -166,12 +166,12 @@ expect_stdout_has "usage: loly a" "-h"
 
 run --version
 expect_rc 0 "--version"
-expect_stdout_has "loly 0.5.2" "--version"
+expect_stdout_has "loly 0.6.0" "--version"
 expect_stdout_has "lolz v22c4b" "--version"
 
 run -V
 expect_rc 0 "-V"
-expect_stdout_has "loly 0.5.2" "-V"
+expect_stdout_has "loly 0.6.0" "-V"
 
 # --- no args / usage errors ----------------------------------------------
 run
@@ -182,6 +182,16 @@ run --bogus
 expect_rc 2 "unknown option"
 expect_stderr_has "ERROR:" "unknown option"
 expect_stderr_has "--bogus" "unknown option"
+expect_stderr_lacks "did you mean" "unknown option without a close one"
+run a --levle=3 x
+expect_rc 2 "mistyped option"
+expect_stderr_has 'unknown option "--levle=3" (did you mean --level?)' "mistyped option hint"
+run a -force x
+expect_rc 2 "single-dash long option"
+expect_stderr_has "did you mean --force?" "single-dash hint"
+run lsit x
+expect_rc 2 "mistyped command"
+expect_stderr_has "did you mean list?" "mistyped command hint"
 
 run frobnicate
 expect_rc 2 "unknown command"
@@ -431,25 +441,26 @@ expect_rc 0 "progress always encode"
 expect_stdout_has "$WORK/prog.bin -> $WORK/prog.lly: OK" "progress encode final line"
 expect_stdout_has "1 file(s)  1 ok  0 error(s)  0 warning(s)" "progress encode summary"
 expect_stdout_lacks "progress" "progress encode stdout clean"
-expect_stderr_has "loly: progress [1/1]" "progress always lines"
-expect_stderr_has "encode" "progress encode stage"
-expect_stderr_has "%" "progress percent"
-expect_stderr_has "elapsed" "progress elapsed"
-expect_stderr_has "speed" "progress speed"
-expect_stderr_has "ETA" "progress ETA"
-expect_stderr_has "done" "progress done stage"
-expect_stderr_has "verify" "progress verify stage"
-expect_stderr_has "KiB" "progress bytes"
+expect_stderr_has "loly: progress [1/1] Compressing prog.bin 0%" "progress always lines"
+expect_stderr_has "loly: progress [1/1] Compressing prog.bin 100%" "progress compress done"
+expect_stderr_has "loly: progress [1/1] Verifying prog.bin 100%" "progress verify phase"
+expect_stderr_lacks "ETA" "progress no ETA on a short job"
+expect_stderr_lacks "left" "progress no time left on a short job"
+for word in encode header input "pass "; do
+  expect_stderr_lacks "$word" "progress hides internal phase $word"
+done
+expect_stdout_has ": OK  64.00 KiB -> " "progress encode sizes"
 expect_stderr_no_cr_ansi "progress always redirected plain"
 
 run x --progress=always --no-sync -f -o "$WORK/prog.dec.bin" "$WORK/prog.lly"
 expect_rc 0 "progress always decode"
 expect_stdout_has "$WORK/prog.lly -> $WORK/prog.dec.bin: OK" "progress decode final line"
 expect_stdout_lacks "progress" "progress decode stdout clean"
-expect_stderr_has "loly: progress [1/1]" "progress decode lines"
-expect_stderr_has "header" "progress decode header stage"
-expect_stderr_has "decode" "progress decode stage"
-expect_stderr_has "done" "progress decode done stage"
+expect_stderr_has "loly: progress [1/1] Extracting prog.lly 0%" "progress decode lines"
+expect_stderr_has "loly: progress [1/1] Extracting prog.lly 100%" "progress decode done"
+for word in header decode done; do
+  expect_stderr_lacks "$word" "progress decode hides internal phase $word"
+done
 expect_stderr_no_cr_ansi "progress decode redirected plain"
 if cmp -s "$WORK/prog.bin" "$WORK/prog.dec.bin"; then ok; else fail "progress decode output differs"; fi
 
@@ -466,6 +477,56 @@ expect_stderr_empty "progress auto non-tty encode"
 run a --progress always --level=1 --no-verify -f -o "$WORK/prog2.lly" "$WORK/prog2.bin"
 expect_rc 0 "progress separate value"
 expect_stderr_has "loly: progress" "progress separate value lines"
+
+# info/list of a raw stream: its original size is not stored.
+run info "$WORK/prog.lly"
+expect_rc 0 "info unknown size"
+expect_stdout_has "original_size: unknown (not stored in the stream)" "info unknown size"
+expect_stdout_lacks "original_size: 0" "info unknown size not zero"
+run list "$WORK/prog.lly"
+expect_stdout_has "original unknown, stored " "list unknown size"
+run info --json "$WORK/prog.lly"
+expect_stdout_has '"original_size":0' "info json keeps original_size"
+
+# A terminal line stays within 78 columns with a long non-ASCII name, on a
+# narrow terminal too.
+if command -v python3 >/dev/null 2>&1; then
+  for cols in 80 200 50 30; do
+    if python3 -I - "$BIN" "$WORK" "$cols" <<'PY'
+import fcntl, os, pty, struct, subprocess, sys, termios, unicodedata
+binp, work, cols = sys.argv[1], sys.argv[2], int(sys.argv[3])
+name = os.path.join(work, 'donn\u00e9es-\u65e5\u672c\u8a9e' * 3 + '.bin')
+with open(name, 'wb') as f:
+    f.write(b'abc ' * 4096)
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack('HHHH', 24, cols, 0, 0))
+proc = subprocess.Popen([binp, 'a', '-f', '--level=1', '-o', work + '/wide.lly', name],
+                        stdout=subprocess.DEVNULL, stderr=slave)
+os.close(slave)
+data = b''
+while True:
+    try:
+        chunk = os.read(master, 65536)
+    except OSError:
+        break
+    if not chunk:
+        break
+    data += chunk
+assert proc.wait() == 0
+limit = min(cols, 80) - 2
+parts = data.decode('utf-8').replace('\n', '\r').split('\r')
+for part in parts:
+    w = sum(2 if unicodedata.east_asian_width(c) in 'WF' else
+            0 if unicodedata.combining(c) else 1 for c in part)
+    # the blanks that erase the line may also cover an echoed ^C
+    assert w <= (limit if part.strip() else cols), (w, limit, part)
+assert any('%' in p for p in parts), parts
+PY
+    then ok; else fail "progress line width at $cols columns"; fi
+  done
+else
+  ok; ok; ok; ok
+fi
 
 # -q suppresses progress even with --progress=always.
 run a -q --progress=always --level=1 -f -o "$WORK/prog2.lly" "$WORK/prog2.bin"
@@ -490,7 +551,7 @@ expect_stdout_has "$WORK/prog.lly: OK  65536 B decoded" "test progress final lin
 expect_stdout_has "  stats: codec " "test progress stats unchanged"
 expect_stdout_lacks "progress" "test progress stdout clean"
 expect_stderr_has "loly: progress" "test progress stderr"
-expect_stderr_has "decode" "test progress stage"
+expect_stderr_has "Testing prog.lly 100%" "test progress stage"
 expect_stderr_no_cr_ansi "test progress plain"
 
 # Multi-file runs report per-file index and overall progress on stderr.
@@ -500,7 +561,8 @@ expect_rc 0 "multi-file progress"
 expect_stdout_has "2 file(s)  2 ok  0 error(s)  0 warning(s)" "multi-file progress summary"
 expect_stderr_has "[1/2]" "multi-file first index"
 expect_stderr_has "[2/2]" "multi-file second index"
-expect_stderr_has "overall " "multi-file overall percent"
+expect_stderr_has "[2/2] Compressing prog2.bin" "multi-file second name"
+expect_stdout_has "total: 80.00 KiB -> " "multi-file totals line"
 expect_stderr_no_cr_ansi "multi-file progress plain"
 
 # Interactive TTY rendering (ASCII bar + carriage returns, no ANSI) using a pty.
@@ -539,8 +601,9 @@ assert b'\r' in data, 'no carriage return progress updates'
 assert b'[' in data and b'#' in data and b'-' in data, 'no ASCII progress bar'
 assert b'%' in data, 'no percentage'
 assert b'\x1b' not in data, 'ANSI escape present'
-assert b'encode' in data, 'no encode stage'
-assert b'verify' in data, 'no verify stage'
+assert b'Compressing prog.bin [' in data, 'no compressing bar'
+assert b'Verifying prog.bin [' in data, 'no verifying bar'
+assert all(len(part.split(b'\n')[0]) <= 78 for part in data.split(b'\r')), 'line wider than 78'
 PY
   then ok; else fail "tty progress bar rendering"; fi
   if grep -Fq "OK" "$WORK/pty_out"; then ok; else fail "tty progress final line"; fi
@@ -713,7 +776,7 @@ expect_stdout_has "stored_bytes:" "pipe info stored"
 TMPDIR="$PIPETMP" "$BIN" list - < "$WORK/pipe.lly" >"$OUT" 2>"$ERR"
 RC=$?
 expect_rc 0 "pipe list"
-expect_stdout_has "-  original 0 B, stored" "pipe list line"
+expect_stdout_has "-  original unknown, stored" "pipe list line"
 TMPDIR="$PIPETMP" "$BIN" info --json - < "$WORK/pipe.lly" >"$OUT" 2>"$ERR"
 RC=$?
 expect_rc 0 "pipe info json"
@@ -1085,7 +1148,7 @@ PYDATA
   CPID=$!
   SAW=0
   for i in $(seq 1 200); do
-    if [ -s "$ERR" ] && grep -Fq "encode" "$ERR"; then SAW=1; break; fi
+    if [ -s "$ERR" ] && grep -Fq "Compressing" "$ERR"; then SAW=1; break; fi
     if ! kill -0 "$CPID" 2>/dev/null; then break; fi
     sleep 0.01
   done

@@ -13,7 +13,7 @@ a public C/Pascal library.
 📖 **[Documentation is in the wiki](https://github.com/YadeWira/loly/wiki)** — status,
 format notes, benchmarks, compatibility and roadmap.
 
-> **Status: 0.5.2 — work in progress, not finished or guaranteed stable.**
+> **Status: 0.6.0 — work in progress, not finished or guaranteed stable.**
 > Raw `.lly`/`.loly`/`.lolz` v22c4b streams stay unchanged; loly writes `.lly` by default
 > (`.loly` alias) and still reads original `.lolz` streams. Use at your own risk;
 > keep backups and test on copies.
@@ -36,23 +36,25 @@ format notes, benchmarks, compatibility and roadmap.
 0.5.1 changed only Windows behaviour (the x86 decoder loads on XP, non-ASCII file names
 work). 0.5.2 changes the default extraction limit: without `--max-output`, `x` is limited
 by the free space of the destination instead of 256 MiB (`t` and stdout are unlimited),
-and adds short options. Streams and compression are the same as in 0.5.0.
+and adds short options. 0.6.0 redraws progress as one bar per file, adds sizes, ratio and
+time to the success line, and needs FreePascal 3.2.4 to build. Streams and compression are
+the same as in 0.5.0.
 
 Details: [`NEWS`](NEWS).
 
 ## Download
 
-Prebuilt binaries are on the [Releases](https://github.com/YadeWira/loly/releases/tag/v0.5.2)
+Prebuilt binaries are on the [Releases](https://github.com/YadeWira/loly/releases/tag/v0.6.0)
 page (same sources for all targets):
 
 | Platform | Full (encode + decode) | Decoder only (decode + inspect) |
 |---|---|---|
-| Linux x86_64 | `loly-0.5.2-linux-x86_64` | `loly-0.5.2-linux-x86_64-decoder` |
-| Windows x86_64 | `loly-0.5.2-windows-x86_64.exe` | `loly-0.5.2-windows-x86_64-decoder.exe` |
-| Linux x86 (32-bit) | — | `loly-0.5.2-linux-x86-decoder` |
-| Windows x86 (32-bit) | — | `loly-0.5.2-windows-x86-decoder.exe` |
+| Linux x86_64 | `loly-0.6.0-linux-x86_64` | `loly-0.6.0-linux-x86_64-decoder` |
+| Windows x86_64 | `loly-0.6.0-windows-x86_64.exe` | `loly-0.6.0-windows-x86_64-decoder.exe` |
+| Linux x86 (32-bit) | — | `loly-0.6.0-linux-x86-decoder` |
+| Windows x86 (32-bit) | — | `loly-0.6.0-windows-x86-decoder.exe` |
 
-Also on the release: `loly-0.5.2-linux.tar.gz`, `loly-0.5.2-windows.zip` (binaries + docs +
+Also on the release: `loly-0.6.0-linux.tar.gz`, `loly-0.6.0-windows.zip` (binaries + docs +
 OSREP license) and `SHA256SUMS`. The Windows x86 decoder runs on Windows XP since 0.5.1
 (0.5.0 and earlier do not load there). Decoder-only builds also extract `.llyc` containers
 (v1/v2/v3), read split volumes and decode embedded OSREP v7/v6; they cleanly refuse
@@ -107,13 +109,12 @@ loly x - -o - < stream.lly > output.bin
   `srep_run`/`srep_version`) via `--srep[=PARAMS]`, `--srep-path` (driver not bundled,
   3.94+ recommended). Raw streams never contain filters. See [`docs/SREP.md`](docs/SREP.md).
 - **Live progress and cancellation (0.3.0, extended in 0.4.0):** `--progress=auto|always|never`
-  / `--no-progress`; TTY ASCII bar or plain periodic lines on redirected stderr (`a`, `x`,
-  `t`, `bench`), never mixed into `--json` stdout. Filtered containers add
-  `filter osrep read+hash`, OSREP `pass 1/3..3/3` (and `p/1` for v6), `unfilter osrep` and
-  `unfilter osrep sha256` stages (codec stages tagged `[osrep]`/`[srep]` by default);
-  Ctrl+C/SIGINT/TERM/HUP is polled during read/hash and at OSREP/v6 safe points and exits
-  128+sig promptly with clean temp removal. External SREP shows a refreshed static stage
-  line.
+  / `--no-progress` (`a`, `x`, `t`, `bench`), on stderr, never mixed into `--json` stdout.
+  One bar per file with the file name, percent, speed and time left (shown once it means
+  something): `Compressing`, then `Verifying`; `Extracting`; `Testing`. Redirected
+  `--progress=always` prints plain lines. Ctrl+C/SIGINT/TERM/HUP is polled during the
+  codec, read/hash and OSREP safe points and exits 128+sig promptly with clean temp
+  removal.
 - **Public library/API (0.4.0):** `src/c/loly.h`, [`docs/API.md`](docs/API.md); static
   `libloly.a` via `make lib`/`lib-linux-x64` (full) or `make lib-linux-x64-decoder`
   (decoder-only), C/Pascal demos via `make examples`, ABI version 2, plus sequential
@@ -156,10 +157,10 @@ tools/release/make_release.sh      # stage six binaries, archives, SHA256SUMS in
 tests/run_diff.sh -- tests/decoders/loly.sh   # 112 decoder fixtures vs oracle outputs
 ```
 
-Requirements: FPC 3.2.2, GCC (C99), GNU make; no external dynamic libraries — OSREP
-0.0.23 (MIT) is vendored under `contrib/osrep/`. Windows x64 cross builds need FPC Win64
-units + mingw-w64; x86 decoder-only builds need the local i386 toolchain helper
-(`tools/toolchain/setup_i386.sh`). Details: [`docs/PLATFORMS.md`](docs/PLATFORMS.md).
+Requirements: FPC 3.2.4 (`tools/toolchain/setup_fpc.sh` installs it from the official
+downloads, without touching a system FPC), GCC (C99), GNU make; no external dynamic libraries — OSREP
+0.0.23 (MIT) is vendored under `contrib/osrep/`. Windows cross builds also need mingw-w64;
+x86 decoder-only builds need 32-bit GCC support. Details: [`docs/PLATFORMS.md`](docs/PLATFORMS.md).
 
 ## Status and verification
 

@@ -28,6 +28,10 @@ function JsonLine(const o: TJsonObj): string;
 
 { Output to stderr with the family prefixes; callers pass the file name in
   `msg` (or use ErrorFile) so every error names the file it is about. }
+var
+  { Set by the progress bar: erases its line before a message is printed. }
+  BeforeMessage: procedure = nil;
+
 procedure ErrorLine(const msg: string);
 procedure ErrorFile(const filename, msg: string);
 procedure WarnLine(const msg: string);
@@ -46,6 +50,8 @@ function FormatSize(v: QWord): string;
   JSON number too). }
 function FormatMs(us: QWord): string;
 function FormatMsFixed(us: QWord): string;
+{ "3.2s", "1m42s", "2h03m05s". }
+function FormatDuration(us: QWord): string;
 
 { JSON string escaping (UTF-8 bytes pass through; control chars -> \u00XX). }
 function JsonEscape(const s: string): string;
@@ -71,6 +77,7 @@ implementation
 
 procedure ErrorLine(const msg: string);
 begin
+  if Assigned(BeforeMessage) then BeforeMessage();
   WriteLn(StdErr, 'ERROR: ', msg);
   Flush(StdErr);
 end;
@@ -85,6 +92,7 @@ end;
 
 procedure WarnLine(const msg: string);
 begin
+  if Assigned(BeforeMessage) then BeforeMessage();
   WriteLn(StdErr, 'WARNING: ', msg);
   Flush(StdErr);
 end;
@@ -157,6 +165,30 @@ begin
     frac := 0;
   end;
   Result := IntToStr(whole) + '.' + Copy('00' + IntToStr(frac), Length('00' + IntToStr(frac)) - 1, 2) + ' ' + UnitNames[u];
+end;
+
+function FormatDuration(us: QWord): string;
+var
+  secs, tenths: QWord;
+
+  function Two(v: QWord): string;
+  begin
+    Result := IntToStr(v);
+    if v < 10 then Result := '0' + Result;
+  end;
+
+begin
+  secs := us div 1000000;
+  if secs < 60 then
+  begin
+    tenths := us div 100000;
+    Result := IntToStr(tenths div 10) + '.' + IntToStr(tenths mod 10) + 's';
+  end
+  else if secs < 3600 then
+    Result := IntToStr(secs div 60) + 'm' + Two(secs mod 60) + 's'
+  else
+    Result := IntToStr(secs div 3600) + 'h' + Two((secs mod 3600) div 60) +
+      'm' + Two(secs mod 60) + 's';
 end;
 
 function FormatMs(us: QWord): string;

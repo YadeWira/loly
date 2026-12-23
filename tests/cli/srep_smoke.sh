@@ -345,12 +345,11 @@ expect_cmp "$RUN/rep.bin" "$WORK/out-v6dup/rep.bin" "osrep v6 dup content"
 # progress on a v6-mode container: single-pass hook
 run a --osrep=mode=m3 --progress=always --threads=1 -o "$WORK/prog-v6.llyc" "$RUN/rep.bin"
 expect_rc 0 "osrep v6 progress a"
-expect_stderr_has "filter osrep" "osrep v6 progress filter stage"
-expect_stderr_has "[osrep] encode" "osrep v6 progress codec tag"
+expect_stderr_has "Compressing rep.bin 100%" "osrep v6 progress compress"
+expect_stderr_has "Verifying rep.bin 100%" "osrep v6 progress verify"
 run t --progress=always "$RUN/v6-m3.llyc"
 expect_rc 0 "osrep v6 progress t"
-expect_stderr_has "unfilter osrep" "osrep v6 progress unfilter"
-expect_stderr_has "unfilter osrep sha256" "osrep v6 progress sha256"
+expect_stderr_has "Testing v6-m3.llyc 100%" "osrep v6 progress test"
 expect_no_temps "osrep v6"
 
 # Optional decoder-only build (if built): v7 fixture and v6 container decode
@@ -465,17 +464,13 @@ expect_absent "$RUN/raw.txt.llyc" "osrep single -o default not created"
 # --- progress / stats on filtered containers ------------------------------
 run a --osrep --progress=always -o "$WORK/prog.llyc" "$RUN/text.txt"
 expect_rc 0 "osrep progress a"
-expect_stderr_has "loly: progress" "osrep progress a line"
-expect_stderr_has "filter osrep read+hash" "osrep progress a read+hash detail"
-expect_stderr_has "filter osrep" "osrep progress a filter detail"
-expect_stderr_has "pass 1/3" "osrep progress a pass detail"
-expect_stderr_has "[osrep] encode" "osrep progress a codec tag"
+expect_stderr_has "Compressing text.txt 100%" "osrep progress a line"
+expect_stderr_has "Verifying text.txt 100%" "osrep progress a verify"
+expect_stderr_lacks "osrep" "osrep progress a hides internal phases"
 run t --progress=always "$RUN/tree.llyc"
 expect_rc 0 "osrep progress t"
-expect_stderr_has "loly: progress" "osrep progress line"
-expect_stderr_has "unfilter osrep" "osrep progress t unfilter detail"
-expect_stderr_has "unfilter osrep sha256" "osrep progress t sha256 detail"
-expect_stderr_has "[osrep] decode" "osrep progress t codec tag"
+expect_stderr_has "Testing tree.llyc 100%" "osrep progress line"
+expect_stderr_lacks "osrep" "osrep progress t hides internal phases"
 if LC_ALL=C grep -q $'\r' "$ERR" || LC_ALL=C grep -q $'\033' "$ERR"; then
   fail "osrep progress: CR/ANSI on redirected stderr"
 else ok; fi
@@ -494,7 +489,7 @@ TMPDIR="$TMPD" "$BIN" a --osrep --progress=always -o "$WORK/cancel-big.llyc" "$W
 OPID=$!
 SAW=0
 for i in $(seq 1 200); do
-  if [ -s "$WORK/cancel-big.err" ] && grep -Fq "filter osrep read+hash" "$WORK/cancel-big.err"; then
+  if [ -s "$WORK/cancel-big.err" ] && grep -Fq "Compressing cancel-big.bin" "$WORK/cancel-big.err"; then
     SAW=1; break
   fi
   if ! kill -0 "$OPID" 2>/dev/null; then break; fi
@@ -510,7 +505,7 @@ if [ "$SAW" -eq 1 ] && kill -0 "$OPID" 2>/dev/null; then
 else
   kill -INT "$OPID" 2>/dev/null
   wait "$OPID" 2>/dev/null
-  fail "osrep cancel read/hash progress line never appeared"
+  fail "osrep cancel progress line never appeared"
 fi
 
 # --- raw .lly streams remain unchanged pure v22c4b -------------------------

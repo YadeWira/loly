@@ -375,7 +375,6 @@ static int decode_mtt0(lolz_ctx *c, const lolz_params *p,
         if (rec == NULL) {
             goto done;
         }
-        lolz_progress_set_processed(c, dr_pos(rd));
         th = (uint32_t)(idx % (uint64_t)S);
         if ((uint64_t)L > ((uint64_t)A16[th] << 16)) {
             free(rec_owned);
@@ -388,6 +387,7 @@ static int decode_mtt0(lolz_ctx *c, const lolz_params *p,
         }
         free(rec_owned);
         idx++;
+        lolz_progress_set_processed(c, dr_pos(rd));
         if (!lolz_progress(c, LOLY_STAGE_DECODE)) {
             goto done;
         }
@@ -465,7 +465,6 @@ static int decode_mtt1(lolz_ctx *c, const lolz_params *p,
             free(h_owned);
             return 0;
         }
-        lolz_progress_set_processed(c, dr_pos(rd));
         if (!lolz_state_init(&st, p, tpl, c)) {
             free(h_owned);
             free(rec_owned);
@@ -486,6 +485,7 @@ static int decode_mtt1(lolz_ctx *c, const lolz_params *p,
         lolz_state_free(&st);
         free(h_owned);
         free(rec_owned);
+        lolz_progress_set_processed(c, dr_pos(rd));
         if (!lolz_progress(c, LOLY_STAGE_DECODE)) {
             return 0;
         }
@@ -495,7 +495,7 @@ static int decode_mtt1(lolz_ctx *c, const lolz_params *p,
 
 const char *loly_codec_version(void)
 {
-    return "0.5.2";
+    return "0.6.0";
 }
 
 loly_u32 loly_codec_capabilities(void)

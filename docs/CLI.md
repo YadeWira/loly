@@ -10,7 +10,7 @@ line is **not** reproduced by the modern parser; it is available through the
 native legacy compatibility layer (`loly compat ...` and `argv[0]` aliases,
 § Legacy compatibility).
 
-Status note (0.5.2): the **decoder** core is implemented (`loly_decode`,
+Status note (0.6.0): the **decoder** core is implemented (`loly_decode`,
 `loly_inspect`, `loly_decode_stream`, `loly_inspect_stream` in `src/c/`), so
 `x`, `t`, `info` and `list` work on lolz v22c4b streams; 0.3.0 added
 folder/container handling (`.llyc` v1/v2), embedded OSREP v7 and optional
@@ -697,50 +697,34 @@ Parser/option mapping:
 
 ## Progress display (`a`, `x`, `t`, `bench`)
 
-The codec progress callback reports the current stage (`input`, `header`,
-`decode`, `encode`, `verify`, `output`, `done`), total input size, processed
-input bytes (monotonic per pass), output bytes, and the current pass
-(`pass`/`pass_count`; the encoder's `auto` parser runs greedy and optimal
-passes, plus an optional model-context candidate pass when the tuned candidate
-is applicable, and the CLI weights them into overall progress). Containers
-also show container `read+hash`, OSREP filter passes (`pass 1/3` filter,
-`2/3` matches, `3/3` blocks), `unfilter osrep` and `unfilter osrep sha256`
-progress lines; codec stages of filtered containers are tagged `[osrep]` or
-`[srep]` in every progress line/bar by default; external SREP shows an
-indeterminate filter line while its child process runs. Split-volume runs can
-show an `output N parts` stage before publication.
+One bar per input file, named by what is happening: `Compressing` then
+`Verifying` (`a`), `Extracting` (`x`), `Testing` (`t`), `Benchmarking`
+(`bench`). It covers the whole file or folder: hashing, filters and codec
+passes are not shown separately.
 
-- **Where**: progress is written only to **stderr**, so stdout (including
-  `--json` lines and summaries) is never polluted. Final per-file lines,
-  summary, `--stats` and the `--json` schema are unchanged.
+- **Where**: only **stderr**, so stdout (including `--json` lines and summaries)
+  is never polluted.
 - **Modes**:
   - `--progress=auto` (default): enabled only when stderr is an interactive
-    terminal (console on Windows) and `-q` is not given. Redirected stderr
-    stays silent unless progress is requested explicitly.
-  - `--progress=always`: enabled even when stderr is redirected or is not a
-    TTY. On a TTY it renders the live bar; on redirected stderr it prints
-    plain periodic lines with LF endings and no CR/ANSI escapes.
+    terminal (console on Windows) and `-q` is not given.
+  - `--progress=always`: enabled even when stderr is redirected. On a terminal
+    it draws the bar; redirected it prints plain LF-terminated lines.
   - `--progress=never` / `--no-progress`: disabled.
   - `-q`/`--quiet` suppresses progress even with `--progress=always`.
   - Duplicate progress options use the last value; invalid values or use on
     `info`/`list`/`selftest` are usage errors (exit 2).
-- **TTY rendering** (portable ASCII, no ANSI escapes): one line updated with
-  `\r`, e.g.
-  `[1/2] [####----------------] 42% encode 1.2 MiB/3.0 MiB 0.7s 2.1 MiB/s ETA 1.4s overall 31%`.
-  It shows the per-file index (`[i/N]`), an ASCII `[####----]` bar, percent,
-  stage (with `pass k/m` when multi-pass), processed/total input bytes
-  (`out N` when output bytes are known), elapsed time, throughput, ETA and
-  `overall NN%` for multi-file runs. During `a` verification the stage is
-  shown as `verify` with decoded/total input progress. The line is cleared
-  with spaces before errors, final per-file lines or the summary.
-- **Redirected plain lines** (`--progress=always` on non-TTY stderr), e.g.
-  `loly: progress [1/2] 42% encode pass 1/2 1.2 MiB/3.0 MiB elapsed 0.7s speed 2.1 MiB/s ETA 1.4s overall 31%`.
-  Lines are emitted at stage changes and periodically (throttled to keep
-  callback overhead low); no carriage returns or escape sequences are used.
-- Speed/ETA are derived from processed bytes and elapsed wall time; they show
-  `--` (or `ETA --`) when not meaningful yet. The codec still cancels
-  promptly on signals through the same callback, even when progress display
-  is disabled.
+- **Terminal line**: redrawn in place with `\r` (no ANSI escapes), e.g.
+  `[2/5] Compressing name [#########-------]  55%   26.1 KiB/s  0:50 left`.
+  `[i/N]` appears with several files. The line uses at most 78 columns (less on
+  a narrower terminal); long names are shortened in the middle with `..`, and on
+  narrow terminals the speed, then the time left, then the bar are dropped. It
+  is erased before errors, per-file lines and the summary.
+- **Redirected lines**, e.g.
+  `loly: progress [1/2] Compressing data.bin 43% 420.9 KiB/s 0:04 left`.
+- **Estimates**: speed appears after 1 s; time left after 2 s and 3 % done, and
+  not while the encoder cannot yet tell how much work a file needs. Both are
+  rough: the codec reports by blocks and passes, so the bar can pause or jump.
+- Signals cancel promptly even when progress display is off.
 
 ## Output, errors, summary, JSON, stats
 
@@ -748,9 +732,15 @@ show an `output N parts` stage before publication.
   for usage errors, plus `Try 'loly --help' for usage.`). Usage errors exit 2
   immediately. Warnings use `WARNING: FILE: message` on stderr and increment
   the warning counter.
-- Human success lines (unless `-q`): `FILE -> OUTPUT: OK` (plus ` (dry run)`
-  for `-n`), `FILE: OK  N B decoded` for `t`, formatted header fields for
-  `info`/`list`, and best times for `bench`.
+- Human success lines (unless `-q`): `FILE -> OUTPUT: OK  IN -> OUT (R%)  TIME`
+  for `a`/`x` (`OK (dry run)` for `-n`; `R%` is the compressed size as a share of
+  the original), `FILE: OK  N B decoded  TIME` for `t`, formatted header fields
+  for `info`/`list`, and best times for `bench`. With more than one successful
+  file, `a`/`x`/`t` also print a `total:` line. A raw stream does not store its
+  original size, so `info`/`list` show `unknown` (`--json` keeps
+  `"original_size":0`).
+- Some human error messages end with advice in parentheses (what to check or
+  change); the `"error"` string of `--json` does not include it.
 - **Summary line** (stdout, unless `-q` or `--json`), family format with two
   spaces between groups:
   `N file(s)  N ok  N error(s)  N warning(s)`

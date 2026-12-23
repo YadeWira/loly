@@ -516,6 +516,7 @@ void lolz_out_init(lolz_ctx *c, loly_write_fn write, void *user,
     c->processed_input = 0u;
     c->progress_pass = 1u;
     c->progress_pass_count = 1u;
+    c->progress_partial = 0u;
 }
 
 int lolz_out_flush(lolz_ctx *c)
@@ -638,6 +639,7 @@ void lolz_progress_advance(lolz_ctx *c, uint64_t delta)
     if (c->total_input != 0u) {
         limit = c->total_input;
     }
+    c->progress_partial = 0u;
     p = c->processed_input;
     if (delta > limit - (p < limit ? p : limit)) {
         p = limit;
@@ -709,6 +711,12 @@ int lolz_progress(lolz_ctx *c, uint32_t stage)
     p.total_input = (loly_u64)(c->total_input != 0u ? c->total_input
                                                     : c->in_len);
     p.processed_input = (loly_u64)c->processed_input;
+    /* The chunk being encoded counts too, without advancing the counter. */
+    if (c->progress_partial > p.total_input - p.processed_input) {
+        p.processed_input = p.total_input;
+    } else {
+        p.processed_input += (loly_u64)c->progress_partial;
+    }
     p.pass = (loly_u32)(c->progress_pass == 0u ? 1u : c->progress_pass);
     p.pass_count = (loly_u32)(c->progress_pass_count == 0u
                                   ? 1u : c->progress_pass_count);

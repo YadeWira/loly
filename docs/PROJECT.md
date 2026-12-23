@@ -45,7 +45,9 @@ Decisions (Wira, 2026-12-20):
 - 0.5.2 (2026-12-22): without `--max-output`, extraction is limited by free disk space
   instead of 256 MiB (a user could not extract a 1.75 GB container); short options;
   streams and compression unchanged.
-- Future ideas/backlog (after 0.5.2): see `docs/ROADMAP.md` (solid container mode,
+- 0.6.0 (2026-12-22): one progress bar per file, size/ratio/time on success lines, error
+  advice; FreePascal 3.2.4 required; streams and compression unchanged.
+- Future ideas/backlog (after 0.6.0): see `docs/ROADMAP.md` (solid container mode,
   encoder/decoder tuning, CLS Windows/VM matrix, verification follow-ups, optional
   non-v22c4b extensions).
 - File extension policy (Wira, 2026-12-21): loly's default compressed-output extension

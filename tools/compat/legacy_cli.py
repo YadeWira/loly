@@ -39,7 +39,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 # Constants and small helpers
 # --------------------------------------------------------------------------
 
-LOLY_VERSION = "0.5.2"
+LOLY_VERSION = "0.6.0"
 EXIT_OK = 0
 EXIT_FILE_ERROR = 1
 EXIT_USAGE_ERROR = 2

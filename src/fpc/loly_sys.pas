@@ -62,6 +62,13 @@ function MonoUs: QWord;
 
 { True when stderr is an interactive terminal/console (progress auto-enable). }
 function StdErrIsTTY: Boolean;
+{ Set by AtomicWrite when a write fails for lack of space; the caller clears
+  it. }
+var
+  DiskFullSeen: Boolean = False;
+
+{ Width of the terminal on stderr, 0 when unknown. }
+function StdErrColumns: Integer;
 
 { Signal/console-stop handling: SIGINT, SIGTERM, SIGHUP on Unix; Ctrl-C,
   Ctrl-Break, close and shutdown console events on Windows set a flag; stop
@@ -205,6 +212,12 @@ type
     tv_nsec: {$ifdef CPU64}Int64{$else}LongInt{$endif};
   end;
 function isatty(fd: cint): cint; cdecl; external 'c' name 'isatty';
+type
+  TWinSize = record
+    ws_row, ws_col, ws_xpixel, ws_ypixel: Word;
+  end;
+const
+  WINSIZE_IOCTL = {$ifdef darwin}$40087468{$else}$5413{$endif};
 function utimensat(dirfd: cint; pathname: PChar; times: Pointer;
   flags: cint): cint; cdecl; external 'c' name 'utimensat';
 function lchown(path: PChar; owner, group: LongWord): cint; cdecl;
@@ -676,6 +689,7 @@ begin
   sig := GStopSignal;
   if sig = 0 then Exit;
   CleanupAllTemps;
+  if Assigned(BeforeMessage) then BeforeMessage();
   WriteLn(StdErr, 'ERROR: interrupted by signal ', sig);
   Flush(Output);
   Flush(StdErr);
@@ -753,6 +767,32 @@ begin
     Result := True
   else
     Result := False;
+end;
+{$endif}
+
+function StdErrColumns: Integer;
+{$ifdef UNIX}
+var
+  ws: TWinSize;
+begin
+  Result := 0;
+  FillChar(ws, SizeOf(ws), 0);
+  if FpIOCtl(2, WINSIZE_IOCTL, @ws) >= 0 then
+    Result := ws.ws_col;
+end;
+{$endif}
+{$ifdef WINDOWS}
+var
+  info: TConsoleScreenBufferInfo;
+begin
+  Result := 0;
+  FillChar(info, SizeOf(info), 0);
+  if GetConsoleScreenBufferInfo(GetStdHandle(STD_ERROR_HANDLE), info) then
+  begin
+    Result := info.srWindow.Right - info.srWindow.Left + 1;
+    if (info.dwSize.X > 0) and (info.dwSize.X < Result) then
+      Result := info.dwSize.X;
+  end;
 end;
 {$endif}
 
@@ -2224,6 +2264,8 @@ begin
       err := fpgeterrno;
       if err = ESysEINTR then Continue;
       errMsg := 'write failed: ' + SysErrorMessage(err);
+      if (err = ESysENOSPC) or (err = ESysEDQUOT) then
+        DiskFullSeen := True;
       Exit(False);
     end;
     if n = 0 then
@@ -2271,6 +2313,9 @@ begin
     begin
       code := GetLastError;
       errMsg := 'write failed: ' + SysErrorMessage(code);
+      { ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL }
+      if (code = 39) or (code = 112) then
+        DiskFullSeen := True;
       Exit(False);
     end;
     if written = 0 then
@@ -3119,7 +3164,3 @@ end;
 finalization
   CleanupAllTemps;
 end.
-Free Pascal Compiler version 3.2.2+dfsg-46 [2025/02/08] for x86_64
-Copyright (c) 1993-2021 by Florian Klaempfl and others
-Fatal: No source file name in command line
-Fatal: Compilation aborted

@@ -38,6 +38,7 @@ typedef struct lolz_ctx {
     uint64_t processed_input;
     uint32_t progress_pass;
     uint32_t progress_pass_count;
+    uint64_t progress_partial;   /* encoded bytes of the current chunk */
 } lolz_ctx;
 
 /* Error helpers: return 0 for convenience.  The first error is kept. */

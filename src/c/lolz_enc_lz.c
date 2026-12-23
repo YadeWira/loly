@@ -1346,6 +1346,7 @@ static int encode_chunk_lz(lolz_enc_state *st, lolz_enc_matcher *m,
                 }
                 if (rel >= (size_t)next_progress) {
                     next_progress = (uint32_t)(rel + 4096u);
+                    c->progress_partial = rel;
                     if (!lolz_progress(c, LOLY_STAGE_ENCODE)) {
                         return 0;
                     }
@@ -1429,6 +1430,7 @@ static int encode_chunk_lz(lolz_enc_state *st, lolz_enc_matcher *m,
         }
         if (rel >= (size_t)next_progress) {
             next_progress = (uint32_t)(rel + 4096u);
+            c->progress_partial = rel;
             if (!lolz_progress(c, LOLY_STAGE_ENCODE)) {
                 return 0;
             }
@@ -1630,6 +1632,7 @@ static int encode_chunk_special(lolz_enc_state *st, lolz_enc_matcher *m,
         }
         if (rel >= (size_t)next_progress) {
             next_progress = (uint32_t)(rel + 4096u);
+            c->progress_partial = rel;
             if (!lolz_progress(c, LOLY_STAGE_ENCODE)) {
                 return 0;
             }

@@ -14,7 +14,7 @@ unit loly_commands;
 interface
 
 uses
-  SysUtils, loly_defs, loly_util, loly_capi, loly_sys, loly_container;
+  SysUtils, loly_defs, loly_util, loly_capi, loly_progress, loly_sys, loly_container;
 
 { Runs the parsed command and returns the process exit code (0, 1, 2 or 3). }
 function RunCommand(const opts: TOptions): Integer;
@@ -43,6 +43,8 @@ type
     OutputKeys: TStrArray;
     OutputSources: TStrArray;
     TempsRemoved: Integer;
+    StartUs: QWord;
+    TotalIn, TotalOut: QWord;   { sizes of the successful files }
   end;
 
   TFileResult = record
@@ -136,35 +138,11 @@ type
 
 { ------------------------------------------------------------------------- }{ Codec callbacks (cdecl, called synchronously by the C core)               }
 { ------------------------------------------------------------------------- }
-const
-  PROGRESS_BAR_WIDTH = 20;
-  PROGRESS_INTERVAL_US = 100000;
-
-type
-  TProgressUI = record
-    Enabled: Boolean;
-    IsTTY: Boolean;
-    VerifyMode: Boolean;
-    Command: TCommand;
-    FileIndex: Integer;
-    TotalFiles: Integer;
-    CompletedFiles: Integer;
-    StartUs: QWord;
-    LastRenderUs: QWord;
-    LastLineLen: Integer;
-    LineOpen: Boolean;
-    LastStageKey: cint;
-    LastStageValid: Boolean;
-    VerifyTotal: QWord;
-    Emitted: Boolean;
-  end;
-
 var
-  GProg: TProgressUI;
-  GFilterStage: string = '';
-  GFilterTag: string = '';
-  GFilterEntryName: string = '';
-  GFilterEntryIndex: Integer = 0;
+  { What the codec callback reports about. }
+  GVerifying: Boolean = False;     { raw round-trip verification }
+  GVerifyTotal: QWord = 0;
+  GOutputSpeed: Boolean = False;   { raw x/t: speed counts decoded bytes }
   GBinaryStdout: Boolean = False;
   GStdinSpoolPath: string = '';
 
@@ -198,271 +176,56 @@ begin
     Flush(Output);
 end;
 
-function ProgressStageLabel(const p: PlolyProgress): string;
-begin
-  if GProg.VerifyMode then
-  begin
-    Result := 'verify';
-    Exit;
-  end;
-  case p^.stage of
-    LOLY_STAGE_INPUT: Result := 'input';
-    LOLY_STAGE_HEADER: Result := 'header';
-    LOLY_STAGE_DECODE: Result := 'decode';
-    LOLY_STAGE_ENCODE: Result := 'encode';
-    LOLY_STAGE_VERIFY: Result := 'verify';
-    LOLY_STAGE_OUTPUT: Result := 'output';
-    LOLY_STAGE_DONE: Result := 'done';
-  else
-    Result := 'working';
-  end;
-end;
-
-function FormatProgressDuration(us: QWord): string;
+procedure InitProgressUI(const opts: TOptions; const input: string;
+  fileIndex, totalFiles: Integer);
 var
-  secs, tenths, mins, hours: QWord;
-  pad: string;
+  tty, enabled: Boolean;
+  name, verb: string;
 begin
-  secs := us div 1000000;
-  if secs < 60 then
-  begin
-    tenths := us div 100000;
-    Result := IntToStr(tenths div 10) + '.' + IntToStr(tenths mod 10) + 's';
-  end
-  else if secs < 3600 then
-  begin
-    mins := secs div 60;
-    pad := IntToStr(secs mod 60);
-    if Length(pad) < 2 then pad := '0' + pad;
-    Result := IntToStr(mins) + 'm' + pad + 's';
-  end
-  else
-  begin
-    hours := secs div 3600;
-    mins := (secs mod 3600) div 60;
-    pad := IntToStr(secs mod 60);
-    if Length(pad) < 2 then pad := '0' + pad;
-    Result := IntToStr(hours) + 'h' + IntToStr(mins) + 'm' + pad + 's';
-  end;
-end;
-
-function FormatProgressRate(processed, elapsedUs: QWord): string;
-var
-  rate: Double;
-  clamped: QWord;
-begin
-  if (elapsedUs = 0) or (processed = 0) then
-  begin
-    Result := '--';
-    Exit;
-  end;
-  rate := (Double(processed) * 1000000.0) / Double(elapsedUs);
-  if rate >= 9000000000000000000.0 then
-    clamped := QWord(9000000000000000000)
-  else if rate <= 0.0 then
-    clamped := 0
-  else
-    clamped := QWord(Trunc(rate));
-  Result := FormatSize(clamped) + '/s';
-end;
-
-procedure ClearProgressLine;
-begin
-  if not GProg.LineOpen then
-    Exit;
-  if GProg.IsTTY then
-  begin
-    Write(StdErr, #13, StringOfChar(' ', GProg.LastLineLen), #13);
-    Flush(StdErr);
-  end;
-  GProg.LineOpen := False;
-  GProg.LastLineLen := 0;
-end;
-
-procedure InitProgressUI(const opts: TOptions; cmd: TCommand;
-  fileIndex, totalFiles, completedFiles: Integer);
-var
-  tty: Boolean;
-begin
-  FillChar(GProg, SizeOf(GProg), 0);
   tty := StdErrIsTTY;
-  GProg.IsTTY := tty;
-  GProg.Command := cmd;
-  GProg.FileIndex := fileIndex;
-  GProg.TotalFiles := totalFiles;
-  GProg.CompletedFiles := completedFiles;
-  GProg.StartUs := MonoUs;
-  GProg.LastRenderUs := GProg.StartUs;
   if opts.Quiet or (opts.Progress = pmNever) then
-    GProg.Enabled := False
-  else if opts.Progress = pmAlways then
-    GProg.Enabled := True
+    enabled := False
   else
-    GProg.Enabled := tty;
-  GProg.LastStageValid := False;
-  GProg.Emitted := False;
-  GProg.LineOpen := False;
-  GProg.VerifyMode := False;
-  GFilterStage := '';
-  GFilterEntryName := '';
-  GFilterEntryIndex := 0;
-  GFilterTag := '';
-  if opts.Filter.Kind = FILTER_OSREP then
-    GFilterTag := '[osrep]'
-  else if opts.Filter.Kind = FILTER_SREP then
-    GFilterTag := '[srep]';
-end;
-
-procedure FinishProgressUI;
-begin
-  ClearProgressLine;
-  GProg.Enabled := False;
-  GProg.VerifyMode := False;
-  GFilterTag := '';
+    enabled := (opts.Progress = pmAlways) or tty;
+  case opts.Command of
+    cmdAdd: verb := 'Compressing';
+    cmdExtract: verb := 'Extracting';
+    cmdTest: verb := 'Testing';
+    cmdBench: verb := 'Benchmarking';
+  else
+    begin
+      verb := 'Reading';
+      enabled := False;
+    end;
+  end;
+  if input = '-' then
+    name := 'stdin'
+  else
+    name := BaseNameOf(TrimTrailingSeparators(input));
+  GVerifying := False;
+  GOutputSpeed := opts.Command in [cmdExtract, cmdTest];
+  ProgressInit(enabled, tty, fileIndex, totalFiles, name, verb);
 end;
 
 procedure StopNow;
 begin
-  FinishProgressUI;
+  ProgressFinish;
   HaltIfStopped;
 end;
 
-procedure DrawProgress(stageKey: cint; const stageName: string;
-  processed, total, outBytes: QWord; frac: Double; verifyMode, force: Boolean);
-var
-  overall, etaD: Double;
-  pct, filled, overallPct: Integer;
-  nowUs, elapsedUs, diffUs, etaUs: QWord;
-  bar, line, etaText, rateText, elapsedText, shownStage: string;
-begin
-  if not GProg.Enabled then
-    Exit;
-  nowUs := MonoUs;
-  if nowUs >= GProg.LastRenderUs then
-    diffUs := nowUs - GProg.LastRenderUs
-  else
-    diffUs := 0;
-  if (not force) and GProg.Emitted and GProg.LastStageValid and
-     (stageKey = GProg.LastStageKey) and (diffUs < PROGRESS_INTERVAL_US) then
-    Exit;
-
-  if total > 0 then
-  begin
-    if processed > total then processed := total;
-    frac := Double(processed) / Double(total);
-  end;
-  if frac < 0.0 then frac := 0.0;
-  if frac > 1.0 then frac := 1.0;
-
-  if GProg.TotalFiles < 1 then
-    overall := frac
-  else
-    overall := (Double(GProg.CompletedFiles) + frac) / Double(GProg.TotalFiles);
-  if overall < 0.0 then overall := 0.0;
-  if overall > 1.0 then overall := 1.0;
-
-  pct := Integer(Trunc(frac * 100.0));
-  if pct < 0 then pct := 0;
-  if pct > 100 then pct := 100;
-  overallPct := Integer(Trunc(overall * 100.0));
-  if overallPct < 0 then overallPct := 0;
-  if overallPct > 100 then overallPct := 100;
-  filled := Integer(Trunc(frac * PROGRESS_BAR_WIDTH));
-  if filled < 0 then filled := 0;
-  if filled > PROGRESS_BAR_WIDTH then filled := PROGRESS_BAR_WIDTH;
-  bar := StringOfChar('#', filled) +
-    StringOfChar('-', PROGRESS_BAR_WIDTH - filled);
-
-  if nowUs >= GProg.StartUs then
-    elapsedUs := nowUs - GProg.StartUs
-  else
-    elapsedUs := 0;
-  elapsedText := FormatProgressDuration(elapsedUs);
-  rateText := FormatProgressRate(processed, elapsedUs);
-  if frac >= 1.0 then
-    etaText := 'ETA 0.0s'
-  else if (frac <= 0.0) or (elapsedUs = 0) then
-    etaText := 'ETA --'
-  else
-  begin
-    etaD := (Double(elapsedUs) * (1.0 - frac)) / frac;
-    if etaD >= 9000000000000000000.0 then
-      etaText := 'ETA --'
-    else
-    begin
-      if etaD <= 0.0 then etaUs := 0 else etaUs := QWord(Trunc(etaD));
-      etaText := 'ETA ' + FormatProgressDuration(etaUs);
-    end;
-  end;
-
-  shownStage := stageName;
-  if (GFilterTag <> '') and (Pos('filter', LowerCase(shownStage)) = 0) then
-    shownStage := GFilterTag + ' ' + shownStage;
-
-  if GProg.IsTTY then
-  begin
-    line := '[' + IntToStr(GProg.FileIndex) + '/' +
-      IntToStr(GProg.TotalFiles) + '] [' + bar + '] ' + IntToStr(pct) +
-      '% ' + shownStage + ' ' + FormatSize(processed) + '/' +
-      FormatSize(total);
-    if (not verifyMode) and (outBytes > 0) then
-      line := line + ' out ' + FormatSize(outBytes);
-    line := line + ' ' + elapsedText + ' ' + rateText + ' ' + etaText;
-    if GProg.TotalFiles > 1 then
-      line := line + ' overall ' + IntToStr(overallPct) + '%';
-    if GProg.LineOpen then
-    begin
-      Write(StdErr, #13, line);
-      if Length(line) < GProg.LastLineLen then
-        Write(StdErr, StringOfChar(' ', GProg.LastLineLen - Length(line)));
-    end
-    else
-    begin
-      Write(StdErr, line);
-      GProg.LineOpen := True;
-    end;
-    if Length(line) > GProg.LastLineLen then
-      GProg.LastLineLen := Length(line);
-    Flush(StdErr);
-  end
-  else
-  begin
-    line := 'loly: progress [' + IntToStr(GProg.FileIndex) + '/' +
-      IntToStr(GProg.TotalFiles) + '] ' + IntToStr(pct) + '% ' +
-      shownStage + ' ' + FormatSize(processed) + '/' + FormatSize(total);
-    if (not verifyMode) and (outBytes > 0) then
-      line := line + ' out ' + FormatSize(outBytes);
-    line := line + ' elapsed ' + elapsedText + ' speed ' + rateText +
-      ' ' + etaText;
-    if GProg.TotalFiles > 1 then
-      line := line + ' overall ' + IntToStr(overallPct) + '%';
-    WriteLn(StdErr, line);
-    Flush(StdErr);
-  end;
-
-  GProg.LastRenderUs := nowUs;
-  GProg.LastStageKey := stageKey;
-  GProg.LastStageValid := True;
-  GProg.Emitted := True;
-end;
-
 procedure UpdateProgress(const p: PlolyProgress);
+const
+  { the first of several encoder passes (greedy) is far quicker }
+  FIRST_PASS_WEIGHT = 0.25;
 var
-  total, processed, outBytes: QWord;
-  frac: Double;
+  total, processed, speedBytes: QWord;
+  frac, before, weight: Double;
   pc, ps: cuint;
-  key: cint;
-  stageName: string;
 begin
-  if not GProg.Enabled then
-    Exit;
-  key := cint(p^.stage);
-  if GProg.VerifyMode then
-    key := key + 1000;
-
-  if GProg.VerifyMode then
+  speedBytes := 0;
+  if GVerifying then
   begin
-    total := GProg.VerifyTotal;
+    total := GVerifyTotal;
     processed := p^.output_bytes;
   end
   else
@@ -471,6 +234,8 @@ begin
     if total = 0 then
       total := p^.input_bytes;
     processed := p^.processed_input;
+    if GOutputSpeed then
+      speedBytes := p^.output_bytes;
   end;
   if total > 0 then
   begin
@@ -483,63 +248,45 @@ begin
     frac := 0.0;
 
   pc := p^.pass_count;
-  if pc = 0 then pc := 1;
   ps := p^.pass;
-  if ps = 0 then ps := 1;
-  if ps > pc then ps := pc;
-  if (not GProg.VerifyMode) and (pc > 1) then
-    frac := ((Double(ps) - 1.0) + frac) / Double(pc);
-
-  stageName := ProgressStageLabel(p);
-  if (not GProg.VerifyMode) and (pc > 1) then
-    stageName := stageName + ' pass ' + IntToStr(Integer(ps)) + '/' +
-      IntToStr(Integer(pc));
-
-  outBytes := p^.output_bytes;
-  DrawProgress(key, stageName, processed, total, outBytes, frac,
-    GProg.VerifyMode, False);
+  { the first pass decides whether the others run at all (raw data) }
+  ProgressHoldEstimate((pc > 1) and (ps <= 1));
+  if (not GVerifying) and (pc > 1) then
+  begin
+    if ps < 1 then ps := 1;
+    if ps > pc then ps := pc;
+    if ps = 1 then
+    begin
+      before := 0.0;
+      weight := FIRST_PASS_WEIGHT;
+    end
+    else
+    begin
+      before := FIRST_PASS_WEIGHT + Double(ps) - 2.0;
+      weight := 1.0;
+    end;
+    frac := (before + frac * weight) / (FIRST_PASS_WEIGHT + Double(pc) - 1.0);
+  end;
+  ProgressSet(frac, speedBytes);
 end;
 
 procedure FilterProgressCb(User: Pointer; PassIndex, PassCount: LongWord;
   Done, Total: QWord);
 var
-  frac, passFrac: Double;
-  processed, totalAll: QWord;
-  stageName: string;
-  key: cint;
+  frac: Double;
 begin
-  if not GProg.Enabled then
+  if (not ProgressEnabled) or (PassCount = 0) then
     Exit;
-  stageName := GFilterStage;
-  if stageName = '' then
-    stageName := 'filter';
-  if GFilterEntryName <> '' then
-    stageName := stageName + ' ' + GFilterEntryName;
-  if GFilterEntryIndex > 0 then
-    stageName := stageName + ' #' + IntToStr(GFilterEntryIndex);
-  if PassCount = 0 then
-  begin
-    DrawProgress(4000, stageName, 0, 0, 0, 0.0, False, True);
-    Exit;
-  end;
   if PassIndex < 1 then PassIndex := 1;
   if PassIndex > PassCount then PassIndex := PassCount;
   if Total > 0 then
   begin
     if Done > Total then Done := Total;
-    passFrac := Double(Done) / Double(Total);
+    frac := Double(Done) / Double(Total);
   end
   else
-    passFrac := 0.0;
-  processed := Done;
-  totalAll := Total;
-  frac := passFrac;
-  if PassCount > 1 then
-    stageName := stageName + ' pass ' + IntToStr(PassIndex) + '/' +
-      IntToStr(PassCount);
-  key := 4000 + cint(PassIndex);
-  DrawProgress(key, stageName, processed, totalAll, 0, frac, False,
-    (Total > 0) and (Done >= Total) and (PassIndex = PassCount));
+    frac := 0.0;
+  ProgressSet((Double(PassIndex) - 1.0 + frac) / Double(PassCount));
 end;
 
 function ProgressCb(user_data: Pointer; progress: PlolyProgress): cint; cdecl;
@@ -550,7 +297,7 @@ begin
     Result := 1;
     Exit;
   end;
-  if (progress <> nil) and GProg.Enabled then
+  if (progress <> nil) and ProgressEnabled then
     UpdateProgress(progress);
 end;
 
@@ -1106,11 +853,13 @@ begin
     FillDecOptions(threads, False, maxCap, decOpts);
     InitStats(stats);
     InitError(cerr);
-    GProg.VerifyMode := True;
-    GProg.VerifyTotal := expectedSize;
+    ProgressDone;
+    ProgressPhase('Verifying', expectedSize);
+    GVerifying := True;
+    GVerifyTotal := expectedSize;
     try
       res := loly_decode(@inp, @sink, @decOpts, @stats, @cerr);
-      GProg.VerifyMode := False;
+      GVerifying := False;
       if res <> LOLY_OK then
       begin
         errMsg := CErrorText(cerr, res, st.ErrMsg);
@@ -1140,7 +889,7 @@ begin
       end;
       Result := True;
     finally
-      GProg.VerifyMode := False;
+      GVerifying := False;
     end;
   finally
     if tmpFd >= 0 then CloseFd(tmpFd);
@@ -1188,12 +937,14 @@ begin
     FillDecOptions(threads, False, maxCap, decOpts);
     InitStats(stats);
     InitError(cerr);
-    GProg.VerifyMode := True;
-    GProg.VerifyTotal := expectedSize;
+    ProgressDone;
+    ProgressPhase('Verifying', expectedSize);
+    GVerifying := True;
+    GVerifyTotal := expectedSize;
     try
       res := loly_decode_stream(@PartStreamReadCb, reader, reader.TotalSize,
         @sink, @decOpts, @stats, @cerr);
-      GProg.VerifyMode := False;
+      GVerifying := False;
       if res <> LOLY_OK then
       begin
         errMsg := CErrorText(cerr, res, st.ErrMsg);
@@ -1223,7 +974,7 @@ begin
       end;
       Result := True;
     finally
-      GProg.VerifyMode := False;
+      GVerifying := False;
     end;
   finally
     if origFd >= 0 then CloseFd(origFd);
@@ -1328,25 +1079,14 @@ begin
   Result := stC;
 end;
 
-procedure StageProgress(const stageLabel: string; done, total: QWord;
-  force: Boolean);
-var
-  frac: Double;
+procedure StageProgress(done, total: QWord);
 begin
-  if not GProg.Enabled then
-    Exit;
   if total > 0 then
-  begin
-    if done > total then done := total;
-    frac := Double(done) / Double(total);
-  end
-  else
-    frac := 0.0;
-  DrawProgress(4100, stageLabel, done, total, 0, frac, False, force);
+    ProgressSet(Double(done) / Double(total));
 end;
 
 function HashFdAndRewind(fd: cint; expectedSize: QWord;
-  const stageLabel: string; out digest: TSha256Digest; out errMsg: string): Boolean;
+  out digest: TSha256Digest; out errMsg: string): Boolean;
 var
   ctx: TSha256Ctx;
   buf: array[0..65535] of Byte;
@@ -1357,7 +1097,7 @@ begin
   errMsg := '';
   Sha256Init(ctx);
   total := 0;
-  StageProgress(stageLabel, 0, expectedSize, False);
+  StageProgress(0, expectedSize);
   repeat
     if StopRequested then HaltIfStopped;
     if not ReadFd(fd, buf[0], csize_t(SizeOf(buf)), got, errMsg) then
@@ -1369,7 +1109,7 @@ begin
     if StopRequested then HaltIfStopped;
     Sha256Update(ctx, @buf[0], QWord(got));
     Inc(total, QWord(got));
-    StageProgress(stageLabel, total, expectedSize, total >= expectedSize);
+    StageProgress(total, expectedSize);
   until False;
   Sha256Final(ctx, digest);
   if total <> expectedSize then
@@ -1383,7 +1123,7 @@ begin
 end;
 
 function ReadFdWholeHashed(fd: cint; expectedSize: QWord;
-  const stageLabel: string; out data: string; out digest: TSha256Digest;
+  out data: string; out digest: TSha256Digest;
   out errMsg: string): Boolean;
 var
   ctx: TSha256Ctx;
@@ -1404,7 +1144,7 @@ begin
   SetLength(data, SizeInt(expectedSize));
   Sha256Init(ctx);
   total := 0;
-  StageProgress(stageLabel, 0, expectedSize, False);
+  StageProgress(0, expectedSize);
   while total < expectedSize do
   begin
     if StopRequested then HaltIfStopped;
@@ -1425,7 +1165,7 @@ begin
     Move(buf[0], data[soft], SizeInt(got));
     Sha256Update(ctx, @buf[0], QWord(got));
     Inc(total, QWord(got));
-    StageProgress(stageLabel, total, expectedSize, total >= expectedSize);
+    StageProgress(total, expectedSize);
   end;
   if StopRequested then HaltIfStopped;
   if not ReadFd(fd, buf[0], 1, got, errMsg) then
@@ -1443,7 +1183,7 @@ begin
   Result := True;
 end;
 
-function HashStringAndProgress(const data: string; const stageLabel: string;
+function HashStringAndProgress(const data: string;
   out digest: TSha256Digest; out errMsg: string): Boolean;
 var
   ctx: TSha256Ctx;
@@ -1455,7 +1195,7 @@ begin
   len := QWord(Length(data));
   Sha256Init(ctx);
   total := 0;
-  StageProgress(stageLabel, 0, len, False);
+  StageProgress(0, len);
   while total < len do
   begin
     if StopRequested then HaltIfStopped;
@@ -1463,7 +1203,7 @@ begin
     if chunk > 65536 then chunk := 65536;
     Sha256Update(ctx, @data[SizeInt(total) + 1], chunk);
     Inc(total, chunk);
-    StageProgress(stageLabel, total, len, total >= len);
+    StageProgress(total, len);
   end;
   Sha256Final(ctx, digest);
   Result := True;
@@ -1524,10 +1264,7 @@ begin
   filter.Kind := e.FilterKind;
   filter.Params := e.FilterParams;
   filter.Version := e.FilterVersion;
-  if e.FilterKind = FILTER_OSREP then
-    GFilterTag := '[osrep]'
-  else if e.FilterKind = FILTER_SREP then
-    GFilterTag := '[srep]';
+  ProgressRange(0.0, 0.7);
   if not FilterDecodeCap(filter, e.Size, cap, errMsg) then Exit;
   t0 := MonoUs;
   stC := DecodeStreamToMemory(streamData, threads, cap, filtered, outCount,
@@ -1544,12 +1281,7 @@ begin
       ' B, sink got ' + IntToStr(outCount) + ' B';
     Exit;
   end;
-  if e.FilterKind = FILTER_OSREP then
-    GFilterStage := 'unfilter osrep'
-  else if e.FilterKind = FILTER_SREP then
-    GFilterStage := 'unfilter srep';
-  GFilterEntryName := e.Name;
-  GFilterEntryIndex := 1;
+  ProgressRange(0.7, 0.9);
   t0 := MonoUs;
   if not ApplyFilterInverseEx(filter, filtered, srepPath, e.Size,
     @FilterProgressCb, nil, output, filterErr) then
@@ -1567,12 +1299,8 @@ begin
     output := '';
     Exit;
   end;
-  if e.FilterKind = FILTER_OSREP then
-    GFilterStage := 'unfilter osrep'
-  else if e.FilterKind = FILTER_SREP then
-    GFilterStage := 'unfilter srep';
-  if not HashStringAndProgress(output, GFilterStage + ' sha256', digest,
-    errMsg) then
+  ProgressRange(0.9, 1.0);
+  if not HashStringAndProgress(output, digest, errMsg) then
   begin
     output := '';
     Exit;
@@ -1682,9 +1410,12 @@ begin
         errMsg := '--max-output exceeded';
         Exit;
       end;
+      ProgressBeginUnit(e.Size);
+      ProgressEndUnit;
       Continue;
     end;
     if e.Kind <> CONTAINER_KIND_FILE then Continue;
+    ProgressBeginUnit(e.Size);
     if not ReadContainerStreamSource(src, e, data, derr) then
     begin
       errMsg := 'entry "' + e.Name + '": ' + derr;
@@ -1740,6 +1471,7 @@ begin
       Exit;
     end;
     data := '';
+    ProgressEndUnit;
   end;
   Result := True;
 end;
@@ -2707,7 +2439,7 @@ begin
         ' B, got ' + IntToStr(size) + ' B)';
       Exit;
     end;
-    if not HashFdAndRewind(fd, e.Size, 'verify ' + e.Name, digest, derr) then
+    if not HashFdAndRewind(fd, e.Size, digest, derr) then
     begin
       errMsg := derr;
       Exit;
@@ -2935,12 +2667,11 @@ var
       end;
       origData := '';
       filteredData := '';
+      ProgressBeginUnit(size);
       if filterInfo.Kind = FILTER_NONE then
       begin
-        GFilterStage := 'hash';
-        GFilterEntryName := rel;
-        GFilterEntryIndex := 0;
-        if not HashFdAndRewind(fd, size, 'hash ' + rel, digest, err2) then
+        ProgressRange(0.0, 0.02);
+        if not HashFdAndRewind(fd, size, digest, err2) then
         begin
           failMsg := 'entry "' + rel + '": ' + err2;
           Exit;
@@ -2949,22 +2680,15 @@ var
       end
       else
       begin
-        if filterInfo.Kind = FILTER_OSREP then
-          GFilterStage := 'filter osrep'
-        else if filterInfo.Kind = FILTER_SREP then
-          GFilterStage := 'filter srep'
-        else
-          GFilterStage := 'filter';
-        Inc(filterSeq);
-        GFilterEntryIndex := filterSeq;
-        GFilterEntryName := rel;
-        if not ReadFdWholeHashed(fd, size, GFilterStage + ' read+hash ' + rel,
+        ProgressRange(0.0, 0.05);
+        if not ReadFdWholeHashed(fd, size,
           origData, digest, err2) then
         begin
           failMsg := 'entry "' + rel + '": ' + err2;
           Exit;
         end;
         e.Sha256 := digest;
+        ProgressRange(0.05, 0.35);
         t0 := MonoUs;
         if not ApplyFilterForwardEx(filterInfo, origData, srepResolved,
           @FilterProgressCb, nil, filteredData, err2) then
@@ -3002,6 +2726,10 @@ var
       FillEncOptions(opts, encOpts);
       InitStats(stats);
       InitError(cerr);
+      if filterInfo.Kind = FILTER_NONE then
+        ProgressRange(0.02, 1.0)
+      else
+        ProgressRange(0.35, 1.0);
       t0 := MonoUs;
       stC := loly_encode(@inp, @encSink, @encOpts, @stats, @cerr);
       Inc(res.CodecUs, MonoUs - t0);
@@ -3027,6 +2755,7 @@ var
       Inc(currentOffset, stored);
       Inc(totalInput, size);
       AddEntry(e);
+      ProgressEndUnit;
     finally
       if fd >= 0 then CloseFd(fd);
     end;
@@ -3082,6 +2811,56 @@ var
           Result := True;
       end;
     end;
+  end;
+
+  { Bytes the walk below will store, for the progress bar only: unreadable
+    entries are left for the walk to report. }
+  procedure ScanSize(const relDir: string; var total: QWord);
+  var
+    fullDir, rel, err2: string;
+    des: TDirEntries;
+    i: Integer;
+    de: TDirEntry;
+    fd: cint;
+    size: QWord;
+  begin
+    if StopRequested then Exit;
+    if relDir = '' then
+      fullDir := input
+    else
+      fullDir := JoinPath(input, relDir);
+    if not ListDirectory(fullDir, des, err2) then Exit;
+    for i := 0 to Length(des) - 1 do
+    begin
+      de := des[i];
+      if relDir = '' then
+        rel := de.Name
+      else
+        rel := relDir + '/' + de.Name;
+      if IsExcluded(rel) or de.IsSymlink then Continue;
+      if de.IsDir then
+        ScanSize(rel, total)
+      else if de.IsRegular and
+              ((opts.IncludeCount = 0) or MatchesInclude(rel)) and
+              OpenInputFile(JoinPath(input, rel), fd, size, err2) then
+      begin
+        CloseFd(fd);
+        if size <= High(QWord) - total then Inc(total, size);
+      end;
+    end;
+  end;
+
+  { Progress total of a container add. }
+  function InputSize: QWord;
+  var
+    fd: cint;
+    err2: string;
+  begin
+    Result := 0;
+    if not singleFile then
+      ScanSize('', Result)
+    else if OpenInputFile(input, fd, Result, err2) then
+      CloseFd(fd);
   end;
 
   procedure Walk(const relDir: string);
@@ -3310,6 +3089,8 @@ var
             end;
             Inc(totalInput, e.Size);
             AddEntry(e);
+            ProgressBeginUnit(e.Size);
+            ProgressEndUnit;
             Continue;
           end;
         end;
@@ -3433,6 +3214,8 @@ begin
       end;
       if StopRequested then HaltIfStopped;
     end;
+    if ProgressEnabled then
+      ProgressSetTotal(InputSize);
     BuildContainerHeaderV(containerVersion, headerData);
     if not opts.DryRun then
     begin
@@ -3586,6 +3369,8 @@ begin
     if not opts.NoVerify then
     begin
       verifyStart := MonoUs;
+      ProgressDone;
+      ProgressPhase('Verifying', totalInput);
       if splitActive then
       begin
         verifyReader := splitW.StageReader(errMsg);
@@ -3825,6 +3610,8 @@ begin
     Exit;
   end;
   res.OriginalSize := totalSize;
+  ProgressSetTotal(totalSize);
+  GOutputSpeed := False;
   if not CheckContainerLimit(cont, totalSize, ExtractLimit(opts, dest),
     errMsg) then
   begin
@@ -3895,6 +3682,7 @@ begin
         res.ErrorMsg := 'entry "' + e.Name + '": ' + err2;
         Exit;
       end;
+      ProgressBeginUnit(e.Size);
       if not ReadContainerStreamSource(src, e, streamData, errMsg) then
       begin
         res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
@@ -3942,6 +3730,7 @@ begin
           if fa.Active then AtomicAbort(fa);
         end;
         Inc(res.OutBytes, e.Size);
+        ProgressEndUnit;
         streamData := '';
         origData := '';
         Continue;
@@ -4009,6 +3798,7 @@ begin
         end;
         Inc(res.WriteUs, MonoUs - t0);
         Inc(res.OutBytes, e.Size);
+        ProgressEndUnit;
         streamData := '';
       finally
         if fa.Active then AtomicAbort(fa);
@@ -4033,6 +3823,7 @@ begin
         res.ErrorMsg := 'entry "' + e.Name + '": missing hardlink base file';
         Exit;
       end;
+      ProgressBeginUnit(e.Size);   { the hardlink check below reads the file }
       canonIdx := PtrInt(canonMap.Objects[idx]);
       canon := cont.Entries[canonIdx];
       canonPath := JoinPath(staging, canon.Name);
@@ -4054,6 +3845,7 @@ begin
         end;
       end;
       Inc(res.OutBytes, e.Size);
+      ProgressEndUnit;
     end;
 
     { 4. symlink entries (validated at parse time; unsupported hosts warn) }
@@ -4235,6 +4027,8 @@ begin
     Exit;
   end;
   res.OriginalSize := totalSize;
+  ProgressSetTotal(totalSize);
+  GOutputSpeed := False;
   if not CheckContainerLimit(cont, totalSize, OptionLimit(opts), errMsg) then
   begin
     res.ErrorMsg := errMsg;
@@ -4447,6 +4241,7 @@ begin
     Exit;
   end;
   res.InBytes := inSize;
+  ProgressSetTotal(inSize);
   try
     splitActive := opts.SplitSize > 0;
     if stdoutMode then
@@ -4671,8 +4466,6 @@ begin
     t0 := MonoUs;
     if splitActive then
     begin
-      if GProg.Enabled then
-        StageProgress('output ' + IntToStr(splitW.PartCount) + ' parts', 0, 0, False);
       if not splitW.Publish(opts.Force, errMsg) then
       begin
         res.ErrorMsg := errMsg;
@@ -5064,6 +4857,8 @@ begin
       FillEncOptions(opts, encOpts);
       InitStats(stats);
       InitError(cerr);
+      { each run gets an equal share of the bar, mostly for the encode }
+      ProgressRange((run - 1) / opts.Runs, (run - 0.1) / opts.Runs);
       t0 := MonoUs;
       st := loly_encode(@inp, @sink, @encOpts, @stats, @cerr);
       encUs := MonoUs - t0;
@@ -5098,6 +4893,7 @@ begin
         FillDecOptions(opts.Threads, False, 0, decOpts);
         InitStats(stats);
         InitError(cerr);
+        ProgressRange((run - 0.1) / opts.Runs, run / opts.Runs);
         t0 := MonoUs;
         st := loly_decode(@inp, @sink, @decOpts, @stats, @cerr);
         decUs := MonoUs - t0;
@@ -5399,8 +5195,11 @@ begin
     IntToStr(res.Info.format_version) + ')');
   if res.InputParts > 0 then
     OutWriteLn('  parts: ' + IntToStr(res.InputParts));
-  OutWriteLn('  original_size: ' + IntToStr(res.Info.original_size) + ' B (' +
-    FormatSize(res.Info.original_size) + ')');
+  if res.Info.original_size > 0 then
+    OutWriteLn('  original_size: ' + IntToStr(res.Info.original_size) + ' B (' +
+      FormatSize(res.Info.original_size) + ')')
+  else
+    OutWriteLn('  original_size: unknown (not stored in the stream)');
   OutWriteLn('  stored_bytes: ' + IntToStr(res.Info.stored_bytes) + ' B (' +
     FormatSize(res.Info.stored_bytes) + ')');
   OutWriteLn('  block_size: ' + IntToStr(res.Info.block_size) + ' B');
@@ -5414,16 +5213,19 @@ begin
 end;
 
 procedure PrintListHuman(const res: TFileResult);
+var
+  line: string;
 begin
-  if res.InputParts > 0 then
-    OutWriteLn(res.FileName + '  original ' + IntToStr(res.Info.original_size) +
-      ' B, stored ' + IntToStr(res.Info.stored_bytes) + ' B, ldmf ' +
-      LdmfText(res.Info.ldmf) + ', mode ' + LmodeText(res.Info.lmode) +
-      '  (' + IntToStr(res.InputParts) + ' parts)')
+  if res.Info.original_size > 0 then
+    line := IntToStr(res.Info.original_size) + ' B'
   else
-    OutWriteLn(res.FileName + '  original ' + IntToStr(res.Info.original_size) +
-      ' B, stored ' + IntToStr(res.Info.stored_bytes) + ' B, ldmf ' +
-      LdmfText(res.Info.ldmf) + ', mode ' + LmodeText(res.Info.lmode));
+    line := 'unknown';
+  line := res.FileName + '  original ' + line + ', stored ' +
+    IntToStr(res.Info.stored_bytes) + ' B, ldmf ' + LdmfText(res.Info.ldmf) +
+    ', mode ' + LmodeText(res.Info.lmode);
+  if res.InputParts > 0 then
+    line := line + '  (' + IntToStr(res.InputParts) + ' parts)';
+  OutWriteLn(line);
 end;
 
 procedure PrintBenchHuman(const res: TFileResult);
@@ -5525,6 +5327,55 @@ begin
   OutFlush;
 end;
 
+{ "389.00 MiB -> 121.00 MiB (31.1%)  1m42s": input and output sizes, the
+  compressed size as a share of the original, and the time. }
+function SizesText(cmd: TCommand; inBytes, outBytes, us: QWord): string;
+var
+  original, packed_: QWord;
+  permille: QWord;
+begin
+  if cmd = cmdExtract then
+  begin
+    original := outBytes;
+    packed_ := inBytes;
+  end
+  else
+  begin
+    original := inBytes;
+    packed_ := outBytes;
+  end;
+  Result := FormatSize(inBytes) + ' -> ' + FormatSize(outBytes);
+  if original > 0 then
+  begin
+    permille := QWord(Round((Double(packed_) * 1000.0) / Double(original)));
+    Result := Result + ' (' + IntToStr(permille div 10) + '.' +
+      IntToStr(permille mod 10) + '%)';
+  end;
+  Result := Result + '  ' + FormatDuration(us);
+end;
+
+{ What to do about an error, for the human message only: the "error" string
+  of --json stays as it was. }
+function ErrorAdvice(cmd: TCommand; const msg: string): string;
+begin
+  Result := '';
+  if DiskFullSeen and (Pos('write failed', msg) > 0) then
+    Result := ' (free some space, or write elsewhere with -o or --output-dir)'
+  else if Pos('output directory does not exist', msg) > 0 then
+    Result := ' (create it first)'
+  else if (cmd in [cmdAdd, cmdBench]) and (Pos('out of memory', msg) > 0) then
+    Result := ' (try a smaller --dict or fewer --threads)'
+  else if cmd in [cmdExtract, cmdTest, cmdInfo, cmdList] then
+  begin
+    if Pos('invalid stream header', msg) > 0 then
+      Result := ' (not a loly/lolz compressed file, or it is damaged)'
+    else if Pos('truncated', msg) > 0 then
+      Result := ' (the file is incomplete: copy or download it again)'
+    else if Pos('checksum mismatch', msg) > 0 then
+      Result := ' (the file is damaged: get a fresh copy)';
+  end;
+end;
+
 procedure EmitResult(const opts: TOptions; const res: TFileResult);
 var
   total: QWord;
@@ -5535,7 +5386,8 @@ begin
     if res.ErrorMsg = '' then
       ErrorFile(res.FileName, 'unknown error')
     else
-      ErrorFile(res.FileName, res.ErrorMsg);
+      ErrorFile(res.FileName, res.ErrorMsg +
+        ErrorAdvice(res.Command, res.ErrorMsg));
     if opts.JsonOut then
       EmitJsonResult(opts, res);
     Exit;
@@ -5552,6 +5404,8 @@ begin
         begin
           line := res.FileName + ' -> ' + res.OutputName + ': OK';
           if res.DryRun then line := line + ' (dry run)';
+          line := line + '  ' + SizesText(res.Command, res.InBytes,
+            res.OutBytes, MonoUs - res.StartUs);
           if res.IsContainer then
             line := line + '  (container: ' + IntToStr(res.EntryCount) + ' entries)';
           if res.SplitSize > 0 then
@@ -5567,7 +5421,7 @@ begin
             line := line + '  (container: ' + IntToStr(res.EntryCount) + ' entries)';
           if res.InputParts > 0 then
             line := line + '  (input: ' + IntToStr(res.InputParts) + ' parts)';
-          OutWriteLn(line);
+          OutWriteLn(line + '  ' + FormatDuration(MonoUs - res.StartUs));
         end;
       cmdInfo:
         if res.HasCont then
@@ -5600,8 +5454,8 @@ var
   res: TFileResult;
 begin
   InitResult(res, opts.Command, input, opts.DryRun);
-  InitProgressUI(opts, opts.Command, state.Counts.Files + 1,
-    opts.InputCount, state.Counts.Files);
+  InitProgressUI(opts, input, state.Counts.Files + 1, opts.InputCount);
+  DiskFullSeen := False;
   try
     case opts.Command of
       cmdAdd: ProcessAdd(opts, state, input, res);
@@ -5624,12 +5478,18 @@ begin
       res.ErrorMsg := 'internal error: ' + E.ClassName + ': ' + E.Message;
     end;
   end;
-  FinishProgressUI;
+  if res.Ok then
+    ProgressDone;
+  ProgressFinish;
   if StopRequested then
     StopNow;
   Inc(state.Counts.Files);
   if res.Ok then
-    Inc(state.Counts.Ok)
+  begin
+    Inc(state.Counts.Ok);
+    Inc(state.TotalIn, res.InBytes);
+    Inc(state.TotalOut, res.OutBytes);
+  end
   else
   begin
     Inc(state.Counts.Errors);
@@ -5668,6 +5528,12 @@ begin
   end
   else if not opts.Quiet then
   begin
+    if (state.Counts.Ok > 1) and (opts.Command in [cmdAdd, cmdExtract]) then
+      OutWriteLn('total: ' + SizesText(opts.Command, state.TotalIn,
+        state.TotalOut, MonoUs - state.StartUs))
+    else if (state.Counts.Ok > 1) and (opts.Command = cmdTest) then
+      OutWriteLn('total: ' + IntToStr(state.TotalOut) + ' B decoded  ' +
+        FormatDuration(MonoUs - state.StartUs));
     OutWriteLn(IntToStr(state.Counts.Files) + ' file(s)  ' +
       IntToStr(state.Counts.Ok) + ' ok  ' + IntToStr(state.Counts.Errors) +
       ' error(s)  ' + IntToStr(state.Counts.Warnings) + ' warning(s)');
@@ -5686,6 +5552,7 @@ var
   res: TFileResult;
 begin
   FillChar(state, SizeOf(state), 0);
+  state.StartUs := MonoUs;
   FillChar(spool, SizeOf(spool), 0);
   spool.Fd := -1;
   spoolActive := False;
@@ -6024,6 +5891,36 @@ var
     end;
   end;
 
+  procedure ProgressChecks;
+  const
+    CJK = #$E6#$97#$A5#$E6#$9C#$AC;   { two wide characters }
+  var
+    cols: Integer;
+    s: string;
+  begin
+    s := ProgressClipName('data.bin', 20, True, cols);
+    Check('progress short name kept', (s = 'data.bin') and (cols = 8), s);
+    s := ProgressClipName('a-very-long-file-name.tar', 12, True, cols);
+    Check('progress long name clipped', (s = 'a-ver..e.tar') and (cols = 12), s);
+    s := ProgressClipName(CJK + CJK + CJK, 8, True, cols);
+    Check('progress wide characters counted twice',
+      (cols <= 8) and (Pos('..', s) > 0), s);
+    s := ProgressClipName('a'#10'b'#27#$FF, 20, True, cols);
+    Check('progress name control and invalid bytes', (s = 'a?b??') and (cols = 5), s);
+    s := ProgressLine('', 'Compressing', 'data.bin', 80, 42, '1.2 MiB/s', '0:07 left');
+    Check('progress line', s = 'Compressing data.bin [#########-------------]' +
+      '  42%    1.2 MiB/s  0:07 left', s);
+    s := ProgressLine('[12/34] ', 'Benchmarking', StringOfChar('n', 200), 500, 100,
+      '1023.9 KiB/s', '99:59:59 left');
+    Check('progress line fits 78 columns', Length(s) <= 78, s);
+    s := ProgressLine('', 'Verifying', 'data.bin', 30, 7, '1.2 MiB/s', '0:07 left');
+    Check('progress narrow terminal', (Length(s) <= 29) and (Pos('7%', s) > 0), s);
+    Check('progress no early estimate', (ProgressEstimate(1500000, 0.5) = '') and
+      (ProgressEstimate(5000000, 0.001) = ''), 'early');
+    Check('progress estimate', ProgressEstimate(10000000, 0.2) = '0:41 left',
+      ProgressEstimate(10000000, 0.2));
+  end;
+
 begin
   passed := 0;
   failed := 0;
@@ -6118,6 +6015,7 @@ begin
   AtomicChecks;
   FilterChecks;
   MetadataChecks;
+  ProgressChecks;
 
   caps := loly_codec_capabilities;
   p := loly_codec_version;

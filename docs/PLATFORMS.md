@@ -36,7 +36,9 @@ including `build/linux-x86`, `build/windows-x86`, `build/linux-x64-decoder`,
 
 Linux host build (unchanged):
 
-- `fpc` 3.2.2 tested, `gcc` (C99), POSIX `make`/shell, no external libraries.
+- FreePascal **3.2.4** (the Makefile refuses other versions; install it with
+  `tools/toolchain/setup_fpc.sh`, see `tools/toolchain/README.md`), `gcc` (C99),
+  POSIX `make`/shell, no external libraries.
 - `make`, `make debug`, `make check`, `make clean` keep their original
   semantics.
 - Static Linux targets additionally need static libc/libgcc archives
@@ -51,11 +53,12 @@ Linux host build (unchanged):
 
 macOS host build (Homebrew; CI job `macos` in `.github/workflows/ci.yml`):
 
-- `brew install fpc gcc` on a macOS runner with Xcode command-line tools;
-  `make` builds the host release binary and `./build/loly selftest` runs the
-  same 91 self-checks.  The workflow uses `macos-latest` (an Apple Silicon
-  runner at the time of writing): this depends on a Homebrew FPC bottle for
-  the runner architecture and a matching host target.  The macOS job has not
+- `brew install gcc` plus the official FPC 3.2.4 package
+  (`tools/toolchain/setup_fpc.sh`) on a macOS runner with Xcode command-line
+  tools; `make FPC=/usr/local/bin/fpc` builds the host release binary and `./build/loly selftest` runs the
+  same 101 self-checks.  The workflow uses `macos-latest` (an Apple Silicon
+  runner at the time of writing; the official package has a native compiler
+  for it).  The macOS job has not
   been executed in this Linux verification environment; only the host
   release/selftest is covered (no Windows/i386/static/repro jobs).  Unix code
   that uses Linux-only `renameat2` is guarded with `{$ifdef linux}` and falls
@@ -109,7 +112,7 @@ Linux (`-std=c99 -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes
 - `-fno-strict-aliasing` (same as Linux release).
 
 The produced PE32+ executable imports only Windows system DLLs (`kernel32`,
-`msvcrt`, `oleaut32`, `user32` from FPC RTL plus the C `kernel32`/`msvcrt`
+`msvcrt`, `user32` from FPC RTL plus the C `kernel32`/`msvcrt`
 import tables).  No mingw DLLs or external runtime are required.
 
 Windows linking now passes `-k-static -k--no-insert-timestamp` explicitly:
@@ -119,13 +122,13 @@ the mingw import/static libraries (`libgcc.a`, `libmingwex.a`, `libmsvcrt.a`,
 APIs), and FPC's internal PE linker writes a zero COFF timestamp
 (`Time/Date` displays as 1969-12-31/1970-01-01 depending on the viewer's local
 timezone).  `make windows-x64` and `make windows-x64-decoder` import only
-`kernel32.dll`, `msvcrt.dll`, `oleaut32.dll` and `user32.dll`; verify with:
+`kernel32.dll`, `msvcrt.dll` and `user32.dll`; verify with:
 
 ```sh
 LC_ALL=C objdump -p build/windows-x64/loly.exe | grep -E 'Time/Date|DLL Name'
 LC_ALL=C objdump -p build/windows-x64/loly.exe | \
   awk '/DLL Name:/ {print tolower($NF)}' | sort -u
-# kernel32.dll, msvcrt.dll, oleaut32.dll, user32.dll (no libgcc/winpthread DLLs)
+# kernel32.dll, msvcrt.dll, user32.dll (no libgcc/winpthread DLLs)
 ```
 
 The generated `build/windows-x64*/loly_win_objs.inc` now stores C object paths
@@ -247,11 +250,11 @@ as before; only public apt/Homebrew packages are installed.
 
 | job | runner | coverage |
 |---|---|---|
-| `linux-x64` | `ubuntu-latest` | release `make`, `make check`, `compat_smoke` (277), debug+selftest, decoder differential fixtures (112/112), x64 decoder-only selftest, static x64 + `check_static` |
-| `windows-x64` | `ubuntu-latest` | apt core `fp-compiler fp-units-rtl fp-units-win-rtl mingw-w64`, optional Wine step (`continue-on-error`); builds `windows-x64` + `windows-x64-decoder`; checks `Time/Date` and DLL import whitelist via `objdump -p`; Wine selftest if `wine` is available |
-| `linux-windows-x86-decoder` | `ubuntu-latest` | adds i386 arch, core `fpc-source gcc-multilib libc6-dev-i386 libc6:i386 mingw-w64`, optional Wine (`wine wine32:i386`, `continue-on-error`); `tools/toolchain/setup_i386.sh` into `$RUNNER_TEMP`; builds `linux-x86`, `windows-x86`, `static-linux-x86`; Linux x86 selftest + static `file`/`ldd` + `loly32.sh` differential fixtures; imports check + Wine selftest for `windows-x86/loly.exe` if Wine is available |
-| `repro-static` | `ubuntu-latest` | apt `fp-compiler fp-units-rtl fp-units-win-rtl mingw-w64`; `make check_repro` (two-path Linux+Win64 build comparison) and `make check_static` |
-| `macos` | `macos-latest` | `brew install fpc gcc`; host `make` (uses Homebrew GCC if present) + `./build/loly selftest`; note Apple Silicon runner assumption and local Linux-untested status above |
+| `linux-x64` | `ubuntu-latest` | `setup_fpc.sh` (FPC 3.2.4), release `make`, `make check`, `compat_smoke` (277), debug+selftest, decoder differential fixtures (112/112), x64 decoder-only selftest, static x64 + `check_static` |
+| `windows-x64` | `ubuntu-latest` | apt `mingw-w64` + `setup_fpc.sh` (FPC 3.2.4), optional Wine step (`continue-on-error`); builds `windows-x64` + `windows-x64-decoder`; checks `Time/Date` and DLL import whitelist via `objdump -p`; Wine selftest if `wine` is available |
+| `linux-windows-x86-decoder` | `ubuntu-latest` | adds i386 arch, `gcc-multilib libc6-dev-i386 libc6:i386 mingw-w64`, optional Wine (`wine wine32:i386`, `continue-on-error`); `tools/toolchain/setup_fpc.sh`; builds `linux-x86`, `windows-x86`, `static-linux-x86`; Linux x86 selftest + static `file`/`ldd` + `loly32.sh` differential fixtures; imports check + Wine selftest for `windows-x86/loly.exe` if Wine is available |
+| `repro-static` | `ubuntu-latest` | apt `mingw-w64` + `setup_fpc.sh`; `make check_repro` (two-path Linux+Win64 build comparison) and `make check_static` |
+| `macos` | `macos-latest` | `brew install gcc` + `setup_fpc.sh` (official FPC 3.2.4 package); host `make` (uses Homebrew GCC if present) + `./build/loly selftest`; note Apple Silicon runner assumption and local Linux-untested status above |
 
 The workflow keeps the existing Linux job's steps and adds the broader
 platform/reproducibility jobs; it has been syntax-checked with PyYAML locally
@@ -352,43 +355,17 @@ two compile-time defines, in separate build directories:
   parts match single-file decode exit/messages.
 ## i386 (32-bit) toolchain for `linux-x86` and `windows-x86`
 
-The 32-bit targets use a local toolchain tree (no `sudo`, no system changes,
-no toolchain binaries committed) reproduced by
-`tools/toolchain/setup_i386.sh`; prerequisites and pitfalls are in
-`tools/toolchain/README.md`.  The Makefile defaults to
-
-```
-LOLY_I386_TOOLCHAIN ?= /mnt/IA_LAB/agentes/loly/toolchain/i386
-```
-
-and derives `X86_FPC`, `X86_LINUX_RTL`, `X86_WIN32_RTL`, `X86_CC` and
-`X86_WIN_CC` from it (each can also be overridden directly).
+The 32-bit targets use `ppc386` and the i386 RTL units of the same FPC 3.2.4
+toolchain as every other target (`tools/toolchain/setup_fpc.sh`; layout,
+prerequisites and pitfalls in `tools/toolchain/README.md`).  The Makefile
+derives `X86_FPC`, `X86_LINUX_RTL` and `X86_WIN32_RTL` from
+`LOLY_FPC_TOOLCHAIN`; they, `X86_CC` and `X86_WIN_CC` can also be overridden
+directly.
 
 ```sh
-tools/toolchain/setup_i386.sh              # fetch pinned debs, build Win32 RTL, smoke test
-VERIFY_WINE=1 tools/toolchain/setup_i386.sh
-TOOLCHAIN_DIR=/some/path tools/toolchain/setup_i386.sh
-make linux-x86 windows-x86                 # uses LOLY_I386_TOOLCHAIN
-LOLY_I386_TOOLCHAIN=/other/tree make linux-x86 windows-x86
+tools/toolchain/setup_fpc.sh
+make linux-x86 windows-x86
 ```
-
-Toolchain layout:
-
-```
-$TC/usr/lib/i386-linux-gnu/fpc/3.2.2/ppc386
-$TC/usr/lib/i386-linux-gnu/fpc/3.2.2/units/i386-linux/rtl/
-$TC/units/i386-win32/
-```
-
-Prerequisites on the x86_64 Linux host: `bash`, `curl` (when a pinned `.deb`
-is not cached in `$DL_DIR`), `dpkg-deb`, `sha256sum`, `make`, `fpcmake`
-(host `fpc`), `fpc-source` (`/usr/share/fpcsrc/3.2.2/rtl`),
-`i686-w64-mingw32-gcc`, host `gcc -m32` (`gcc-multilib`/`libc6-dev-i386`),
-and `libc6:i386` so the ELF32 `ppc386` runs; `wine` + `wine32:i386` are
-optional for verification.  The script pins the two Debian i386 packages by
-URL and SHA-256, then builds the `i386-win32` RTL units from the host
-`fpc-source` tree (Debian ships only `x86_64-win64` units and omits
-`rtl/i386/makefile.cpu`, which the script regenerates).
 
 Compiler and link flags used by the Makefile:
 
@@ -409,10 +386,10 @@ Compiler and link flags used by the Makefile:
   -dLOLY_DECODER_ONLY -Fu<RTL_WIN32>`.  `build/windows-x86/loly_win_objs.inc`
   is regenerated like the Win64 one, with `mingwex`, `msvcrt`, `kernel32` and
   `gcc` static/import libraries and the decoder C objects (`{$L ...}`).
-  `-Xs` is required because FPC 3.2.2's internal PE linker otherwise crashes
+  `-Xs` is required because FPC 3.2.x's internal PE linker otherwise crashes
   with an `EAccessViolation` while writing COFF symbols for the i386 C
   objects; the output is a stripped PE32 i386 console executable importing
-  only `kernel32.dll`, `msvcrt.dll` plus the FPC RTL's `oleaut32.dll`/
+  only `kernel32.dll`, `msvcrt.dll` plus the FPC RTL's
   `user32.dll` — no mingw or winpthreads DLL.  `ppc386` must be invoked with
   `-n` (ignore the host x86_64 `/etc/fpc.cfg`) and an explicit `-Fu` RTL path.
 - **Portability of the FPC layer on Win32**: `loly_sys.pas` and
@@ -623,6 +600,25 @@ to OS glue:
   so Win32 decoder-only executables need no winpthreads runtime and only call
   `lolz_mono_us()` (`clock_gettime` on POSIX / `QueryPerformanceCounter` on
   Windows).  Full builds and their thread/mutex implementation are unchanged.
+
+## Verification: 0.6.0 (2026-12-22, output and progress)
+
+- **Linux**: `make check` (CLI 593, container 832, srep 516 with the two real SREP
+  roundtrips skipped, API 19, regress), `check_static`, `check_repro` and compat 277
+  passed; selftest 101 checks.  Progress checked on a pseudo-terminal at 40, 80 and 200
+  columns, with Ctrl+C mid-progress, and redirected.  `--json` lines and exit codes
+  matched those of the 0.5.2 binary on a set of success and failure cases.
+- **Windows** builds pass `selftest` under Wine and import only `kernel32`, `msvcrt` and
+  `user32`.
+- **Windows 10** (x64 full, x64 decoder-only, x86 decoder-only): selftest 101,
+  decoding of Linux-made streams and a container with a non-ASCII name, error
+  texts; in a console window the bar redrew on one line with time left, and
+  Ctrl+C erased it and left no temporary files.  CJK characters show as boxes
+  with the default console font.
+- **XP** (x86 decoder): loads and passes selftest 101, same decoding checks; in a
+  cp437 console the bar redrew on one line (CJK shows as `?`).  Ctrl+C was not
+  tried on XP.
+- **Windows 7**: not yet run for 0.6.0.
 
 ## Verification: 0.5.2 (2026-12-22, Linux and real Windows VMs)
 
@@ -1129,12 +1125,8 @@ Linux was the Windows runtime under test.
   options.
 - Windows binaries were checked in real Windows VMs for 0.5.1 (see
   "Verification: 0.5.1"); the full fixture sets above were run under Wine only.
-- The i386 toolchain is local-only (`tools/toolchain/setup_i386.sh` pins two
-  Debian i386 `.deb` URLs and SHA-256 hashes and rebuilds the `i386-win32`
-  RTL from the host's `fpc-source` tree).  A different host needs those
-  prerequisites (see `tools/toolchain/README.md`) and, if Debian's package
-  filenames/versions change, updated pins or pre-downloaded files in
-  `$DL_DIR`.  No toolchain binaries or `.deb` files are committed.
+- The toolchain is not committed: `tools/toolchain/setup_fpc.sh` downloads the
+  pinned official FPC 3.2.4 files (see `tools/toolchain/README.md`).
 - `loly`'s C stub message and the CLI refusal strings are English like the
   rest of the CLI; `selftest` reports capabilities as the numeric bitmask
   (`5`) while `--version` prints the names (`decode inspect`).

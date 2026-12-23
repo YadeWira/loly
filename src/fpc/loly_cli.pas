@@ -26,6 +26,88 @@ const
   BuiltCPU = {$I %FPCTARGETCPU%};
   BuiltOS = {$I %FPCTARGETOS%};
 
+const
+  KnownOptions: array[0..48] of string = (
+    '--help', '--version', '--force', '--dry-run', '--quiet', '--progress',
+    '--no-progress', '--stats', '--json', '--no-verify', '--no-sync',
+    '--clean-temps', '--split', '--include', '--exclude', '--metadata',
+    '--no-metadata', '--output', '--output-dir', '--threads', '--max-output',
+    '--runs', '--level', '--dict', '--block-size', '--lmode',
+    '--parser-paths', '--ldmf', '--ldmf-min-len', '--ldmf-memory',
+    '--ldmf-parser', '--detect', '--oh', '--os', '--fba', '--fbb', '--osrep',
+    '--srep', '--srep-path', '-o', '-th', '-f', '-n', '-q', '-r', '-d', '-b',
+    '-s', '-D');
+  KnownCommands: array[0..7] of string = (
+    'a', 'x', 't', 'info', 'list', 'bench', 'selftest', 'compat');
+
+{ Edit distance with adjacent transpositions. }
+function EditDistance(const a, b: string): Integer;
+var
+  d: array of array of Integer;
+  i, j, cost: Integer;
+
+  procedure Lower(var v: Integer; w: Integer);
+  begin
+    if w < v then v := w;
+  end;
+
+begin
+  SetLength(d, Length(a) + 1, Length(b) + 1);
+  for i := 0 to Length(a) do d[i][0] := i;
+  for j := 0 to Length(b) do d[0][j] := j;
+  for i := 1 to Length(a) do
+    for j := 1 to Length(b) do
+    begin
+      if a[i] = b[j] then cost := 0 else cost := 1;
+      d[i][j] := d[i - 1][j - 1] + cost;
+      Lower(d[i][j], d[i - 1][j] + 1);
+      Lower(d[i][j], d[i][j - 1] + 1);
+      if (i > 1) and (j > 1) and (a[i] = b[j - 1]) and (a[i - 1] = b[j]) then
+        Lower(d[i][j], d[i - 2][j - 2] + 1);
+    end;
+  Result := d[Length(a)][Length(b)];
+end;
+
+{ ' (did you mean X?)' for a mistyped word, or '' when nothing is close.
+  Options are compared without their dashes, so -force finds --force. }
+function Suggestion(const word: string; const known: array of string): string;
+
+  function Bare(const s: string): string;
+  var
+    k: Integer;
+  begin
+    k := 1;
+    while (k <= Length(s)) and (s[k] = '-') do Inc(k);
+    Result := LowerCase(Copy(s, k, MaxInt));
+  end;
+
+var
+  w, k, best: string;
+  i, dist, bestDist: Integer;
+begin
+  Result := '';
+  w := word;
+  if Pos('=', w) > 0 then w := Copy(w, 1, Pos('=', w) - 1);
+  w := Bare(w);
+  if (Length(w) < 2) or (Length(w) > 32) then Exit;
+  best := '';
+  bestDist := MaxInt;
+  for i := 0 to High(known) do
+  begin
+    k := Bare(known[i]);
+    if Length(k) < 2 then Continue;
+    dist := EditDistance(w, k);
+    if dist < bestDist then
+    begin
+      bestDist := dist;
+      best := known[i];
+    end;
+  end;
+  { one mistake in a short word, two in a long one }
+  if (bestDist <= 1) or ((bestDist = 2) and (Length(w) >= 5)) then
+    Result := ' (did you mean ' + best + '?)';
+end;
+
 procedure PrintHelp(code: Integer);
 begin
   WriteLn('loly ', LOLY_VERSION, ' - ', LOLY_FORMAT_NOTE, ' codec');
@@ -334,9 +416,10 @@ begin
   else if a = 'bench' then opts.Command := cmdBench
   else if a = 'selftest' then opts.Command := cmdSelftest
   else if (a <> '') and (a[1] = '-') then
-    UsageError('unknown option "' + a + '"')
+    UsageError('unknown option "' + a + '"' + Suggestion(a, KnownOptions))
   else
-    UsageError('unknown command "' + a + '": a, x, t, info, list, bench or selftest');
+    UsageError('unknown command "' + a + '": a, x, t, info, list, bench or selftest' +
+      Suggestion(a, KnownCommands));
 
   onlyFiles := False;
   i := 2;
@@ -612,7 +695,7 @@ begin
     else if (Length(a) > 2) and (a[2] in ['m', 'i', 'x', 'D']) and (a[3] = '=') then
       UsageError('"' + a + '": write -' + a[2] + ' VALUE (separate value)')
     else
-      UsageError('unknown option "' + a + '"');
+      UsageError('unknown option "' + a + '"' + Suggestion(a, KnownOptions));
 
     Inc(i);
   end;
