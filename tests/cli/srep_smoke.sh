@@ -226,8 +226,7 @@ mkdir -p "$WORK/extractarea"
 cp "$RUN/text.txt.llyc" "$WORK/extractarea/text.txt.llyc"
 in_dir "$WORK/extractarea" x -q text.txt.llyc
 expect_rc 0 "osrep x default name"
-expect_dir "$WORK/extractarea/text.txt" "osrep x default dest is dir"
-expect_cmp "$RUN/text.txt" "$WORK/extractarea/text.txt/text.txt" "osrep x default content"
+expect_cmp "$RUN/text.txt" "$WORK/extractarea/text.txt" "osrep x default content is a file"
 expect_no_temps "osrep x default"
 
 # --- OSREP empty / binary / repetitive / params / determinism -------------

@@ -729,11 +729,14 @@ an error (exit 1); on `t`, `list` and `info` a usage error.
   `.out` (`foo.bin` -> `foo.bin.out/`). `-o PATH` with one input names the
   exact extraction directory; with several inputs or `--output-dir=DIR`, the
   default base name is placed inside the given directory.
+- One-file containers (0.8.1): when the only entry is a regular file whose
+  name is the container name without its suffix, and `-o` is not given, `x`
+  writes that file itself (next to the container or in `--output-dir`),
+  replacing an existing file only with `-f` and never replacing a folder.
 - Destination policy: without `-f` the destination path must not exist (file
   or directory), or it is refused before decoding. With `-f`:
-  - existing regular file/symlink destination (symlink is refused earlier):
-    the regular file is removed after successful staging and replaced by the
-    extracted directory;
+  - existing file or symlink where a folder would go: refused (0.8.1; a
+    folder never replaces a file);
   - existing destination directory: merge mode, validated by preflight
     (no symlink components, no file/dir type conflict; for v3 symlinks also
     no target path traversing an existing destination symlink); container

@@ -243,7 +243,7 @@ mkdir "$WORK/extractarea"
 cp "$RUN/tree.llyc" "$WORK/extractarea/tree.llyc"
 in_dir "$WORK/extractarea" x tree.llyc
 expect_rc 0 "x default strip"
-expect_stdout_has "tree.llyc -> tree: OK" "x default dest"
+expect_stdout_has "tree.llyc -> tree/: OK" "x default dest"
 expect_dir "$WORK/extractarea/tree" "x creates dir"
 ( cd "$RUN/tree" && find . ! -name link-to-hello -printf '%y %P\n' | sort ) > "$WORK/list-expected"
 ( cd "$WORK/extractarea/tree" && find . -printf '%y %P\n' | sort ) > "$WORK/list-actual"
@@ -301,16 +301,44 @@ expect_stdout_has '"container":true' "x dry-run container"
 expect_absent "$WORK/dry-extract" "x dry-run dest absent"
 expect_no_temps "$WORK" "x dry-run"
 
-# existing regular file destination with -f is replaced by the directory
+# a folder never replaces an existing file, not even with -f
 printf 'plain file\n' > "$WORK/file-dest"
 run x -o "$WORK/file-dest" "$RUN/tree.llyc"
 expect_rc 1 "x file dest no force"
-expect_stderr_has "output already exists" "x file dest message"
+expect_stderr_has "output is a file" "x file dest message"
 expect_file_content "$WORK/file-dest" "plain file" "x file dest untouched"
 run x -f -o "$WORK/file-dest" "$RUN/tree.llyc"
-expect_rc 0 "x file dest force"
-expect_file_content "$WORK/file-dest/hello.txt" "hello" "x file dest replaced with dir"
+expect_rc 1 "x file dest force"
+expect_file_content "$WORK/file-dest" "plain file" "x file dest kept with -f"
 expect_no_temps "$WORK" "x file dest force"
+
+# a container made from one file gives back the file, not a folder
+mkdir "$WORK/one" "$WORK/one/out" "$WORK/one/taken" "$WORK/one/taken/TILIN.tar"
+printf 'single payload\n' > "$WORK/one/TILIN.tar"
+in_dir "$WORK/one" a -q --osrep TILIN.tar
+expect_rc 0 "single a"
+in_dir "$WORK/one" x TILIN.tar.llyc
+expect_rc 1 "single x keeps original"
+expect_stderr_has "output already exists" "single x message"
+in_dir "$WORK/one" x -f TILIN.tar.llyc
+expect_rc 0 "single x force"
+expect_stdout_has "TILIN.tar.llyc -> TILIN.tar: OK" "single x line"
+expect_file_content "$WORK/one/TILIN.tar" "single payload" "single x content"
+rm "$WORK/one/TILIN.tar"
+in_dir "$WORK/one" x TILIN.tar.llyc
+expect_rc 0 "single x"
+expect_file_content "$WORK/one/TILIN.tar" "single payload" "single x is a file"
+in_dir "$WORK/one" x -D out TILIN.tar.llyc
+expect_rc 0 "single x -D"
+expect_file_content "$WORK/one/out/TILIN.tar" "single payload" "single x -D is a file"
+in_dir "$WORK/one" x -f -D taken TILIN.tar.llyc
+expect_rc 1 "single x folder in the way"
+expect_stderr_has "output is a folder" "single x folder message"
+expect_dir "$WORK/one/taken/TILIN.tar" "single x folder kept"
+in_dir "$WORK/one" x -o named TILIN.tar.llyc
+expect_rc 0 "single x -o"
+expect_file_content "$WORK/one/named/TILIN.tar" "single payload" "single x -o stays a folder"
+expect_no_temps "$WORK/one" "single x"
 
 # --max-output enforcement on t and x
 run t --max-output=100 "$RUN/tree.llyc"

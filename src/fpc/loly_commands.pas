@@ -70,6 +70,7 @@ type
     BestDecUs: QWord;
     { Container (.llyc) result details. }
     IsContainer: Boolean;
+    OutputIsFolder: Boolean;
     HasCont: Boolean;
     Cont: TContainer;
     EntryCount: Integer;
@@ -1992,7 +1993,7 @@ begin
 end;
 
 function ClaimContainerOutput(var state: TRunState; const opts: TOptions;
-  const input, dest: string; out errMsg: string): Boolean;
+  const input, dest: string; asFile: Boolean; out errMsg: string): Boolean;
 var
   i, k: Integer;
   key, parent: string;
@@ -2030,11 +2031,16 @@ begin
     if not opts.Force then
       errMsg := 'output already exists (use -f to replace): ' + dest
     else
-      errMsg := 'output exists and is not a directory: ' + dest;
+      errMsg := 'output exists and is a symlink: ' + dest;
     Exit;
   end;
   if EntryIsDirectory(dest) then
   begin
+    if asFile then
+    begin
+      errMsg := 'output is a folder, the file cannot replace it (use -D): ' + dest;
+      Exit;
+    end;
     if not opts.Force then
     begin
       errMsg := 'output already exists (use -f to replace): ' + dest;
@@ -2043,6 +2049,12 @@ begin
   end
   else if EntryExists(dest) then
   begin
+    if not asFile then
+    begin
+      { -f replaces files with files; it never turns a file into a folder }
+      errMsg := 'output is a file, the folder cannot replace it (use -D or -o): ' + dest;
+      Exit;
+    end;
     if not opts.Force then
     begin
       errMsg := 'output already exists (use -f to replace): ' + dest;
@@ -2050,7 +2062,7 @@ begin
     end;
     if not EntryIsRegularNoFollow(dest) then
     begin
-      errMsg := 'output exists and is not a directory or regular file: ' + dest;
+      errMsg := 'output exists and is not a regular file: ' + dest;
       Exit;
     end;
   end;
@@ -4486,8 +4498,8 @@ var
   errMsg, err2, dest, staging, target, streamData, linkErr: string;
   totalSize, outTotal, cUs, cap: QWord;
   files, dirs, symlinks, hardlinks, i, idx, canonIdx: Integer;
-  stagingActive, suppressMeta, applyMeta, created: Boolean;
-  parent: string;
+  stagingActive, suppressMeta, applyMeta, created, singleFile: Boolean;
+  parent, baseName: string;
   e, canon: TContainerEntry;
   fa: TAtomicOut;
   sink: TlolySink;
@@ -4513,11 +4525,6 @@ begin
           ': ' + dest;
         Exit;
       end;
-  if not ClaimContainerOutput(state, opts, input, dest, errMsg) then
-  begin
-    res.ErrorMsg := errMsg;
-    Exit;
-  end;
   if not ReadContainerAtSource(src, cont, errMsg) then
   begin
     res.ErrorMsg := errMsg;
@@ -4527,6 +4534,23 @@ begin
   res.Cont := cont;
   whole := cont;
   cont := SelectEntries(opts, whole);
+  { A container made from one file (NAME.llyc holding just NAME, as written
+    for a single input with a filter or metadata) gives back that file, not a
+    folder around it.  -o keeps naming the output folder. }
+  if (nameInput <> '') and (nameInput <> '-') then
+    baseName := XOutputName(nameInput)
+  else
+    baseName := XOutputName(input);
+  singleFile := (input <> '-') and (not opts.OutputGiven) and
+    (Length(cont.Entries) = 1) and
+    (cont.Entries[0].Kind = CONTAINER_KIND_FILE) and
+    (cont.Entries[0].Name = ExtractFileName(baseName));
+  if not ClaimContainerOutput(state, opts, input, dest, singleFile, errMsg) then
+  begin
+    res.ErrorMsg := errMsg;
+    Exit;
+  end;
+  res.OutputIsFolder := not singleFile;
   CountContainerEntries(cont, files, dirs, symlinks, hardlinks);
   res.EntryCount := Length(cont.Entries);
   res.FileCount := files;
@@ -4867,7 +4891,20 @@ begin
     end;
 
     if StopRequested then HaltIfStopped;
-    if (not EntryExists(dest)) and (not EntryIsSymlinkNoFollow(dest)) then
+    if singleFile then
+    begin
+      if not PublishFile(JoinPath(staging, cont.Entries[0].Name), dest,
+        opts.Force, opts.NoSync, errMsg) then
+      begin
+        res.ErrorMsg := errMsg;
+        Exit;
+      end;
+      RemoveTreeQuiet(staging);
+      UnregisterTempDir(staging);
+      staging := '';
+      stagingActive := False;
+    end
+    else if (not EntryExists(dest)) and (not EntryIsSymlinkNoFollow(dest)) then
     begin
       if applyMeta then
         ApplyDirMetadata(staging, cont, state, input);
@@ -4942,28 +4979,9 @@ begin
     end
     else
     begin
-      if not EntryIsRegularNoFollow(dest) then
-      begin
-        res.ErrorMsg := 'output exists and is not a directory or regular file: ' + dest;
-        Exit;
-      end;
-      RemoveFileQuiet(dest);
-      if EntryExists(dest) or EntryIsSymlinkNoFollow(dest) then
-      begin
-        res.ErrorMsg := 'cannot replace output: ' + dest;
-        Exit;
-      end;
-      if applyMeta then
-        ApplyDirMetadata(staging, cont, state, input);
-      if not MoveDirNoReplace(staging, dest, errMsg) then
-      begin
-        res.ErrorMsg := errMsg;
-        Exit;
-      end;
-      UnregisterTempDir(staging);
-      staging := '';
-      stagingActive := False;
-      if not opts.NoSync then SyncParentOf(dest);
+      { appeared since the check: a folder never replaces a file, even with -f }
+      res.ErrorMsg := 'output exists and is not a folder: ' + dest;
+      Exit;
     end;
     res.Ok := True;
   finally
@@ -6415,7 +6433,9 @@ begin
     case res.Command of
       cmdAdd, cmdExtract:
         begin
-          line := res.FileName + ' -> ' + res.OutputName + ': OK';
+          line := res.FileName + ' -> ' + res.OutputName;
+          if res.OutputIsFolder then line := line + PathDelim;
+          line := line + ': OK';
           if res.DryRun then line := line + ' (dry run)';
           line := line + '  ' + SizesText(res.Command, res.InBytes,
             res.OutBytes, MonoUs - res.StartUs);

@@ -1,6 +1,18 @@
 loly NEWS
 =========
 
+0.8.1 (2026-12-24) — single-file containers, safer -f
+-----------------------------------------------------
+
+* Fixed: `x -f` could delete an existing file and put a folder in its place
+  (for example the original `TILIN.tar` next to `TILIN.tar.llyc`).  A folder
+  now never replaces a file; x stops with an error and leaves it untouched.
+* Changed: a container made from one file (`NAME.llyc` holding just `NAME`, as
+  written for one input with --osrep, --srep or --metadata) is extracted as
+  the file `NAME`, not as `NAME/NAME`.  Also applies to containers made by
+  older versions.  `-o DIR` still extracts into a folder.
+* Changed: the result line shows a trailing separator when x wrote a folder.
+
 0.8.0 (2026-12-24) — solid containers, selective extraction, better ratio
 -------------------------------------------------------------------------
 
