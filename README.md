@@ -13,7 +13,7 @@ a public C/Pascal library.
 📖 **[Documentation is in the wiki](https://github.com/YadeWira/loly/wiki)** — status,
 format notes, benchmarks, compatibility and roadmap.
 
-> **Status: 0.8.1 — work in progress, not finished or guaranteed stable.**
+> **Status: 0.8.2 — work in progress, not finished or guaranteed stable.**
 > Raw `.lly`/`.loly`/`.lolz` v22c4b streams stay unchanged; loly writes `.lly` by default
 > (`.loly` alias) and still reads original `.lolz` streams. Use at your own risk;
 > keep backups and test on copies.
@@ -43,7 +43,9 @@ smaller at the cost of speed; loly 0.6.0 and older cannot read those streams, th
 unpacker can. 0.8.0 adds solid containers (`a --solid`), `x --include/--exclude`, and
 compresses images, PCM audio, music and executables smaller (same stream format, so output
 differs from 0.7.0 but older loly and the original unpacker read it). 0.8.1 extracts
-one-file containers as a file and stops `x -f` from replacing a file with a folder.
+one-file containers as a file and stops `x -f` from replacing a file with a folder. 0.8.2 makes `t`, `x`
+and `a --verify` of --osrep/--srep containers many times faster on large files, encodes
+OSREP on several threads (OSREP 0.1.3) and names the filter on the progress line.
 
 > **0.6.0: with very repetitive data the output of levels 1-3 can be several times
 > larger** than before, because `loly a` now uses several streams for inputs of 16 MiB or
@@ -53,17 +55,17 @@ Details: [`NEWS`](NEWS).
 
 ## Download
 
-Prebuilt binaries are on the [Releases](https://github.com/YadeWira/loly/releases/tag/v0.8.1)
+Prebuilt binaries are on the [Releases](https://github.com/YadeWira/loly/releases/tag/v0.8.2)
 page (same sources for all targets):
 
 | Platform | Full (encode + decode) | Decoder only (decode + inspect) |
 |---|---|---|
-| Linux x86_64 | `loly-0.8.1-linux-x86_64` | `loly-0.8.1-linux-x86_64-decoder` |
-| Windows x86_64 | `loly-0.8.1-windows-x86_64.exe` | `loly-0.8.1-windows-x86_64-decoder.exe` |
-| Linux x86 (32-bit) | — | `loly-0.8.1-linux-x86-decoder` |
-| Windows x86 (32-bit) | — | `loly-0.8.1-windows-x86-decoder.exe` |
+| Linux x86_64 | `loly-0.8.2-linux-x86_64` | `loly-0.8.2-linux-x86_64-decoder` |
+| Windows x86_64 | `loly-0.8.2-windows-x86_64.exe` | `loly-0.8.2-windows-x86_64-decoder.exe` |
+| Linux x86 (32-bit) | — | `loly-0.8.2-linux-x86-decoder` |
+| Windows x86 (32-bit) | — | `loly-0.8.2-windows-x86-decoder.exe` |
 
-Also on the release: `loly-0.8.1-linux.tar.gz`, `loly-0.8.1-windows.zip` (binaries + docs +
+Also on the release: `loly-0.8.2-linux.tar.gz`, `loly-0.8.2-windows.zip` (binaries + docs +
 OSREP license) and `SHA256SUMS`. The Windows x86 decoder runs on Windows XP since 0.5.1
 (0.5.0 and earlier do not load there). Decoder-only builds also extract `.llyc` containers
 (v1/v2/v3, and v4 solid since the next release), read split volumes and decode embedded OSREP v7/v6; they cleanly refuse
@@ -87,7 +89,7 @@ loly a --solid folder              # files share a stream: much smaller for simi
 loly x --include='*.log' folder.llyc   # extract part of a container
 loly a --split=100M big.bin        # split raw stream -> big.bin.lly.001, .002, ...
 loly x big.bin.lly.001 -o big.bin  # auto-read contiguous parts from .001
-loly a --osrep data.bin            # single-entry .llyc with embedded OSREP 0.0.23 (v7/-m6)
+loly a --osrep data.bin            # single-entry .llyc with embedded OSREP 0.1.3 (v7/-m6)
 loly a --osrep=mode=m3,minlen=8,block=64K,digest=on folder  # OSREP v6 mode
 loly a --srep='-m3 -l64' --srep-path=./srep64 folder        # SREP executable
 loly a --srep --srep-path=/opt/srep/libsrep.so folder       # SREP shared library
@@ -120,7 +122,7 @@ loly x - -o - < stream.lly > output.bin
   snapshots: 2.15 MiB per file, 0.27 MiB solid), little gain for unrelated data; off by
   default; needs loly newer than 0.7.0 to read. See
   [`docs/CONTAINER.md`](docs/CONTAINER.md#version-4-solid).
-- **Dedup filters inside containers only:** embedded MIT **OSREP 0.0.23** (`--osrep[=PARAMS]`,
+- **Dedup filters inside containers only:** embedded MIT **OSREP 0.1.3** (`--osrep[=PARAMS]`,
   v7/`-m6` default plus v6 `m0..m5`/`mx`, in-process, full and decoder-only builds) and
   optional external **SREP** executable or shared library (`libsrep.so`/`srep.dll`,
   `srep_run`/`srep_version`) via `--srep[=PARAMS]`, `--srep-path` (driver not bundled,
@@ -176,7 +178,7 @@ tests/run_diff.sh -- tests/decoders/loly.sh   # 112 decoder fixtures vs oracle o
 
 Requirements: FPC 3.2.4 (`tools/toolchain/setup_fpc.sh` installs it from the official
 downloads, without touching a system FPC), GCC (C99), GNU make; no external dynamic libraries — OSREP
-0.0.23 (MIT) is vendored under `contrib/osrep/`. Windows cross builds also need mingw-w64;
+0.1.3 (MIT) is vendored under `contrib/osrep/`. Windows cross builds also need mingw-w64;
 x86 decoder-only builds need 32-bit GCC support. Details: [`docs/PLATFORMS.md`](docs/PLATFORMS.md).
 
 ## Status and verification
@@ -229,7 +231,7 @@ and `.ytp` containers are out of scope.
 ## License and third party
 
 - `loly` code and docs: **MIT** — see [`LICENSE`](LICENSE).
-- Embedded OSREP 0.0.23: **MIT**, vendored in [`contrib/osrep/`](contrib/osrep/) with its
+- Embedded OSREP 0.1.3: **MIT**, vendored in [`contrib/osrep/`](contrib/osrep/) with its
   own `LICENSE`, `VERSION` and attribution.
 - Original lolz binaries and SREP are the property of their authors and are **not**
   redistributed. Reference binaries are used only as an oracle during development.

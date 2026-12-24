@@ -31,8 +31,9 @@ procedure ProgressSetTotal(total: QWord);
 { A unit of `size` bytes within the phase; ProgressEndUnit counts it done. }
 procedure ProgressBeginUnit(size: QWord);
 procedure ProgressEndUnit;
-{ The following reports cover the part lo..hi of the current unit. }
-procedure ProgressRange(lo, hi: Double);
+{ The following reports cover the part lo..hi of the current unit.  A `stage`
+  (the filter at work) is shown after the verb until the next range or phase. }
+procedure ProgressRange(lo, hi: Double; const stage: string = '');
 { Fraction of the current range.  speedBytes is the number of bytes handled so
   far in this phase, or 0 to derive it from the fraction and the total. }
 procedure ProgressSet(frac: Double; speedBytes: QWord = 0);
@@ -79,6 +80,7 @@ type
     Enabled, IsTTY: Boolean;
     FileIndex, TotalFiles: Integer;
     Name, Verb: string;
+    Stage: string;
     Total, Base, UnitSize: QWord;
     Lo, Hi, Frac: Double;
     Bytes: QWord;
@@ -378,6 +380,7 @@ begin
   if S.TotalFiles > 1 then
     prefix := '[' + IntToStr(S.FileIndex) + '/' + IntToStr(S.TotalFiles) + '] ';
   verb := S.Verb;
+  if S.Stage <> '' then verb := verb + ' (' + S.Stage + ')';
   if S.IsTTY then
   begin
     line := ProgressLine(prefix, verb, S.Name, StdErrColumns, pct, speed, left);
@@ -423,6 +426,7 @@ end;
 procedure ProgressPhase(const verb: string; total: QWord);
 begin
   S.Verb := verb;
+  S.Stage := '';
   S.Total := total;
   S.Base := 0;
   S.UnitSize := 0;
@@ -462,10 +466,17 @@ begin
   end;
 end;
 
-procedure ProgressRange(lo, hi: Double);
+procedure ProgressRange(lo, hi: Double; const stage: string);
+var
+  changed: Boolean;
 begin
+  changed := S.Stage <> stage;
   S.Lo := lo;
   S.Hi := hi;
+  S.Stage := stage;
+  { say it at once: an external SREP may report nothing while it runs }
+  if changed and S.Enabled and ((stage <> '') or S.Drawn) then
+    Draw(True, False);
 end;
 
 procedure ProgressSet(frac: Double; speedBytes: QWord);

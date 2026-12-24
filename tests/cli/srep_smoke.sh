@@ -174,14 +174,14 @@ expect_rc 0 "osrep info"
 expect_stdout_has "format: loly container (version 2)" "osrep info version"
 expect_stdout_has "filter: osrep" "osrep info filter"
 expect_stdout_has "filter_params: minlen=512,align=16,block=8388608,digest=off" "osrep info default params"
-expect_stdout_has "filter_version: OSREP 0.0.23" "osrep info version metadata"
+expect_stdout_has "filter_version: OSREP 0.1.3" "osrep info version metadata"
 
 run list --json "$RUN/text.txt.llyc"
 expect_rc 0 "osrep list json"
 json_check "$OUT" "osrep list json"
 expect_stdout_has '"container_version":2' "osrep list json version"
 expect_stdout_has '"filter":"osrep"' "osrep list json filter"
-expect_stdout_has '"filter_version":"OSREP 0.0.23"' "osrep list json filter version"
+expect_stdout_has '"filter_version":"OSREP 0.1.3"' "osrep list json filter version"
 expect_stdout_has '"filter_params":"minlen=512,align=16,block=8388608,digest=off"' "osrep list json filter params"
 expect_stdout_has '"sha256":"'"$HELLO_SHA"'"' "osrep list json sha"
 expect_stdout_has '"filter":"osrep","filter_params":"minlen=512' "osrep list json entry filter"
@@ -263,6 +263,17 @@ in_dir "$RUN" a -q --osrep --threads=1 rep.bin -o det1.llyc
 in_dir "$RUN" a -q --osrep --threads=1 rep.bin -o det2.llyc
 expect_cmp "$RUN/det1.llyc" "$RUN/det2.llyc" "osrep deterministic container"
 
+# A filtered stream of several MiB (nothing to dedup): verify and extraction
+# collect it in memory over many writes.
+seq 1 700000 > "$RUN/big.txt"
+in_dir "$RUN" a -q --level=1 --osrep big.txt -o big.llyc
+expect_rc 0 "osrep big a"
+run t "$RUN/big.llyc"
+expect_rc 0 "osrep big t"
+run x -q -o "$WORK/out-big" "$RUN/big.llyc"
+expect_rc 0 "osrep big x"
+expect_cmp "$RUN/big.txt" "$WORK/out-big/big.txt" "osrep big content"
+
 # --- OSREP v6 modes (-m0..-m5/-mx), m6 mode key and v6 parameters ---------
 in_dir "$RUN" a -q --osrep=mode=m6 --threads=1 rep.bin -o mode6.llyc
 expect_rc 0 "osrep mode=m6 a"
@@ -281,7 +292,7 @@ for m in m0 m1 m2 m3 m4 m5 mx; do
   expect_stdout_has "rep.bin  [osrep]" "osrep v6 list entry $m"
   run info "$RUN/v6-$m.llyc"
   expect_rc 0 "osrep v6 info $m"
-  expect_stdout_has "filter_version: OSREP 0.0.23" "osrep v6 version $m"
+  expect_stdout_has "filter_version: OSREP 0.1.3" "osrep v6 version $m"
   canonical_m="$m"
   if [ "$m" = "mx" ]; then canonical_m="m5"; fi
   expect_stdout_has "filter_params: mode=$canonical_m,minlen=4,block=8388608,digest=on,stride=1,chain=16,threads=0,seed=0,dup=" "osrep v6 canonical params $m"
@@ -410,7 +421,7 @@ json_check "$OUT" "osrep tree dry-run json"
 expect_stdout_has '"dry_run":true' "osrep tree dry-run flag"
 expect_stdout_has '"container":true' "osrep tree dry-run container"
 expect_stdout_has '"filter":"osrep"' "osrep tree dry-run filter"
-expect_stdout_has '"filter_version":"OSREP 0.0.23"' "osrep tree dry-run filter version"
+expect_stdout_has '"filter_version":"OSREP 0.1.3"' "osrep tree dry-run filter version"
 expect_absent "$RUN/dry.llyc" "osrep tree dry-run no output"
 expect_no_temps "osrep tree dry-run"
 in_dir "$RUN" a --osrep tree

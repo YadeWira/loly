@@ -41,6 +41,10 @@ function DefaultEncoderOptions: TEncoderOptions;
 function SeedFromNumber(N: QWord): TBytes;
 procedure EncodeToStream(InStream, OutStream: TStream;
   const Opt: TEncoderOptions; const Meta: TBytes = nil);
+{ the threads the -m6 finder uses for Opt.Threads = Threads: 0 is one per
+  CPU up to 8, at most 64, and 1 if the program has no thread support (on
+  Unix, without cthreads).  A small input uses fewer. }
+function OsrepLrThreadCount(Threads: LongInt): LongInt;
 
 implementation
 
@@ -525,6 +529,11 @@ begin
   Literals := Buf.Finish;
 end;
 
+{ TThread.ProcessorCount is 1 on Linux and macOS with FPC 3.2.2 }
+{$ifdef darwin}
+function CSysconf(Name: LongInt): PtrInt; cdecl; external 'c' name 'sysconf';
+{$endif}
+
 function OsrepCpuCount: LongInt;
 {$ifdef linux}
 var
@@ -553,11 +562,54 @@ begin
 end;
 {$else}
 begin
+  {$ifdef darwin}
+  Result := CSysconf(58);   { _SC_NPROCESSORS_ONLN }
+  {$else}
   Result := TThread.ProcessorCount;
+  {$endif}
   if Result < 1 then
     Result := 1;
 end;
 {$endif}
+
+{ without cthreads a Unix program ends with run-time error 232 when it
+  starts a thread: a program that embeds the encoder has to fall back }
+function HasThreads: Boolean;
+{$ifdef OSREP_NO_THREADS}
+{ for builds where RTL threads do not work: an FPC program linked with a
+  static glibc crashes in them }
+begin
+  Result := False;
+end;
+{$else}
+{$ifdef unix}
+var
+  TM: TThreadManager;
+begin
+  { only a real thread manager has this hook }
+  Result := GetThreadManager(TM) and Assigned(TM.InitManager);
+end;
+{$else}
+begin
+  Result := True;
+end;
+{$endif}
+{$endif}
+
+function OsrepLrThreadCount(Threads: LongInt): LongInt;
+begin
+  Result := Threads;
+  if Result <= 0 then
+  begin
+    Result := OsrepCpuCount;
+    if Result > 8 then
+      Result := 8;
+  end;
+  if Result > 64 then
+    Result := 64;
+  if (Result > 1) and not HasThreads then
+    Result := 1;
+end;
 
 function MatchLength(const Data: TBytes; A, B, MaxLen: SizeInt): SizeInt;
 var
@@ -793,7 +845,7 @@ begin
         @Prev[0], @Matches[0], SizeUInt(Length(Matches)));
       if Count = High(SizeUInt) then
         raise EOsrepError.Create(2, 'match finder capacity is too small');
-      SetLength(Matches, SizeInt(Count));
+      SetLength(Matches, MemLen(Count));
     end;
 {$endif}
   end;
@@ -912,7 +964,7 @@ begin
   try
     PLrCollect(Ctx)^.Stream.Position := Int64(Pos);
     if Len > 0 then
-      PLrCollect(Ctx)^.Stream.ReadBuffer(Buf^, Len);
+      StreamReadAll(PLrCollect(Ctx)^.Stream, Buf, Len);
     Result := 0;
   except
     Result := 1;
@@ -970,7 +1022,7 @@ begin
     begin
       Need := Len div Step + 1;
       if QWord(Length(M)) < Need then
-        SetLength(M, SizeInt(Need));
+        SetLength(M, MemLen(Need));
       MCount := OsrepLrIndex(Data, Len, Win, Step, @M[0]);
     end
     else
@@ -1074,7 +1126,7 @@ var
       else
       begin
         if QWord(Length(Job.Own)) < Job.Len then
-          SetLength(Job.Own, SizeInt(Piece + Win));
+          SetLength(Job.Own, MemLen(Piece + Win));
         InStream.Position := Int64(Job.Lo);
         InStream.ReadBuffer(Job.Own[0], SizeInt(Job.Len));
         Job.Data := @Job.Own[0];
@@ -1205,12 +1257,12 @@ begin
   { native buckets: 6 u32 (16-bit tags, osrep_lr.c); the reference keeps
     two u32 per entry }
 {$ifndef OSREP_NO_NATIVE}
-  SetLength(Table, SizeInt((QWord(1) shl TBits) * 6));
+  SetLength(Table, MemLen((QWord(1) shl TBits) * 6));
 {$else}
-  SetLength(Table, SizeInt((QWord(1) shl TBits) * 8));
+  SetLength(Table, MemLen((QWord(1) shl TBits) * 8));
 {$endif}
   FillChar(Table[0], Length(Table) * SizeOf(LongWord), 0);
-  SetLength(Filter, SizeInt((QWord(1) shl FBits) div 8));
+  SetLength(Filter, MemLen((QWord(1) shl FBits) div 8));
   FillChar(Filter[0], Length(Filter), 0);
   Coll.Stream := InStream;
   Coll.Matches := nil;
@@ -1231,12 +1283,17 @@ begin
     Params.Mem := PByte(TCustomMemoryStream(InStream).Memory)
   else
   begin
-    { 32 MiB; with small windows there are many more candidates, spread
-      over the file, and 64 MiB saves reads (silesia -l64: 11.8 s against
-      9.1 s, the index already takes 128 MiB there) }
+    { the shorter the matches, the more candidates, spread over the file,
+      and the more a small buffer reads again.  Bytes read on silesia
+      (211 MB) with 8 / 32 / 64 MiB: -l64 42 / 10 / 2.3 GB, -l128 11 / 3 /
+      1.2 GB, -l512 1.1 / 0.93 / 0.87 GB.  So 8 MiB from -l512, where it
+      saves 24 MiB of memory and the time is the same (also with a cold
+      cache and 300 MiB of memory for a 1 GB input, measured 2026-12-22) }
     BufCap := 32 shl 20;
     if Win < 64 then
-      BufCap := 64 shl 20;
+      BufCap := 64 shl 20
+    else if Win >= 256 then
+      BufCap := 8 shl 20;   { -l512 (the default) and longer }
     { tests force a tiny buffer to run every refill path on small inputs }
     if GetEnvironmentVariable('OSREP_LR_BUF') <> '' then
       BufCap := StrToQWordDef(GetEnvironmentVariable('OSREP_LR_BUF'), BufCap)
@@ -1245,21 +1302,21 @@ begin
     if BufCap = 0 then
     begin
       { an input no larger than the buffer is cheaper to hold whole }
-      SetLength(Buf, SizeInt(InSize));
+      SetLength(Buf, MemLen(InSize));
       InStream.Position := 0;
-      InStream.ReadBuffer(Buf[0], SizeInt(InSize));
+      StreamReadAll(InStream, @Buf[0], InSize);
       Params.Mem := @Buf[0];
     end
     else
     begin
       if BufCap < 8 * (QWord(Win) + 1) then
         BufCap := 8 * (QWord(Win) + 1);
-      SetLength(Buf, SizeInt(BufCap));
+      SetLength(Buf, MemLen(BufCap));
       Params.Buf := @Buf[0];
       Params.BufCap := BufCap;
     end;
   end;
-  SetLength(State, SizeInt(OsrepLrStateSize));
+  SetLength(State, MemLen(OsrepLrStateSize));
   R := OsrepLrBegin(@State[0], @Params);
   if R < 0 then
     raise EOsrepError.Create(2, '-m6: long-range finder failed (' +
@@ -1280,19 +1337,6 @@ begin
     T := LongInt(NPieces);
   if T < 1 then
     T := 1;
-  for S := 0 to 1 do
-  begin
-    SetLength(Jobs[S], T);
-    for J := 0 to T - 1 do
-    begin
-      Jobs[S][J] := TLrJob.Create;
-      Jobs[S][J].Win := Win;
-      Jobs[S][J].Step := Step;
-      Jobs[S][J].FBits := FBits;
-      Jobs[S][J].Filter := @Filter[0];
-    end;
-    Started[S] := 0;
-  end;
   Pool := nil;
   try
     if T > 1 then
@@ -1307,7 +1351,30 @@ begin
         Pool[J].Done := RTLEventCreate;
         Pool[J].Thread := BeginThread(@LrWorkerFunc, Pointer(Pool[J]));
         if Pool[J].Thread = TThreadID(0) then
-          raise EOsrepError.Create(2, '-m6: cannot start a thread');
+        begin
+          { go on with the ones that did start (none: this thread) }
+          RTLEventDestroy(Pool[J].Go);
+          RTLEventDestroy(Pool[J].Done);
+          Pool[J].Free;
+          SetLength(Pool, J);
+          Break;
+        end;
+      end;
+      T := Length(Pool);
+      if T < 1 then
+        T := 1;
+    end;
+    for S := 0 to 1 do
+    begin
+      Started[S] := 0;
+      SetLength(Jobs[S], T);
+      for J := 0 to T - 1 do
+      begin
+        Jobs[S][J] := TLrJob.Create;
+        Jobs[S][J].Win := Win;
+        Jobs[S][J].Step := Step;
+        Jobs[S][J].FBits := FBits;
+        Jobs[S][J].Filter := @Filter[0];
       end;
     end;
     Phase := 1;
@@ -1338,11 +1405,11 @@ begin
         Jobs[S][J].Free;
   end;
 {$else}
-  SetLength(All, SizeInt(InSize));
+  SetLength(All, MemLen(InSize));
   InStream.Position := 0;
-  InStream.ReadBuffer(All[0], SizeInt(InSize));
+  StreamReadAll(InStream, @All[0], InSize);
   Need := InSize div MinLen + 16;
-  SetLength(Coll.Matches, SizeInt(Need));
+  SetLength(Coll.Matches, MemLen(Need));
   Count := OsrepLrFind(@All[0], InSize, MinLen, Win, Step, Align,
     @Table[0], TBits, @Filter[0], FBits, @Coll.Matches[0], SizeUInt(Need));
   if Count = High(SizeUInt) then
@@ -1394,17 +1461,7 @@ begin
     Step := Opt.Stride;
 
   { threads for the finder's hashes: -t, or as many as the CPUs, up to 8 }
-  LrThreads := Opt.Threads;
-  if LrThreads <= 0 then
-  begin
-    LrThreads := OsrepCpuCount;
-    if LrThreads > 8 then
-      LrThreads := 8;
-  end;
-  if LrThreads < 1 then
-    LrThreads := 1;
-  if LrThreads > 64 then
-    LrThreads := 64;
+  LrThreads := OsrepLrThreadCount(Opt.Threads);
   OsrepCheckCancel;
   BlockDone := 0;
   if InSize = 0 then
@@ -1458,16 +1515,16 @@ begin
   Tab := TabBuf.Finish;
   TableSize := QWord(Length(Tab));
   PutU32LE(Tab, SizeInt(TableSize) - 4, Crc32C(Tab, 0, SizeInt(TableSize) - 4));
-  OutStream.WriteBuffer(Tab[0], Length(Tab));
+  StreamWriteAll(OutStream, @Tab[0], QWord(Length(Tab)));
   Tab := nil;
 
   InStream.Position := 0;
   if BlockCountQ > 0 then
   begin
     if BSize > InSize then
-      SetLength(Block, SizeInt(InSize))
+      SetLength(Block, MemLen(InSize))
     else
-      SetLength(Block, SizeInt(BSize));
+      SetLength(Block, MemLen(BSize));
     SetLength(LitBuf, Length(Block));
   end;
   BlocksCrc := 0;
@@ -1531,7 +1588,7 @@ begin
     if Length(Digest) > 0 then
       OutStream.WriteBuffer(Digest[0], Length(Digest));
     if LitLen > 0 then
-      OutStream.WriteBuffer(LitBuf[0], LitLen);
+      StreamWriteAll(OutStream, @LitBuf[0], QWord(LitLen));
     PutU32LE(CrcBytes, 0, Crc);
     BlocksCrc := Crc32CUpdate(BlocksCrc, CrcBytes[0], 4);
     if Opt.Progress <> nil then
@@ -1679,6 +1736,8 @@ begin
     thread creation }
   if (BlockCountQ <= 1) or (InSize < BSize) then
     ThreadCount := 1;
+  if (ThreadCount > 1) and not HasThreads then
+    ThreadCount := 1;
   JobOpt := Opt;
   JobOpt.BlockSize := BSize;
   DoneBytes := 0;
@@ -1696,7 +1755,7 @@ begin
       BlockLenQ := BSize;
       if BlockStartQ + BlockLenQ > InSize then
         BlockLenQ := InSize - BlockStartQ;
-      SetLength(Data, SizeInt(BlockLenQ));
+      SetLength(Data, MemLen(BlockLenQ));
       if BlockLenQ > 0 then
         InStream.ReadBuffer(Data[0], SizeInt(BlockLenQ));
       Jobs[J] := TEncodeJob.Create;
@@ -1743,7 +1802,8 @@ begin
       PutU32LE(BlockHdr, 12, Jobs[J].BlockCrc);
       OutStream.WriteBuffer(BlockHdr[0], Length(BlockHdr));
       if Length(Jobs[J].Payload) > 0 then
-        OutStream.WriteBuffer(Jobs[J].Payload[0], Length(Jobs[J].Payload));
+        StreamWriteAll(OutStream, @Jobs[J].Payload[0],
+          QWord(Length(Jobs[J].Payload)));
       Inc(Written, QWord(Length(BlockHdr)) + QWord(Length(Jobs[J].Payload)));
 
       PutU32LE(CrcBytes, 0, Jobs[J].BlockCrc);
@@ -1765,7 +1825,7 @@ begin
     if QWord(Length(Meta)) > High(LongWord) then
       raise EOsrepError.Create(2, 'dup meta is too large');
     MetaOffset := Written;
-    OutStream.WriteBuffer(Meta[0], Length(Meta));
+    StreamWriteAll(OutStream, @Meta[0], QWord(Length(Meta)));
   end
   else
     MetaOffset := 0;

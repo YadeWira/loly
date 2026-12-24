@@ -339,12 +339,14 @@ begin
 end;
 
 function SinkWriteCb(user_data: Pointer; data: PByte; len: csize_t): cint; cdecl;
+const
+  MEM_SINK_FIRST = 1 shl 20;
 var
   st: PSinkState;
   tmpBuf: array[0..4095] of Byte;
   done, chunk, got: csize_t;
   k: Integer;
-  oldLen: SizeInt;
+  newLen, oldLen: SizeInt;
   errMsg: string;
   off: SizeInt;
 begin
@@ -438,14 +440,28 @@ begin
           st^.ErrMsg := 'decoded output exceeds maximum size';
           Exit(cint(LOLY_ERR_FILE));
         end;
-        if QWord(len) > QWord(High(SizeInt)) - QWord(Length(st^.MemOut)) then
+        if QWord(len) > QWord(High(SizeInt)) - st^.OutCount then
         begin
           st^.ErrMsg := 'decoded output is too large for this build';
           Exit(cint(LOLY_ERR_FILE));
         end;
-        oldLen := Length(st^.MemOut);
-        SetLength(st^.MemOut, oldLen + SizeInt(len));
-        Move(data^, st^.MemOut[oldLen + 1], SizeInt(len));
+        { MemOut is grown by doubling: the FPC heap moves a large block on
+          every SetLength, so growing it write by write is quadratic.  The
+          caller trims it to OutCount. }
+        oldLen := SizeInt(st^.OutCount);
+        if oldLen + SizeInt(len) > Length(st^.MemOut) then
+        begin
+          newLen := oldLen + SizeInt(len);
+          if (Length(st^.MemOut) <= High(SizeInt) div 2) and
+             (newLen < Length(st^.MemOut) * 2) then
+            newLen := Length(st^.MemOut) * 2;
+          if newLen < MEM_SINK_FIRST then newLen := MEM_SINK_FIRST;
+          if (st^.MemCap <> 0) and (QWord(newLen) > st^.MemCap) then
+            newLen := SizeInt(st^.MemCap);
+          SetLength(st^.MemOut, newLen);
+        end;
+        if len > 0 then
+          Move(data^, st^.MemOut[oldLen + 1], SizeInt(len));
         Inc(st^.OutCount, QWord(len));
         if st^.HashEnabled then
           Sha256Update(st^.HashCtx, data, QWord(len));
@@ -1422,8 +1438,10 @@ begin
   InitStats(stats);
   InitError(cerr);
   stC := loly_decode(@inp, @sink, @decOpts, @stats, @cerr);
-  decoded := st.MemOut;
   outCount := st.OutCount;
+  SetLength(st.MemOut, SizeInt(outCount));
+  decoded := st.MemOut;
+  st.MemOut := '';
   if stC = LOLY_OK then
   begin
     errMsg := '';
@@ -1470,7 +1488,7 @@ begin
       ' B, sink got ' + IntToStr(outCount) + ' B';
     Exit;
   end;
-  ProgressRange(0.7, 0.9);
+  ProgressRange(0.7, 0.9, UpperCase(FilterName(filter.Kind)));
   t0 := MonoUs;
   if not ApplyFilterInverseEx(filter, filtered, srepPath, e.Size,
     @FilterProgressCb, nil, output, filterErr) then
@@ -1501,6 +1519,17 @@ begin
     Exit;
   end;
   Result := True;
+end;
+
+{ --threads for the OSREP filter: without it, auto (0).  Unlike the codec's
+  streams, OSREP threads do not change the output, so levels 4-5 and --solid
+  use them too. }
+function FilterThreads(const opts: TOptions): LongInt;
+begin
+  if opts.ThreadsGiven then
+    Result := opts.Threads
+  else
+    Result := 0;
 end;
 
 procedure FillContainerOptions(const opts: TOptions;
@@ -1742,7 +1771,7 @@ begin
           Exit;
         end;
         data := '';
-        ProgressRange(0.7, 0.9);
+        ProgressRange(0.7, 0.9, UpperCase(FilterName(filter.Kind)));
         if not ApplyFilterInverseEx(filter, filtered, opts.SrepPath, raw,
           @FilterProgressCb, nil, output, err2) then
         begin
@@ -3182,16 +3211,18 @@ var
           Exit;
         end;
         e.Sha256 := digest;
-        ProgressRange(0.05, 0.35);
+        ProgressRange(0.05, 0.35, UpperCase(FilterName(filterInfo.Kind)));
         t0 := MonoUs;
         if not ApplyFilterForwardEx(filterInfo, origData, srepResolved,
-          @FilterProgressCb, nil, filteredData, err2) then
+          FilterThreads(opts), @FilterProgressCb, nil, filteredData, err2) then
         begin
           failMsg := 'entry "' + rel + '": filter failed: ' + err2;
           if StopRequested then HaltIfStopped;
           Exit;
         end;
         Inc(res.CodecUs, MonoUs - t0);
+        { the codec only reads the filtered stream }
+        origData := '';
       end;
 
       if opts.DryRun then
@@ -3443,10 +3474,10 @@ var
         end;
         if filterInfo.Kind <> FILTER_NONE then
         begin
-          ProgressRange(0.05, 0.35);
+          ProgressRange(0.05, 0.35, UpperCase(FilterName(filterInfo.Kind)));
           t0 := MonoUs;
           if not ApplyFilterForwardEx(filterInfo, buf, srepResolved,
-            @FilterProgressCb, nil, filtered, err2) then
+            FilterThreads(opts), @FilterProgressCb, nil, filtered, err2) then
           begin
             failMsg := what + ': filter failed: ' + err2;
             if StopRequested then HaltIfStopped;
@@ -6859,7 +6890,7 @@ var
   procedure FilterChecks;
   var
     f: TFilterInfo;
-    canon, err, inp, filt, outp: string;
+    canon, err, inp, filt, filtN, outp: string;
     cap: QWord;
     okAll: Boolean;
     k: Integer;
@@ -6869,7 +6900,7 @@ var
       (FilterName(FILTER_OSREP) = 'osrep') and
       (FilterName(FILTER_SREP) = 'srep'), 'filter names');
     Check('osrep version text',
-      (OsrepVersionString = 'OSREP 0.0.23'), OsrepVersionString);
+      (OsrepVersionString = 'OSREP 0.1.3'), OsrepVersionString);
 
     Check('osrep default filter', MakeOsrepFilter('', False, f, err) and
       (f.Kind = FILTER_OSREP) and
@@ -6921,6 +6952,40 @@ var
       err := '';
       okAll := ApplyFilterInverse(f, filt, '', 0, outp, err);
       Check('osrep empty inverse', okAll and (outp = ''), err);
+    end;
+
+    { 3 MiB, several 256 KiB finder pieces: threads must not change bytes }
+    SetLength(inp, 3 * 1024 * 1024);
+    for k := 1 to Length(inp) do
+      inp[k] := AnsiChar(((k mod 700001) * 7 + (k mod 700001) shr 9) and 255);
+    for k := 0 to 1 do
+    begin
+      if k = 0 then
+        f.Params := 'minlen=512,align=16,block=8388608,digest=off'
+      else if not MakeOsrepFilter('mode=m3,block=64K', True, f, err) then
+        f.Params := '';
+      err := '';
+      okAll := ApplyFilterForwardEx(f, inp, '', 1, nil, nil, filt, err) and
+        ApplyFilterForwardEx(f, inp, '', 4, nil, nil, filtN, err) and
+        (filt = filtN) and (Length(filt) < Length(inp)) and
+        ApplyFilterInverse(f, filt, '', QWord(Length(inp)), outp, err) and
+        (outp = inp);
+      if k = 0 then
+        Check('osrep m6 threads 1 = 4', okAll, err)
+      else
+        Check('osrep v6 threads 1 = 4', okAll, err);
+      { the same stream marked as a later format: the error says so }
+      if okAll then
+      begin
+        filt[4] := '8';
+        err := '';
+        okAll := not ApplyFilterInverse(f, filt, '', QWord(Length(inp)),
+          outp, err) and (Pos('newer OSREP', err) > 0);
+        if k = 0 then
+          Check('osrep m6 newer stream', okAll, err)
+        else
+          Check('osrep v6 newer stream', okAll, err);
+      end;
     end;
   end;
 

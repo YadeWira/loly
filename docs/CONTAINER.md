@@ -488,7 +488,7 @@ mixed (a v1 header must carry `LLYCEOF1`, v2 `LLYCEOF2`, v3 `LLYCEOF3`).
 
 Filters are opt-in on creation only:
 
-- `--osrep[=PARAMS]` / `--osrep:PARAMS` selects embedded OSREP 0.0.23 (MIT,
+- `--osrep[=PARAMS]` / `--osrep:PARAMS` selects embedded OSREP 0.1.3 (MIT,
   in-process): default `mode=m6` (`.osr` v7) with canonical parameters
   `minlen=512,align=16,block=8388608,digest=off`; `mode=m0..m5`/`mx` selects
   the v6 methods with canonical parameters

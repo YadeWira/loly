@@ -1,7 +1,7 @@
 {
   loly_filter -- optional dedup filter layer for .llyc containers (WP40).
 
-  OSREP (MIT, OSREP 0.0.23) is embedded in-process using the vendored
+  OSREP (MIT, OSREP 0.1.3) is embedded in-process using the vendored
   contrib/osrep units (osrep_m6, format v7 / -m6, memory to memory).
   SREP (proprietary) is an optional external driver (srep64/srep/.exe) run
   through temporary files in a private temp directory; no SREP code or
@@ -71,9 +71,12 @@ function ApplyFilterInverse(const filter: TFilterInfo; const input: string;
   srepPath: string; expectedSize: QWord; out output: string;
   out errMsg: string): Boolean;
 
+{ OsrepThreads: threads of the embedded OSREP encoder, 0 = one per CPU up to
+  8 (OSREP's own rule), at most 64; the filtered stream is the same for any
+  value.  A v6 "threads=N" parameter other than 0 takes precedence. }
 function ApplyFilterForwardEx(const filter: TFilterInfo; const input: string;
-  srepPath: string; Progress: TFilterProgressProc; User: Pointer;
-  out output: string; out errMsg: string): Boolean;
+  srepPath: string; OsrepThreads: LongInt; Progress: TFilterProgressProc;
+  User: Pointer; out output: string; out errMsg: string): Boolean;
 function ApplyFilterInverseEx(const filter: TFilterInfo; const input: string;
   srepPath: string; expectedSize: QWord; Progress: TFilterProgressProc;
   User: Pointer; out output: string; out errMsg: string): Boolean;
@@ -1751,6 +1754,20 @@ begin
   Result := True;
 end;
 
+function OsrepNewerText: string;
+begin
+  Result := 'the OSREP stream was written by a newer OSREP than the ' +
+    'embedded ' + OsrepVersionString + ' (use a newer loly)';
+end;
+
+{ A later .osr format: magic OSR8/OSR9, or a higher version byte. }
+function IsNewerOsrepStream(const input: string): Boolean;
+begin
+  Result := (Length(input) >= 5) and (Copy(input, 1, 3) = 'OSR') and
+    ((input[4] in ['8', '9']) or
+     ((input[4] in ['6', '7']) and (Ord(input[5]) > Ord(input[4]) - Ord('0'))));
+end;
+
 function OsrepDecodeBytes(const input: string; expectedSize: QWord;
   out output: string; out errMsg: string): Boolean;
 var
@@ -1771,9 +1788,14 @@ begin
   r := OsrepM6OrigSize(srcPtr, srcLen, orig);
   if r <> OSREP_M6_OK then
   begin
-    errMsg := 'OSREP stream is invalid: ' + OsrepM6ErrorText(r);
-    if OsrepM6LastError <> '' then
-      errMsg := errMsg + ' (' + OsrepM6LastError + ')';
+    if (r = OSREP_M6_E_VERSION) and IsNewerOsrepStream(input) then
+      errMsg := OsrepNewerText
+    else
+    begin
+      errMsg := 'OSREP stream is invalid: ' + OsrepM6ErrorText(r);
+      if OsrepM6LastError <> '' then
+        errMsg := errMsg + ' (' + OsrepM6LastError + ')';
+    end;
     Exit;
   end;
   if orig <> expectedSize then
@@ -1845,12 +1867,13 @@ begin
   Result := 0;
 end;
 
-function ToOsrepM6Params(const P: TOsrepParams): TOsrepM6Params;
+function ToOsrepM6Params(const P: TOsrepParams;
+  Threads: LongInt): TOsrepM6Params;
 begin
   Result.MinLen := P.MinLen;
   Result.Align := P.Align;
   Result.BlockSize := P.BlockSize;
-  Result.Threads := 1;
+  Result.Threads := Threads;
   Result.Digest := P.Digest;
 end;
 
@@ -2052,6 +2075,12 @@ begin
         Move(Data[0], PAnsiChar(output)^, Length(Data));
       Result := True;
     except
+      on E: EOsrepVersionError do
+      begin
+        errMsg := OsrepNewerText;
+        output := '';
+        Result := False;
+      end;
       on E: Exception do
       begin
         errMsg := 'OSREP decode failed: ' + E.Message;
@@ -2125,8 +2154,8 @@ begin
 end;
 
 function ApplyFilterForwardEx(const filter: TFilterInfo; const input: string;
-  srepPath: string; Progress: TFilterProgressProc; User: Pointer;
-  out output: string; out errMsg: string): Boolean;
+  srepPath: string; OsrepThreads: LongInt; Progress: TFilterProgressProc;
+  User: Pointer; out output: string; out errMsg: string): Boolean;
 var
   P: TOsrepParams;
   M6: TOsrepM6Params;
@@ -2151,16 +2180,20 @@ begin
           errMsg := 'invalid OSREP parameters: ' + errMsg;
           Exit;
         end;
+        if OsrepThreads < 0 then OsrepThreads := 0;
+        if OsrepThreads > 64 then OsrepThreads := 64;
         OsrepHooksInstall(ctx, Progress, User);
         try
           if P.Mode = 6 then
           begin
-            M6 := ToOsrepM6Params(P);
+            M6 := ToOsrepM6Params(P, OsrepThreads);
             if Assigned(Progress) then Progress(User, 1, 3, 0, inLen);
             Result := OsrepEncodeBytes(input, M6, output, errMsg);
           end
           else
           begin
+            { the stored params keep "threads=0"; only this run changes }
+            if P.Threads = 0 then P.Threads := OsrepThreads;
             if Assigned(Progress) then Progress(User, 1, 1, 0, inLen);
             Result := OsrepEncodeV6Bytes(input, P, output, errMsg);
             if Result and Assigned(Progress) then
@@ -2190,7 +2223,8 @@ end;
 function ApplyFilterForward(const filter: TFilterInfo; const input: string;
   srepPath: string; out output: string; out errMsg: string): Boolean;
 begin
-  Result := ApplyFilterForwardEx(filter, input, srepPath, nil, nil, output, errMsg);
+  Result := ApplyFilterForwardEx(filter, input, srepPath, 0, nil, nil, output,
+    errMsg);
 end;
 
 function ApplyFilterInverseEx(const filter: TFilterInfo; const input: string;
@@ -2294,7 +2328,7 @@ begin
             errMsg := 'container entry is too large for the OSREP filter';
             Exit;
           end;
-          M6 := ToOsrepM6Params(P);
+          M6 := ToOsrepM6Params(P, 1);
           cap := OsrepM6Bound(origSize, M6);
           if cap = 0 then cap := 1;
         end

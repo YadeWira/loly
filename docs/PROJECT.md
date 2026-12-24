@@ -10,7 +10,7 @@ Decisions (Wira, 2026-12-20):
   repo; they remain in `/mnt/IA_LAB/agentes/loly/ref` (and the user's archive).
 - Languages: **FreePascal + C**. FreePascal is the main/safety layer (CLI, parsing, bounds
   checks, memory ownership); C is for the speed-critical codec hot paths (and asm later if
-  needed). No external dynamic libraries; OSREP 0.0.23 (MIT) is vendored under
+  needed). No external dynamic libraries; OSREP 0.1.3 (MIT) is vendored under
   `contrib/osrep/` and linked in-process. Optional external SREP is not bundled and is
   only invoked when a filter explicitly requests it.
 - Working copy of reference material: `/mnt/IA_LAB/agentes/loly/ref/`

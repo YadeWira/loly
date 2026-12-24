@@ -209,7 +209,7 @@ SLX64_STUB_O   := $(SLX64_BUILD)/static_stub.o
 SLX64_CFLAGS   := -std=c99 -O3 -g -DNDEBUG $(C_WARN) \
                   -fno-strict-aliasing -fstack-protector-strong \
                   -D_FORTIFY_SOURCE=2 -fno-pie $(REPRO_CFLAGS) -Isrc/c
-SLX64_FPCFLAGS := -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa -Xs \
+SLX64_FPCFLAGS := -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa -Xs -dOSREP_NO_THREADS \
                   -Fu$(FPC_SRC) -Fu$(OSREP_DIR) -FU$(SLX64_UNIT_DIR) \
                   -FE$(SLX64_BUILD)
 
@@ -224,7 +224,7 @@ SLX64D_CFLAGS   := -std=c99 -O3 -g -DNDEBUG -DLOLY_DECODER_ONLY $(C_WARN) \
                    -fno-strict-aliasing -fstack-protector-strong \
                    -D_FORTIFY_SOURCE=2 -fno-pie $(REPRO_CFLAGS) -Isrc/c
 SLX64D_FPCFLAGS := -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa -Xs \
-                   -dLOLY_DECODER_ONLY \
+                   -dLOLY_DECODER_ONLY -dOSREP_NO_THREADS \
                    -Fu$(FPC_SRC) -Fu$(OSREP_DIR) -FU$(SLX64D_UNIT_DIR) \
                    -FE$(SLX64D_BUILD)
 
@@ -243,7 +243,7 @@ SX86_CFLAGS   := -m32 -std=c99 -O3 -g -DNDEBUG -DLOLY_DECODER_ONLY $(C_WARN) \
                  -fno-strict-aliasing -fstack-protector-strong \
                  -D_FORTIFY_SOURCE=2 -fno-pie $(REPRO_CFLAGS) -Isrc/c
 SX86_FPCFLAGS := -n -Tlinux -Pi386 -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa -Xs \
-                 -dLOLY_DECODER_ONLY -Fu$(X86_LINUX_RTL) -Fu$(FPC_SRC) -Fu$(OSREP_DIR) \
+                 -dLOLY_DECODER_ONLY -dOSREP_NO_THREADS -Fu$(X86_LINUX_RTL) -Fu$(FPC_SRC) -Fu$(OSREP_DIR) \
                  -FU$(SX86_UNIT_DIR) -FE$(SX86_BUILD)
 
 .PHONY: all release debug windows-x64 linux-x86 windows-x86 \
@@ -507,8 +507,9 @@ check_static: static-linux-x64 static-linux-x64-decoder
 	   echo "ERROR: $(SLX64_BUILD)/loly is dynamically linked" >&2; exit 1; fi
 	@if ldd "$(SLX64D_BUILD)/loly" >/dev/null 2>&1; then \
 	   echo "ERROR: $(SLX64D_BUILD)/loly is dynamically linked" >&2; exit 1; fi
-	@$(SLX64_BUILD)/loly selftest >/dev/null
-	@$(SLX64D_BUILD)/loly selftest >/dev/null
+	@timeout -s KILL 600 $(SLX64_BUILD)/loly selftest >/dev/null
+	@timeout -s KILL 600 $(SLX64D_BUILD)/loly selftest >/dev/null
+	tests/cli/static_smoke.sh $(SLX64_BUILD)/loly
 	@echo "static Linux x64 checks passed"
 
 check_repro:

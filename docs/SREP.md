@@ -87,10 +87,10 @@ reported as an error (exit 1) and no output is created.
 
 ## Embedded OSREP (MIT)
 
-- Vendor source: **OSREP 0.0.23**, MIT license (`contrib/osrep/LICENSE`,
+- Vendor source: **OSREP 0.1.3**, MIT license (`contrib/osrep/LICENSE`,
   `contrib/osrep/VERSION`). The units and freestanding C objects are copied
-  from the embeddable `-m6` package in `/home/forum/git/ytool/contrib/osrep`
-  (upstream `/home/forum/git/omega-srep`, MIT); see
+  from the `osrep-unit-0.1.3.tar.gz` asset of the upstream release
+  (`YadeWira/omega-srep`, tag `v0.1.3`), with small loly additions; see
   `contrib/osrep/README.md` for the file list and attribution. No SREP code
   is included.
 - API used:
@@ -140,7 +140,7 @@ reported as an error (exit 1) and no output is created.
     | `digest` (alias `hash`) | `on` | `on`/`off` | VHASH-128 per block |
     | `stride` | 1 | 1..4294967295 | hash insertion stride (`-c`) |
     | `chain` | 16 | 1..4294967295 | hash chain depth (`-a`) |
-    | `threads` | 0 | 0..64 | encoder worker threads (`0` = auto, up to 8) |
+    | `threads` | 0 | 0..64 | encoder worker threads; `0` follows loly's `--threads` (see below), otherwise this value wins |
     | `seed` | 0 | unsigned decimal QWord | deterministic VHASH seed (`--seed=N`) |
     | `dup` | off (on for m1/m2) | `on`/`off` | `-dup` pre-pass before encoding; m1/m2 always dedup (`dup=off` rejected, dedup is implicit) |
 
@@ -152,7 +152,7 @@ reported as an error (exit 1) and no output is created.
     order; conflicting modes, unknown keys, out-of-range/empty values, empty
     lists, m6-only `align` with m0..m5, v6-only keys with m6 and `dup=off`
     for m1/m2 are usage errors (exit 2).
-- Version metadata stored in OSREP containers: `filter_version = OSREP 0.0.23`
+- Version metadata stored in OSREP containers: `filter_version = OSREP 0.1.3`
   (derived from `osrep_format.OsrepProductVersion`) and
   `filter_params = <canonical params>` for both v7 and v6. Decode selects the
   stream decoder from the stored metadata: `mode` absent or `m6` uses
@@ -171,9 +171,24 @@ reported as an error (exit 1) and no output is created.
   the loly stream to memory bounded by the same bound, then decodes OSREP
   in memory into the original size (m6 in place; v6 via `DecodeToBytes` with
   the expected-size cap). `dup`/m1/m2 buffer the input body and DUPR meta.
-  `--threads` still applies to the loly encode/decode stages; OSREP v6
-  `threads` is per-block encoder workers (output is the same stream for a
-  given parameter set; thread count is part of the stored canonical params).
+  See "Threads" below.
+- Threads (`a` only; OSREP decoding always uses one thread). `--threads` also
+  sets the OSREP encoder's threads, m6 and v6:
+
+    | command line | OSREP encoder threads |
+    |---|---|
+    | no `-th`, or `-th 0` | one per CPU, up to 8 (at every level, also with `--solid`) |
+    | `-th 1` | the calling thread only |
+    | `-th N` | N, at most 64 (small inputs use fewer) |
+    | v6 `threads=M`, M > 0 | M, whatever `-th` says |
+
+  The `.osr` stream is the same for any thread count, so unlike the codec's own
+  streams it does not cost ratio; that is why levels 4-5 and `--solid` use
+  threads here too. The stored `filter_params` are not changed by `-th`. The
+  filter runs before the codec, so the two do not add up their threads. Each
+  extra m6 thread costs memory: about 7 MB measured by the OSREP author;
+  `OsrepM6EncMem`'s worst case for the same settings is about 22-25 MB per
+  thread. loly has no memory-limit option for filters.
 - Decoder-only builds link the embedded OSREP encoder/decoder/dedup units, so
   `t`/`x` of both v7 and v6 OSREP containers work without an encoder and
   without an external binary; `a` is still refused in decoder-only builds as
@@ -275,6 +290,8 @@ reported as an error (exit 1) and no output is created.
   sha256` verification through the normal `--progress` UI (TTY ASCII bar or
   redirected plain lines, stderr only, `-q`/`--json` rules unchanged). Entry
   name/index is included in filtered-container runs.
+- The hooks run on the calling thread only; OSREP's worker threads never call
+  them, and they are stopped before a cancelled encode returns.
 - Ctrl+C/SIGINT/TERM/HUP is polled every 64 KiB while reading/hashing container
   files and at OSREP safe points (each 256 KiB long-range piece, block
   boundaries, 256 KiB decode chunks, and each v6 block/dedup boundary) via

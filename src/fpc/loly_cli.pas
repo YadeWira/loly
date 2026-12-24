@@ -137,6 +137,8 @@ begin
   WriteLn('                         a: default is auto at levels 1-3, one stream at 4-5;');
   WriteLn('                         auto gives each stream at least 8 MiB of input;');
   WriteLn('                         --threads=1 keeps everything on one CPU');
+  WriteLn('                         (--osrep encoder: same N, at most 64; without -th or with 0,');
+  WriteLn('                         one per CPU up to 8; its output does not depend on it)');
   WriteLn('  -n, --dry-run          do everything except write or publish (a, x)');
   WriteLn('  -q, --quiet            only errors');
   WriteLn('  --progress=MODE        progress on stderr: auto (TTY default), always, never (a, x, t, bench)');
@@ -192,7 +194,7 @@ begin
   WriteLn('  Explicit encoder options override the values of --level.');
   WriteLn;
   WriteLn('container filters (a; .llyc only; raw .lly/.loly/.lolz streams stay v22c4b):');
-  WriteLn('  --osrep                dedup entries with embedded OSREP 0.0.23 (v7/-m6 default, in-process)');
+  WriteLn('  --osrep                dedup entries with embedded ', OsrepVersionString, ' (v7/-m6 default, in-process)');
   WriteLn('  --osrep=PARAMS         PARAMS comma list; --osrep:PARAMS accepted; mode=m6 default');
   WriteLn('                         m6: minlen=32..65536, align=1..4096, block=64K..256M, digest=on|off');
   WriteLn('                             defaults minlen=512,align=16,block=8M,digest=off');

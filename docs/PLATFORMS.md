@@ -18,7 +18,7 @@ sources so releases can ship them alongside the full main binary:
 | Linux x64 static decoder-only | `make static-linux-x64-decoder` | `build/static-linux-x64-decoder/loly` (static ELF64) | decode + inspect |
 | Linux x86 static decoder-only | `make static-linux-x86` | `build/static-linux-x86/loly` (static ELF32) | decode + inspect |
 
-All targets link the vendored MIT OSREP 0.0.23 units/objects under
+All targets link the vendored MIT OSREP 0.1.3 units/objects under
 `contrib/osrep/` in-process (full and decoder-only builds, so `.llyc` OSREP
 v7/`-m6` and v6/`-m0..-m5` containers decode without an encoder or external
 binary). Optional external SREP (executable or shared library
@@ -44,7 +44,7 @@ Linux host build (unchanged):
 - Static Linux targets additionally need static libc/libgcc archives
   (`libc6-dev`; for `static-linux-x86`: `gcc-multilib`/`libc6-dev-i386` plus
   the i386 FPC toolchain) and GNU `ld`.  `make check_static` verifies the
-  static x64 full/decoder binaries (`file`, `ldd`, `selftest`).
+  static x64 full/decoder binaries (`file`, `ldd`, `selftest`, `--osrep` smoke).
 - `tools/release/check_repro.sh` (also `make check_repro`) needs Python-free
   POSIX tools (`make`, `sha256sum`, `cmp`, `tar`, `gzip`, `zip`); the default
   check builds Linux x64 and Windows x64, so it also needs the Win64
@@ -149,8 +149,13 @@ fully statically into non-PIE ELF executables (separate build trees under
 make static-linux-x64                  # -> build/static-linux-x64/loly
 make static-linux-x64-decoder          # -> build/static-linux-x64-decoder/loly
 make static-linux-x86                  # -> build/static-linux-x86/loly (i386 toolchain)
-make check_static                      # builds x64 static binaries + file/ldd/selftest
+make check_static                      # builds x64 static binaries + file/ldd/selftest + --osrep smoke
 ```
+
+The embedded OSREP runs on one thread in the static binaries
+(`-dOSREP_NO_THREADS`): FPC threads crash with a static glibc.  `--threads`
+still applies to the codec, and the OSREP output is the same as with several
+threads.
 
 Implementation details:
 

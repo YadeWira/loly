@@ -1,6 +1,37 @@
 loly NEWS
 =========
 
+0.8.2 (2026-12-24) — much faster filtered containers, OSREP 0.1.3
+-----------------------------------------------------------------
+
+* Fixed: the progress line says when OSREP or SREP is at work, for example
+  "Compressing (OSREP) name" (lost when the bar was redrawn in 0.6.0).
+* Fixed: `t`, `x` and `a --verify` of entries written with a filter (--osrep,
+  --srep) were very slow on large files, because collecting the decoded data
+  in memory took time that grew with the square of its size.  They are now
+  many times faster: `t` of a 256 MiB --osrep container went from 98 s to 7 s.
+* Changed: the embedded OSREP is 0.1.3 (was 0.0.23).  The `.osr` streams are
+  unchanged byte for byte, so containers are compatible both ways: older
+  containers extract, and loly 0.8.1 and 0.7.0 read the new ones.
+  `filter_version` now says `OSREP 0.1.3`.
+* Changed: a damaged or forged OSREP stream that declares false sizes is
+  refused before memory is allocated for them, and a stream written by a newer
+  OSREP is reported as such.
+* Changed: `a --osrep` encodes on several threads.  `--threads=N` sets them
+  too (at most 64); without it, one per CPU up to 8, at every level and with
+  --solid, because the output does not depend on it.  `--threads=1` keeps
+  everything on one CPU, now also for the v6 modes (`mode=m0..m5`), which
+  used up to 8 threads regardless.
+* Changed: `a` with a filter frees the input before compressing the filtered
+  data, so it needs less memory.
+* Fixed: in the static Linux builds `a --osrep=mode=m3,block=64K` and other
+  multi-block v6 encodes failed with "Access violation".  The static binaries
+  now run the OSREP filter on one thread (FPC threads do not work with static
+  glibc).
+* Known issue, not new: builds without the native OSREP objects
+  (-dOSREP_NO_NATIVE, the macOS build) cannot encode the v6 modes m1-m5 and
+  their selftest reports one failure.  m0 and m6 work.
+
 0.8.1 (2026-12-24) — single-file containers, safer -f
 -----------------------------------------------------
 

@@ -389,7 +389,7 @@ modern CLI (they belong to the legacy compatibility layer).
 | `--json` | a, x, t, info, list, bench | one JSON object per input file, then one summary object; errors still also go to stderr |
 | `-r N`, `--runs=N` | bench | measured runs per file, 1..1000 (default 3); the best encode and decode times are reported |
 | `--` | all | everything after it is an input file |
-| `--osrep[=PARAMS]`, `--osrep:PARAMS` | a | embedded OSREP 0.0.23 filter for container entries; `mode=m6` default (v7/`-m6`, canonical `minlen=512,align=16,block=8M,digest=off`) or `mode=m0..m5`/`mx` (v6); PARAMS is comma `key=value`: m6 `minlen`/`l`, `align`/`a`, `block`/`blocksize`/`b`, `digest`/`hash`; v6 adds `stride`, `chain`, `threads`, `seed`, `dup` (see `docs/SREP.md`); mutually exclusive with `--srep` |
+| `--osrep[=PARAMS]`, `--osrep:PARAMS` | a | embedded OSREP 0.1.3 filter for container entries; `mode=m6` default (v7/`-m6`, canonical `minlen=512,align=16,block=8M,digest=off`) or `mode=m0..m5`/`mx` (v6); PARAMS is comma `key=value`: m6 `minlen`/`l`, `align`/`a`, `block`/`blocksize`/`b`, `digest`/`hash`; v6 adds `stride`, `chain`, `threads`, `seed`, `dup` (see `docs/SREP.md`); mutually exclusive with `--srep` |
 | `--srep[=PARAMS]`, `--srep:PARAMS` | a | external SREP driver filter for container entries; PARAMS is whitespace-separated SREP switches from an allowlist (default `-m3`); needs the driver at run time (3.94+ recommended; 3.93a warns) and at decode time; the driver may be an executable or a shared library |
 | `--srep-path=PATH` | a, x, t | explicit SREP executable or shared library (`.so`/`.so.*`/`.dylib`/`.dll`, e.g. `libsrep.so`/`srep.dll`; exports `srep_run`/`srep_version`); else libraries then executables next to loly, then in `PATH`; relative paths become absolute; invalid/missing path is an error |
 | `--solid[=SIZE]` | a | solid `.llyc` (version 4): files share one stream per block of at most `SIZE` original bytes (default 64M; 64K..1G; a larger file gets its own block). Needs a directory or filtered file input. One thread unless `-th` is given. Not readable by loly 0.7.0 and older (see `docs/CONTAINER.md`) |
@@ -472,7 +472,7 @@ decoder-only builds).
   escape the extraction root.
 - **Filters** are opt-in and only valid in containers: raw `.lly`/`.loly`/
   `.lolz` files never contain a filter. `--osrep` uses embedded MIT OSREP
-  0.0.23 (mode `m6`/v7 default, v6 modes `m0..m5`/`mx`, in-process, works in
+  0.1.3 (mode `m6`/v7 default, v6 modes `m0..m5`/`mx`, in-process, works in
   full and decoder-only builds, no external binary); `--srep` runs an external
   SREP executable or loads `libsrep.so`/`srep.dll` in-process with isolated
   temp files, parameter allowlist, version probe/version symbol and
@@ -609,7 +609,9 @@ levels 1-3 and one stream at levels 4-5. With one stream (the default at 4-5,
 or a level 3-5 input under 16 MiB) the complete-stream candidate passes
 of the `auto` parser run on separate CPUs; the output is the same as with
 `--threads=1`, which keeps the encoder strictly on one CPU. `loly compat`
-keeps its default of 1.
+keeps its default of 1. With `--osrep` the same switch sets the OSREP
+encoder's threads (without it: one per CPU up to 8, at any level; the output
+does not depend on it; see [SREP.md](SREP.md)).
 
 Since 0.5.0 the optimal parser emits class 0 (one-byte rep0) tokens. With
 detection on, levels 4 and 5 also try class 0 whole chunks and a segmented

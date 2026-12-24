@@ -1,9 +1,14 @@
-# Vendored OSREP 0.0.23 (embeddable `-m6` API)
+# Vendored OSREP 0.1.3 (embeddable `-m6` API)
 
-This directory is a read-only vendor copy of **OSREP 0.0.23**, MIT licensed,
-from `/home/forum/git/ytool/contrib/osrep` (upstream project
-`/home/forum/git/omega-srep`, Copyright (c) 2026 Yade E. Bravo). See
-`LICENSE` (MIT) and `VERSION`.
+This directory is a vendor copy of **OSREP 0.1.3**, MIT licensed, from the
+`osrep-unit-0.1.3.tar.gz` asset of
+<https://github.com/YadeWira/omega-srep/releases/tag/v0.1.3>
+(Copyright (c) 2026 Yade E. Bravo). See `LICENSE` (MIT) and `VERSION`. The
+units are the archive's `src/pascal/`, the objects its `obj/*-<target>.o`
+files, kept flat here; `src/c/` and `obj/<target>/` are not copied.
+
+To update: replace those files, then merge loly's additions below back in (a
+three-way merge with the old release's unit archive as the base).
 
 Included files:
 
@@ -22,11 +27,17 @@ loly links `osrep_m6.pas` from `src/fpc/loly_filter.pas` with
 Pascal and need no object. No SREP source or binary is part of this vendor
 copy. See `docs/SREP.md` for the loly filter design and CLI syntax.
 
-Local loly additions (post-0.3.0, MIT-compatible, kept small): `osrep_format.pas`
-adds per-thread progress/cancel hook API (`OsrepSetHooks`/`OsrepClearHooks`/
-`OsrepReportProgress`/`OsrepCheckCancel`, `OsrepErrorCancelled = 7`; nil hooks
-by default, no effect on archives); `osrep_encoder.pas`/`osrep_decoder.pas`
-call the hooks at safe points (256 KiB finder pieces, block boundaries, decode
-chunks) for the CLI progress/cancellation; `osrep_m6.pas` maps code 7 to
-`OSREP_M6_E_CANCELLED` ("cancelled"). Upstream behavior and stream bytes are
-unchanged with hooks disabled.
+Local loly additions (MIT-compatible, kept small, no effect on archives):
+
+- `osrep_format.pas`: per-thread progress/cancel hooks (`OsrepSetHooks`/
+  `OsrepClearHooks`/`OsrepReportProgress`/`OsrepCheckCancel`,
+  `OsrepErrorCancelled = 7`; nil by default); `osrep_encoder.pas` and
+  `osrep_decoder.pas` call them at safe points (256 KiB finder pieces, block
+  boundaries, decode chunks), always on the calling thread; `osrep_m6.pas`
+  maps code 7 to `OSREP_M6_E_CANCELLED`.
+- Windows XP: `osrep_tempfile.pas` (linked by the decoder) and `osrep_cli.pas`
+  call `SysUtils.GetTickCount64`; `unit Windows`'s is a Vista+ import.
+
+Threads: `TOsrepM6Params.Threads` needs `cthreads` first in the main program's
+uses clause on Unix (`loly.lpr` has it); see `docs/SREP.md` for how loly's
+`--threads` maps to it.
