@@ -1,6 +1,6 @@
 # loly roadmap / future ideas
 
-Status: ideas and work items **after** the 0.6.0 release. Nothing here is a compatibility
+Status: ideas and work items **after** the 0.7.0 release. Nothing here is a compatibility
 promise; item order/scope can change with Wira's priorities. Only lolz **v22c4b** is in
 scope (older lolz versions are discarded; reading ytool `.ytp` containers is discarded /
 not planned).
@@ -21,6 +21,11 @@ not planned).
 4. **Hardest / last:** Windows CLS transfer worker (`named events/mappings`), optional
    32-bit `cls-lolz.dll` (`ClsMain`), and optional non-v22c4b extensions (separate
    container/layer or future format version).
+
+## Completed in 0.7.0 (2026-12-23)
+
+- ROLZ: `rt=1` decoder and the opt-in `loly a --rolz` encoder; fix for the hidden `dmY=4`
+  DXT5 alpha model.
 
 ## Completed in 0.6.0 (2026-12-22)
 
@@ -143,7 +148,7 @@ not planned).
   archives with docs, `SHA256SUMS`; extension default `.lly` (`.loly` alias, `.lolz`
   input supported); Wine verification and CI.
 
-## After 0.6.0
+## After 0.7.0
 
 ### Verification follow-ups
 

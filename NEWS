@@ -1,8 +1,8 @@
 loly NEWS
 =========
 
-Unreleased
-----------
+0.7.0 (2026-12-23) — opt-in ROLZ matches, ROLZ decoding
+-------------------------------------------------------
 
 * Added: `loly a --rolz` (library: `LOLY_ENC_F_ROLZ`), off by default.  It
   lets the encoder use ROLZ matches (header `rt=1`).  Text comes out

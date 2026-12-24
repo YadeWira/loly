@@ -13,7 +13,7 @@ a public C/Pascal library.
 📖 **[Documentation is in the wiki](https://github.com/YadeWira/loly/wiki)** — status,
 format notes, benchmarks, compatibility and roadmap.
 
-> **Status: 0.6.0 — work in progress, not finished or guaranteed stable.**
+> **Status: 0.7.0 — work in progress, not finished or guaranteed stable.**
 > Raw `.lly`/`.loly`/`.lolz` v22c4b streams stay unchanged; loly writes `.lly` by default
 > (`.loly` alias) and still reads original `.lolz` streams. Use at your own risk;
 > keep backups and test on copies.
@@ -37,8 +37,10 @@ format notes, benchmarks, compatibility and roadmap.
 work). 0.5.2 changes the default extraction limit: without `--max-output`, `x` is limited
 by the free space of the destination instead of 256 MiB (`t` and stdout are unlimited),
 and adds short options. 0.6.0 redraws progress as one bar per file, adds sizes, ratio and
-time to the success line, needs FreePascal 3.2.4 to build, and compresses faster. Stream
-formats are unchanged.
+time to the success line, needs FreePascal 3.2.4 to build, and compresses faster. 0.7.0
+decodes ROLZ streams (`rt=1`) and adds the opt-in `loly a --rolz`, which makes text and logs
+smaller at the cost of speed; loly 0.6.0 and older cannot read those streams, the original
+unpacker can. Output without `--rolz` is unchanged.
 
 > **0.6.0: with very repetitive data the output of levels 1-3 can be several times
 > larger** than before, because `loly a` now uses several streams for inputs of 16 MiB or
@@ -48,17 +50,17 @@ Details: [`NEWS`](NEWS).
 
 ## Download
 
-Prebuilt binaries are on the [Releases](https://github.com/YadeWira/loly/releases/tag/v0.6.0)
+Prebuilt binaries are on the [Releases](https://github.com/YadeWira/loly/releases/tag/v0.7.0)
 page (same sources for all targets):
 
 | Platform | Full (encode + decode) | Decoder only (decode + inspect) |
 |---|---|---|
-| Linux x86_64 | `loly-0.6.0-linux-x86_64` | `loly-0.6.0-linux-x86_64-decoder` |
-| Windows x86_64 | `loly-0.6.0-windows-x86_64.exe` | `loly-0.6.0-windows-x86_64-decoder.exe` |
-| Linux x86 (32-bit) | — | `loly-0.6.0-linux-x86-decoder` |
-| Windows x86 (32-bit) | — | `loly-0.6.0-windows-x86-decoder.exe` |
+| Linux x86_64 | `loly-0.7.0-linux-x86_64` | `loly-0.7.0-linux-x86_64-decoder` |
+| Windows x86_64 | `loly-0.7.0-windows-x86_64.exe` | `loly-0.7.0-windows-x86_64-decoder.exe` |
+| Linux x86 (32-bit) | — | `loly-0.7.0-linux-x86-decoder` |
+| Windows x86 (32-bit) | — | `loly-0.7.0-windows-x86-decoder.exe` |
 
-Also on the release: `loly-0.6.0-linux.tar.gz`, `loly-0.6.0-windows.zip` (binaries + docs +
+Also on the release: `loly-0.7.0-linux.tar.gz`, `loly-0.7.0-windows.zip` (binaries + docs +
 OSREP license) and `SHA256SUMS`. The Windows x86 decoder runs on Windows XP since 0.5.1
 (0.5.0 and earlier do not load there). Decoder-only builds also extract `.llyc` containers
 (v1/v2/v3), read split volumes and decode embedded OSREP v7/v6; they cleanly refuse
@@ -179,10 +181,10 @@ x86 decoder-only builds need 32-bit GCC support. Details: [`docs/PLATFORMS.md`](
 | Windows (0.5.1) | Real VMs: x64 full, x64 and x86 decoders on Windows 10 and 7, x86 decoder on XP (selftest **91/91**, decoding of Linux-made streams/containers/split volumes matched, non-ASCII names) |
 | Extraction limit (0.5.2) | `make check` on Linux; default extraction above 256 MiB on real Windows 10, 7 (x64 full, x64 and x86 decoders) and XP (x86 decoder); full-disk refusal on Windows 10 and 7, not tested on XP; macOS not compiled locally |
 | Speed and threads (0.6.0) | Levels 1-3 use one stream per 8 MiB of input by default; sizes, times and memory in `docs/BENCHMARKS.md`. Final tree: `make check` and compat 277 on Linux, new streams decoded byte-exact by the original unpacker, x64 encoder byte-identical to Linux on real Windows 10 and 7, x86 decoder on XP |
-| ROLZ (unreleased) | `rt=1` decoder and the opt-in `loly a --rolz` encoder option in `main`; `--rolz` streams decoded byte-exact by the original unpacker in tests; measured sizes and times in `docs/CLI.md` |
+| ROLZ (0.7.0) | `rt=1` decoder and the opt-in `loly a --rolz` encoder option; `--rolz` streams decoded byte-exact by the original unpacker in tests; measured sizes and times in `docs/CLI.md` |
 | Benchmarks | [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md): 0.5.0 size and CPU-ratio measurements; older campaigns kept as history. `docs/FILTERS-BENCH.md` was measured with the 0.3.0 codec |
 
-Known 0.6.0 limits: with automatic threads (the levels 1-3 default) inputs of 16 MiB or
+Known 0.7.0 limits: with automatic threads (the levels 1-3 default) inputs of 16 MiB or
 more are split into independent streams, which costs ratio, much of it on very repetitive
 data (up to 8 times larger output in our tests; `--threads=1` avoids it); levels 1-3 output then depends on the CPU count; more
 memory is used to compress and to decompress such files.
