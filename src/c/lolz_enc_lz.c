@@ -1565,6 +1565,26 @@ static int encode_chunk_lz(lolz_enc_state *st, lolz_enc_matcher *m,
     return 1;
 }
 
+/* Price of the events ev->ev[from..], in the parser's units (1/4096 bit). */
+static uint64_t events_price(const lolz_enc_evvec *ev, size_t from)
+{
+    uint64_t p = 0u;
+    size_t i;
+    for (i = from; i < ev->count; i++) {
+        uint32_t bits = ev->ev[i].bits;
+        uint32_t freq = ev->ev[i].freq;
+        uint32_t ti = (bits >= 13u) ? (freq >> (bits - 13u))
+                                    : (freq << (13u - bits));
+        if (ti < 1u) {
+            ti = 1u;
+        } else if (ti > 8191u) {
+            ti = 8191u;
+        }
+        p += lolz_price_table_5e60[ti];
+    }
+    return p;
+}
+
 static int encode_chunk_special(lolz_enc_state *st, lolz_enc_matcher *m,
                                 lolz_enc_evvec *ev, const uint8_t *sdata,
                                 size_t total, int typ, uint32_t aux,
@@ -1581,6 +1601,8 @@ static int encode_chunk_special(lolz_enc_state *st, lolz_enc_matcher *m,
     int lit_state = st->lit_state;
     size_t rel = 0u;
     uint32_t next_progress = 4096u;
+    /* Recent price per byte of the special tokens, times 256; 0 = none yet. */
+    uint64_t byte_price = 0u;
 
     if (typ < 0x25) {
         st->ctx_mask = (uint32_t)lolz_chunk_mask_5a98[typ];
@@ -1681,6 +1703,26 @@ static int encode_chunk_special(lolz_enc_state *st, lolz_enc_matcher *m,
                 mlen = chosen;
             }
         }
+        /* Take the match only if it is cheaper than coding the same bytes
+           with the special model at its recent price. */
+        if (kind != 0 && byte_price != 0u) {
+            uint32_t mc[16];
+            uint32_t price;
+            memset(mc, 0, sizeof(mc));
+            if (kind == 1) {
+                price = lolz_enc_price_new_match(st, ctx, stslot, last, rep0s,
+                                                 st->hist[0] + 1u, mlen, marg,
+                                                 mc);
+            } else {
+                price = lolz_enc_price_rep_match(st, ctx, stslot, last, rep0s,
+                                                 st->hist[0] + 1u, mlen,
+                                                 (int)marg,
+                                                 st->hist[(int)marg], mc);
+            }
+            if ((uint64_t)price > (uint64_t)mlen * byte_price / 256u) {
+                kind = 0;
+            }
+        }
         if (kind != 0) {
             uint32_t length = mlen;
             uint64_t dm1;
@@ -1715,15 +1757,23 @@ static int encode_chunk_special(lolz_enc_state *st, lolz_enc_matcher *m,
             rel += (size_t)length;
         } else if (width != 0u && rel + (size_t)width <= total) {
             uint64_t block_pos;
+            size_t price_from;
             const uint8_t *outbytes = sdata + rel;
             lolz_enc_ev_bin(ev, st->b50, slot_off, 14u, 5u, 0);
             lolz_enc_ev_bin(ev, st->b50, slot_off + 2u, 14u, 5u, 1);
             block_pos = ((ppos_start & 0xFFFFFFu) + (uint64_t)rel) &
                         0xFFFFFFu;
+            price_from = ev->count;
             if (!lolz_enc_models_encode_special(st, ev, c, (int)sid, cur,
                                                 (uint32_t)block_pos, stride,
                                                 outbytes, width)) {
                 return 0;
+            }
+            {
+                uint64_t now = events_price(ev, price_from) * 256u / width;
+                byte_price = (byte_price == 0u)
+                                 ? now
+                                 : byte_price - byte_price / 16u + now / 16u;
             }
             ring_write_slice(st, cur, outbytes, (size_t)width);
             if (sid >= 5u && m != NULL && m->rolz != NULL) {

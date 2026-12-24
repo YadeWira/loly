@@ -22,6 +22,14 @@
   Version 1 containers (64-byte manifest header, 72-byte entries, end magic
   "LLYCEOF1", no filter metadata) remain readable/extractable.
 
+  Version 4 is the opt-in solid layout: the payload is a contiguous run of
+  blocks, each one v22c4b stream over the concatenated (and optionally
+  filtered) bytes of several files.  A block table follows the filter
+  metadata; file entries use method 2 and record (offset in block, block
+  number) where versions 1-3 record (stream offset, stream size).  Its
+  manifest is stored compressed (16-byte prefix + one v22c4b stream): names
+  and metadata repeat a lot and solid containers are for many files.
+
   This unit owns the binary layout, bounds checks and safe path validation;
   command orchestration lives in loly_commands.pas.
 }
@@ -33,7 +41,7 @@ interface
 
 uses
   SysUtils, Classes, ctypes, loly_defs, loly_util, loly_sys, loly_sha256,
-  loly_parts;
+  loly_parts, loly_capi;
 
 const
   CONTAINER_MAGIC: array[0..7] of Char =
@@ -44,15 +52,27 @@ const
     ('L', 'L', 'Y', 'C', 'E', 'O', 'F', '2');
   CONTAINER_END_MAGIC_V3: array[0..7] of Char =
     ('L', 'L', 'Y', 'C', 'E', 'O', 'F', '3');
+  CONTAINER_END_MAGIC_V4: array[0..7] of Char =
+    ('L', 'L', 'Y', 'C', 'E', 'O', 'F', '4');
   CONTAINER_EXT = '.llyc';
   CONTAINER_VERSION = 2;        { default writer version without metadata }
   CONTAINER_VERSION_V1 = 1;
   CONTAINER_VERSION_V3 = 3;
+  CONTAINER_VERSION_SOLID = 4;  { --solid; optional metadata as in v3 }
   CONTAINER_HEADER_SIZE = 32;
   CONTAINER_TRAILER_SIZE = 80;
   CONTAINER_MANIFEST_HEADER_SIZE_V1 = 64;
   CONTAINER_MANIFEST_HEADER_SIZE_V2 = 80;
   CONTAINER_MANIFEST_HEADER_SIZE_V3 = 96;
+  CONTAINER_MANIFEST_HEADER_SIZE_V4 = 104;
+  CONTAINER_BLOCK_RECORD_SIZE = 24;
+  { Version 4 stored manifest: magic, u32 0, u64 size before compression. }
+  CONTAINER_PACKED_MANIFEST_MAGIC: array[0..3] of Char = ('L', 'M', 'Z', '1');
+  CONTAINER_PACKED_MANIFEST_PREFIX = 16;
+  { Solid block size: how many original bytes share one stream. }
+  CONTAINER_SOLID_DEFAULT_BLOCK = QWord(64) * 1024 * 1024;
+  CONTAINER_SOLID_MIN_BLOCK = QWord(64) * 1024;
+  CONTAINER_SOLID_MAX_BLOCK = QWord(1024) * 1024 * 1024;
   CONTAINER_ENTRY_FIXED_SIZE_V1 = 72;
   CONTAINER_ENTRY_FIXED_SIZE_V2 = 84;
   CONTAINER_ENTRY_FIXED_SIZE_V3 = 124;
@@ -68,6 +88,7 @@ const
   CONTAINER_KIND_HARDLINK = 3;
   CONTAINER_METHOD_NONE = 0;
   CONTAINER_METHOD_LOLZ = 1;
+  CONTAINER_METHOD_SOLID = 2;   { slice of a version 4 solid block }
 
 type
   TContainerEntry = record
@@ -93,6 +114,16 @@ type
     SymlinkTarget: string;
   end;
   TContainerEntries = array of TContainerEntry;
+
+  { One solid block: where its stream is stored and how many original bytes
+    it holds.  A file entry with method 2 has StoredOffset = offset of its
+    bytes inside the decoded block and StoredSize = block number. }
+  TContainerBlock = record
+    Offset: QWord;
+    StoredSize: QWord;
+    RawSize: QWord;
+  end;
+  TContainerBlocks = array of TContainerBlock;
 
   TContainerOptions = record
     Level: Integer;
@@ -122,6 +153,7 @@ type
     FilterVersion: string;
     MetadataPolicy: LongWord;
     MetadataFeatures: LongWord;
+    Blocks: TContainerBlocks;   { version 4 only }
   end;
 
   { Seekable container input: either a single descriptor or a virtual
@@ -171,6 +203,14 @@ function SerializeManifest(const entries: TContainerEntries;
 function SerializeManifestV(version, metadataPolicy, metadataFeatures: LongWord;
   const entries: TContainerEntries; const opt: TContainerOptions;
   const filter: TFilterInfo; out data: string; out errMsg: string): Boolean;
+{ Version 4 manifest: as version 3 (policy `none` allowed) plus the block
+  table.  `data` is the stored (compressed) form. }
+function SerializeManifestSolid(metadataPolicy, metadataFeatures: LongWord;
+  const entries: TContainerEntries; const blocks: TContainerBlocks;
+  const opt: TContainerOptions; const filter: TFilterInfo;
+  out data: string; out errMsg: string): Boolean;
+function ReadContainerBlockSource(const src: TContainerSource;
+  const b: TContainerBlock; out data: string; out errMsg: string): Boolean;
 function BuildContainerTrailer(manifestOffset, manifestSize, totalSize,
   entryCount: QWord; const manifestSha: TSha256Digest;
   out data: string): Boolean;
@@ -1138,6 +1178,191 @@ begin
   end;
 end;
 
+type
+  TManifestBuffer = record
+    Data: string;
+    Len: SizeInt;
+    Max: SizeInt;
+  end;
+  PManifestBuffer = ^TManifestBuffer;
+
+function ManifestWriteCb(user_data: Pointer; data: PByte; len: csize_t): cint; cdecl;
+var
+  m: PManifestBuffer;
+  need, cap: SizeInt;
+begin
+  m := PManifestBuffer(user_data);
+  if len = 0 then Exit(cint(LOLY_OK));
+  if (len > csize_t(m^.Max)) or (m^.Len > m^.Max - SizeInt(len)) then
+    Exit(cint(LOLY_ERR_FILE));
+  need := m^.Len + SizeInt(len);
+  if need > Length(m^.Data) then
+  begin
+    cap := 2 * Length(m^.Data);
+    if cap < need then cap := need;
+    if cap > m^.Max then cap := m^.Max;
+    SetLength(m^.Data, cap);
+  end;
+  Move(data^, m^.Data[m^.Len + 1], len);
+  m^.Len := need;
+  Result := cint(LOLY_OK);
+end;
+
+function PackManifest(const raw: string; out stored: string;
+  out errMsg: string): Boolean;
+var
+  inp: TlolyInput;
+  sink: TlolySink;
+  opts: TlolyEncOptions;
+  stats: TlolyCodecStats;
+  cerr: TlolyError;
+  buf: TManifestBuffer;
+  pos: SizeInt;
+  i: Integer;
+  prefix: string;
+begin
+  Result := False;
+  stored := '';
+  errMsg := '';
+  buf.Data := '';
+  buf.Len := 0;
+  buf.Max := SizeInt(CONTAINER_MAX_MANIFEST_SIZE);
+  InitInput(inp);
+  inp.kind := LOLY_IN_BUFFER;
+  inp.data := PByte(PAnsiChar(raw));
+  inp.size := csize_t(Length(raw));
+  InitSink(sink);
+  sink.write := @ManifestWriteCb;
+  sink.user_data := @buf;
+  InitEncOptions(opts);
+  opts.threads := 1;   { the same bytes on every machine }
+  InitStats(stats);
+  InitError(cerr);
+  if loly_encode(@inp, @sink, @opts, @stats, @cerr) <> LOLY_OK then
+  begin
+    errMsg := 'cannot compress the manifest';
+    Exit;
+  end;
+  SetLength(prefix, CONTAINER_PACKED_MANIFEST_PREFIX);
+  for i := 0 to 3 do
+    prefix[i + 1] := CONTAINER_PACKED_MANIFEST_MAGIC[i];
+  pos := 4;
+  PutU32(prefix, pos, 0);
+  PutU64(prefix, pos, QWord(Length(raw)));
+  stored := prefix + Copy(buf.Data, 1, buf.Len);
+  if QWord(Length(stored)) > CONTAINER_MAX_MANIFEST_SIZE then
+  begin
+    errMsg := 'manifest too large';
+    stored := '';
+    Exit;
+  end;
+  Result := True;
+end;
+
+function UnpackManifest(const stored: string; out raw: string;
+  out errMsg: string): Boolean;
+var
+  inp: TlolyInput;
+  sink: TlolySink;
+  opts: TlolyDecOptions;
+  stats: TlolyCodecStats;
+  cerr: TlolyError;
+  buf: TManifestBuffer;
+  pos: SizeInt;
+  zero: LongWord;
+  rawSize: QWord;
+  i: Integer;
+begin
+  Result := False;
+  raw := '';
+  errMsg := 'malformed container: bad compressed manifest';
+  if Length(stored) <= CONTAINER_PACKED_MANIFEST_PREFIX then Exit;
+  for i := 0 to 3 do
+    if stored[i + 1] <> CONTAINER_PACKED_MANIFEST_MAGIC[i] then Exit;
+  pos := 4;
+  if not TakeU32(stored, pos, zero) or not TakeU64(stored, pos, rawSize) then Exit;
+  if (zero <> 0) or (rawSize < CONTAINER_MANIFEST_HEADER_SIZE_V4) or
+     (rawSize > CONTAINER_MAX_MANIFEST_SIZE) then Exit;
+  buf.Data := '';
+  buf.Len := 0;
+  buf.Max := SizeInt(rawSize);
+  InitInput(inp);
+  inp.kind := LOLY_IN_BUFFER;
+  inp.data := PByte(PAnsiChar(stored)) + CONTAINER_PACKED_MANIFEST_PREFIX;
+  inp.size := csize_t(Length(stored) - CONTAINER_PACKED_MANIFEST_PREFIX);
+  InitSink(sink);
+  sink.write := @ManifestWriteCb;
+  sink.user_data := @buf;
+  InitDecOptions(opts);
+  opts.max_output := rawSize;
+  opts.threads := 1;
+  InitStats(stats);
+  InitError(cerr);
+  if loly_decode(@inp, @sink, @opts, @stats, @cerr) <> LOLY_OK then Exit;
+  if QWord(buf.Len) <> rawSize then Exit;
+  raw := Copy(buf.Data, 1, buf.Len);
+  errMsg := '';
+  Result := True;
+end;
+
+{ Every block must be exactly the concatenation of the slices that name it:
+  no gap, no overlap, nothing outside. }
+function ValidateSolidLayout(const cont: TContainer; out errMsg: string): Boolean;
+var
+  sl: TStringList;
+  i, idx: Integer;
+  b: QWord;
+  e: TContainerEntry;
+  next: array of QWord;
+begin
+  Result := False;
+  errMsg := '';
+  next := nil;
+  SetLength(next, Length(cont.Blocks));
+  sl := TStringList.Create;
+  try
+    { fixed-width "block offset" keys sort into data order }
+    for i := 0 to Length(cont.Entries) - 1 do
+    begin
+      e := cont.Entries[i];
+      if (e.Kind <> CONTAINER_KIND_FILE) or (e.Size = 0) then Continue;
+      b := e.StoredSize;
+      if (b >= QWord(Length(cont.Blocks))) or
+         (e.StoredOffset > cont.Blocks[b].RawSize) or
+         (e.Size > cont.Blocks[b].RawSize - e.StoredOffset) then
+      begin
+        errMsg := 'malformed container: entry outside its solid block';
+        Exit;
+      end;
+      sl.AddObject(HexStr(Int64(b), 8) + HexStr(Int64(e.StoredOffset), 16),
+        TObject(PtrInt(i)));
+    end;
+    sl.CaseSensitive := True;
+    sl.Sorted := False;
+    sl.Sort;
+    for idx := 0 to sl.Count - 1 do
+    begin
+      e := cont.Entries[PtrInt(sl.Objects[idx])];
+      b := e.StoredSize;
+      if e.StoredOffset <> next[b] then
+      begin
+        errMsg := 'malformed container: gap or overlap in a solid block';
+        Exit;
+      end;
+      Inc(next[b], e.Size);
+    end;
+    for i := 0 to Length(cont.Blocks) - 1 do
+      if next[i] <> cont.Blocks[i].RawSize then
+      begin
+        errMsg := 'malformed container: solid block size mismatch';
+        Exit;
+      end;
+    Result := True;
+  finally
+    sl.Free;
+  end;
+end;
+
 function ParseManifest(const data: string; containerVersion: LongWord;
   const trailerCount: QWord; var cont: TContainer; out errMsg: string): Boolean;
 var
@@ -1153,6 +1378,8 @@ var
   secRaw: QWord;
   eMtimeSec: Int64;
   eMetaBlob, eTarget, err2: string;
+  isSolid, metaLayout: Boolean;
+  blockCount: LongWord;
   idxs: TIntArray;
   prevEnd, off, sz: QWord;
 begin
@@ -1176,11 +1403,20 @@ begin
     fixedSize := CONTAINER_ENTRY_FIXED_SIZE_V3;
     manVersion := 3;
   end
+  else if containerVersion = CONTAINER_VERSION_SOLID then
+  begin
+    headerSize := CONTAINER_MANIFEST_HEADER_SIZE_V4;
+    fixedSize := CONTAINER_ENTRY_FIXED_SIZE_V3;
+    manVersion := 4;
+  end
   else
   begin
     errMsg := 'unsupported container version ' + IntToStr(containerVersion);
     Exit;
   end;
+  isSolid := containerVersion = CONTAINER_VERSION_SOLID;
+  metaLayout := isSolid or (containerVersion = CONTAINER_VERSION_V3);
+  blockCount := 0;
   if Length(data) < headerSize then
   begin
     errMsg := 'malformed container: manifest is too short';
@@ -1286,7 +1522,7 @@ begin
       errMsg := 'malformed container: filter version is too long';
       Exit;
     end;
-    if containerVersion = CONTAINER_VERSION_V3 then
+    if metaLayout then
     begin
       if not TakeU32(data, pos, metaPolicy) or
          not TakeU32(data, pos, metaFeatures) or
@@ -1305,7 +1541,8 @@ begin
         errMsg := 'malformed container: nonzero manifest reserved field';
         Exit;
       end;
-      if (metaPolicy <> METADATA_BASIC) and (metaPolicy <> METADATA_FULL) then
+      if (metaPolicy <> METADATA_BASIC) and (metaPolicy <> METADATA_FULL) and
+         not (isSolid and (metaPolicy = METADATA_NONE) and (metaFeatures = 0)) then
       begin
         errMsg := 'malformed container: unsupported metadata policy ' +
           IntToStr(metaPolicy);
@@ -1316,9 +1553,10 @@ begin
         errMsg := 'malformed container: unsupported metadata features';
         Exit;
       end;
-      if (metaFeatures and
-          (METADATA_FEATURE_MTIME or METADATA_FEATURE_MODE)) <>
-          (METADATA_FEATURE_MTIME or METADATA_FEATURE_MODE) then
+      if (metaPolicy <> METADATA_NONE) and
+         ((metaFeatures and
+           (METADATA_FEATURE_MTIME or METADATA_FEATURE_MODE)) <>
+          (METADATA_FEATURE_MTIME or METADATA_FEATURE_MODE)) then
       begin
         errMsg := 'malformed container: incomplete metadata features';
         Exit;
@@ -1331,6 +1569,21 @@ begin
       end;
       cont.MetadataPolicy := metaPolicy;
       cont.MetadataFeatures := metaFeatures;
+    end;
+    if isSolid then
+    begin
+      if not TakeU32(data, pos, blockCount) or
+         not TakeU32(data, pos, v32) or (v32 <> 0) then
+      begin
+        errMsg := 'malformed container: bad solid block count';
+        Exit;
+      end;
+      { every block holds at least one file }
+      if blockCount > entryCount then
+      begin
+        errMsg := 'malformed container: too many solid blocks';
+        Exit;
+      end;
     end;
     if pos <> headerSize then
     begin
@@ -1385,8 +1638,44 @@ begin
     Exit;
   end;
 
+  if isSolid then
+  begin
+    { Blocks are contiguous and cover the whole payload. }
+    if QWord(blockCount) * CONTAINER_BLOCK_RECORD_SIZE >
+       QWord(Length(data) - pos) then
+    begin
+      errMsg := 'malformed container: truncated solid block table';
+      Exit;
+    end;
+    SetLength(cont.Blocks, blockCount);
+    prevEnd := CONTAINER_HEADER_SIZE;
+    for i := 0 to Integer(blockCount) - 1 do
+    begin
+      if not TakeU64(data, pos, cont.Blocks[i].Offset) or
+         not TakeU64(data, pos, cont.Blocks[i].StoredSize) or
+         not TakeU64(data, pos, cont.Blocks[i].RawSize) then
+      begin
+        errMsg := 'malformed container: truncated solid block table';
+        Exit;
+      end;
+      if (cont.Blocks[i].Offset <> prevEnd) or
+         (cont.Blocks[i].StoredSize = 0) or (cont.Blocks[i].RawSize = 0) or
+         (cont.Blocks[i].StoredSize > cont.ManifestOffset - prevEnd) then
+      begin
+        errMsg := 'malformed container: solid block out of bounds';
+        Exit;
+      end;
+      Inc(prevEnd, cont.Blocks[i].StoredSize);
+    end;
+    if prevEnd <> cont.ManifestOffset then
+    begin
+      errMsg := 'malformed container: solid blocks do not fill the payload';
+      Exit;
+    end;
+  end;
+
   SetLength(cont.Entries, entryCount);
-  for i := 0 to entryCount - 1 do
+  for i := 0 to Integer(entryCount) - 1 do
   begin
     if pos + fixedSize > Length(data) then
     begin
@@ -1476,7 +1765,7 @@ begin
         Exit;
       end;
     end;
-    if containerVersion = CONTAINER_VERSION_V3 then
+    if metaLayout then
     begin
       if not TakeU32(data, pos, eMode) or
          not TakeU32(data, pos, eUid) or
@@ -1548,7 +1837,7 @@ begin
     end;
     eMetaBlob := '';
     eTarget := '';
-    if containerVersion = CONTAINER_VERSION_V3 then
+    if metaLayout then
     begin
       if QWord(pos) + QWord(eMetaLen) + QWord(eTargetLen) >
          QWord(Length(data)) then
@@ -1604,7 +1893,7 @@ begin
         errMsg := 'malformed container: directory entry with filter metadata';
         Exit;
       end;
-      if (containerVersion = CONTAINER_VERSION_V3) and (eTargetLen <> 0) then
+      if metaLayout and (eTargetLen <> 0) then
       begin
         errMsg := 'malformed container: directory entry with symlink target';
         Exit;
@@ -1612,19 +1901,39 @@ begin
     end
     else if e.Kind = CONTAINER_KIND_FILE then
     begin
-      if e.Method <> CONTAINER_METHOD_LOLZ then
+      if isSolid then
       begin
-        errMsg := 'malformed container: unsupported entry method ' +
-          IntToStr(e.Method);
-        Exit;
-      end;
-      if (e.StoredOffset < CONTAINER_HEADER_SIZE) or
-         (e.StoredOffset > cont.ManifestOffset) or
-         (e.StoredSize = 0) or
-         (e.StoredSize > cont.ManifestOffset - e.StoredOffset) then
+        if e.Method <> CONTAINER_METHOD_SOLID then
+        begin
+          errMsg := 'malformed container: unsupported entry method ' +
+            IntToStr(e.Method);
+          Exit;
+        end;
+        { slices are checked against the blocks once all are read; an empty
+          file belongs to no block }
+        if (e.Size = 0) and ((e.StoredOffset <> 0) or (e.StoredSize <> 0) or
+           not DigestsEqual(e.Sha256, Sha256OfString(''))) then
+        begin
+          errMsg := 'malformed container: invalid empty file entry';
+          Exit;
+        end;
+      end
+      else
       begin
-        errMsg := 'malformed container: entry stream out of bounds';
-        Exit;
+        if e.Method <> CONTAINER_METHOD_LOLZ then
+        begin
+          errMsg := 'malformed container: unsupported entry method ' +
+            IntToStr(e.Method);
+          Exit;
+        end;
+        if (e.StoredOffset < CONTAINER_HEADER_SIZE) or
+           (e.StoredOffset > cont.ManifestOffset) or
+           (e.StoredSize = 0) or
+           (e.StoredSize > cont.ManifestOffset - e.StoredOffset) then
+        begin
+          errMsg := 'malformed container: entry stream out of bounds';
+          Exit;
+        end;
       end;
       if containerVersion <> CONTAINER_VERSION_V1 then
       begin
@@ -1639,14 +1948,13 @@ begin
           Exit;
         end;
       end;
-      if (containerVersion = CONTAINER_VERSION_V3) and (eTargetLen <> 0) then
+      if metaLayout and (eTargetLen <> 0) then
       begin
         errMsg := 'malformed container: file entry with symlink target';
         Exit;
       end;
     end
-    else if (e.Kind = CONTAINER_KIND_SYMLINK) and
-            (containerVersion = CONTAINER_VERSION_V3) then
+    else if (e.Kind = CONTAINER_KIND_SYMLINK) and metaLayout then
     begin
       if (cont.MetadataPolicy <> METADATA_FULL) or
          ((cont.MetadataFeatures and METADATA_FEATURE_SYMLINK) = 0) then
@@ -1686,8 +1994,7 @@ begin
         Exit;
       end;
     end
-    else if (e.Kind = CONTAINER_KIND_HARDLINK) and
-            (containerVersion = CONTAINER_VERSION_V3) then
+    else if (e.Kind = CONTAINER_KIND_HARDLINK) and metaLayout then
     begin
       if (cont.MetadataPolicy <> METADATA_FULL) or
          ((cont.MetadataFeatures and METADATA_FEATURE_HARDLINK) = 0) then
@@ -1717,11 +2024,17 @@ begin
       errMsg := 'malformed container: unknown entry kind ' + IntToStr(e.Kind);
       Exit;
     end;
-    if containerVersion = CONTAINER_VERSION_V3 then
+    if metaLayout then
     begin
       if not ValidateEntryMetadata(e, cont.MetadataFeatures, err2) then
       begin
         errMsg := 'malformed container: ' + err2;
+        Exit;
+      end;
+      if (cont.MetadataPolicy = METADATA_NONE) and
+         ((e.Mode <> 0) or (e.MtimeSec <> 0) or (e.MtimeNsec <> 0)) then
+      begin
+        errMsg := 'malformed container: metadata without a metadata policy';
         Exit;
       end;
     end;
@@ -1733,17 +2046,19 @@ begin
     Exit;
   end;
   if not ValidateManifestPaths(cont, errMsg) then Exit;
-  if containerVersion = CONTAINER_VERSION_V3 then
+  if metaLayout then
     if not ValidateHardlinkGroups(cont.Entries, err2) then
     begin
       errMsg := 'malformed container: ' + err2;
       Exit;
     end;
 
+  if isSolid and not ValidateSolidLayout(cont, errMsg) then Exit;
+
   offsetCount := 0;
   idxs := nil;
   for i := 0 to Length(cont.Entries) - 1 do
-    if cont.Entries[i].Kind = CONTAINER_KIND_FILE then
+    if (not isSolid) and (cont.Entries[i].Kind = CONTAINER_KIND_FILE) then
     begin
       if offsetCount >= Length(idxs) then
         SetLength(idxs, offsetCount + 16);
@@ -1772,7 +2087,7 @@ end;
 function ReadContainerAtSource(const src: TContainerSource;
   out cont: TContainer; out errMsg: string): Boolean;
 var
-  hdr, trl, manifestData: string;
+  hdr, trl, manifestData, rawManifest: string;
   pos: SizeInt;
   v32: LongWord;
   v64: QWord;
@@ -1799,6 +2114,7 @@ begin
   cont.FilterVersion := '';
   cont.MetadataPolicy := METADATA_NONE;
   cont.MetadataFeatures := 0;
+  cont.Blocks := nil;
   if fileSize < CONTAINER_HEADER_SIZE then
   begin
     errMsg := 'truncated container';
@@ -1819,7 +2135,8 @@ begin
   end;
   version := v32;
   if (version <> CONTAINER_VERSION_V1) and (version <> CONTAINER_VERSION) and
-     (version <> CONTAINER_VERSION_V3) then
+     (version <> CONTAINER_VERSION_V3) and
+     (version <> CONTAINER_VERSION_SOLID) then
   begin
     errMsg := 'unsupported container version ' + IntToStr(version);
     Exit;
@@ -1828,6 +2145,8 @@ begin
     minManSize := CONTAINER_MANIFEST_HEADER_SIZE_V1
   else if version = CONTAINER_VERSION_V3 then
     minManSize := CONTAINER_MANIFEST_HEADER_SIZE_V3
+  else if version = CONTAINER_VERSION_SOLID then
+    minManSize := CONTAINER_PACKED_MANIFEST_PREFIX + 1
   else
     minManSize := CONTAINER_MANIFEST_HEADER_SIZE_V2;
   if fileSize < CONTAINER_HEADER_SIZE + QWord(minManSize) +
@@ -1866,6 +2185,14 @@ begin
     if version = CONTAINER_VERSION_V1 then
     begin
       if trl[i + 1] <> CONTAINER_END_MAGIC_V1[i] then
+      begin
+        errMsg := 'malformed or truncated container: bad trailer magic';
+        Exit;
+      end;
+    end
+    else if version = CONTAINER_VERSION_SOLID then
+    begin
+      if trl[i + 1] <> CONTAINER_END_MAGIC_V4[i] then
       begin
         errMsg := 'malformed or truncated container: bad trailer magic';
         Exit;
@@ -1952,10 +2279,16 @@ begin
   cont.ManifestSize := manSize;
   cont.ManifestSha := manSha;
 
+  if version = CONTAINER_VERSION_SOLID then
+  begin
+    if not UnpackManifest(manifestData, rawManifest, errMsg) then Exit;
+    manifestData := rawManifest;
+  end;
   if not ParseManifest(manifestData, LongWord(version), entryCount, cont,
     errMsg) then
   begin
     cont.Entries := nil;
+    cont.Blocks := nil;
     Exit;
   end;
   Result := True;
@@ -1992,6 +2325,15 @@ begin
   Result := True;
 end;
 
+function ReadContainerBlockSource(const src: TContainerSource;
+  const b: TContainerBlock; out data: string; out errMsg: string): Boolean;
+begin
+  errMsg := '';
+  Result := SourceReadExactAt(src, b.Offset, b.StoredSize, data, errMsg);
+  if (not Result) and (errMsg = '') then
+    errMsg := 'cannot read solid block';
+end;
+
 function ReadContainerStream(fd: cint; const e: TContainerEntry;
   out data: string; out errMsg: string): Boolean;
 begin
@@ -2006,7 +2348,8 @@ begin
   Result := False;
   data := '';
   if (version <> CONTAINER_VERSION_V1) and (version <> CONTAINER_VERSION) and
-     (version <> CONTAINER_VERSION_V3) then Exit;
+     (version <> CONTAINER_VERSION_V3) and
+     (version <> CONTAINER_VERSION_SOLID) then Exit;
   Result := True;
   SetLength(data, CONTAINER_HEADER_SIZE);
   FillChar(data[1], CONTAINER_HEADER_SIZE, 0);
@@ -2032,10 +2375,12 @@ begin
     Result := QWord(sec);
 end;
 
-function SerializeManifestV(version, metadataPolicy, metadataFeatures: LongWord;
-  const entries: TContainerEntries; const opt: TContainerOptions;
-  const filter: TFilterInfo; out data: string; out errMsg: string): Boolean;
+function SerializeManifestAny(version, metadataPolicy, metadataFeatures: LongWord;
+  const entries: TContainerEntries; const blocks: TContainerBlocks;
+  const opt: TContainerOptions; const filter: TFilterInfo;
+  out data: string; out errMsg: string): Boolean;
 var
+  metaLayout: Boolean;
   total, need: QWord;
   i, nameLen, paramsLen, verLen, metaLen, targetLen: Integer;
   pos: SizeInt;
@@ -2046,9 +2391,20 @@ begin
   Result := False;
   errMsg := '';
   data := '';
-  if version = CONTAINER_VERSION_V3 then
+  metaLayout := (version = CONTAINER_VERSION_V3) or
+    (version = CONTAINER_VERSION_SOLID);
+  if (version = CONTAINER_VERSION_SOLID) and (metadataPolicy = METADATA_NONE) and
+     (metadataFeatures = 0) then
   begin
-    headerSize := CONTAINER_MANIFEST_HEADER_SIZE_V3;
+    headerSize := CONTAINER_MANIFEST_HEADER_SIZE_V4;
+    fixedSize := CONTAINER_ENTRY_FIXED_SIZE_V3;
+  end
+  else if metaLayout then
+  begin
+    if version = CONTAINER_VERSION_SOLID then
+      headerSize := CONTAINER_MANIFEST_HEADER_SIZE_V4
+    else
+      headerSize := CONTAINER_MANIFEST_HEADER_SIZE_V3;
     fixedSize := CONTAINER_ENTRY_FIXED_SIZE_V3;
     if (metadataPolicy <> METADATA_BASIC) and (metadataPolicy <> METADATA_FULL) then
     begin
@@ -2132,7 +2488,7 @@ begin
       errMsg := 'internal error: unsupported entry flags';
       Exit;
     end;
-    if version = CONTAINER_VERSION_V3 then
+    if metaLayout then
     begin
       if (e.MtimeNsec > 999999999) or
          (e.MtimeSec < METADATA_MIN_MTIME_SEC) or
@@ -2262,8 +2618,7 @@ begin
       end;
     end;
   end;
-  if (version = CONTAINER_VERSION_V3) and
-     not ValidateHardlinkGroups(entries, metaErr) then
+  if metaLayout and not ValidateHardlinkGroups(entries, metaErr) then
   begin
     errMsg := 'internal error: ' + metaErr;
     Exit;
@@ -2276,6 +2631,7 @@ begin
     Exit;
   end;
   Inc(total, need);
+  Inc(total, QWord(Length(blocks)) * CONTAINER_BLOCK_RECORD_SIZE);
   for i := 0 to Length(entries) - 1 do
   begin
     e := entries[i];
@@ -2295,7 +2651,7 @@ begin
       errMsg := 'entry filter metadata is too long';
       Exit;
     end;
-    if version = CONTAINER_VERSION_V3 then
+    if metaLayout then
     begin
       if metaLen > METADATA_MAX_BLOB then
       begin
@@ -2353,12 +2709,17 @@ begin
   PutU32(data, pos, LongWord(Length(filter.Params)));
   PutU32(data, pos, LongWord(Length(filter.Version)));
   PutU32(data, pos, 0); { reserved2 }
-  if version = CONTAINER_VERSION_V3 then
+  if metaLayout then
   begin
     PutU32(data, pos, metadataPolicy);
     PutU32(data, pos, metadataFeatures);
     PutU32(data, pos, 0); { reserved3 }
     PutU32(data, pos, 0); { reserved4 }
+  end;
+  if version = CONTAINER_VERSION_SOLID then
+  begin
+    PutU32(data, pos, LongWord(Length(blocks)));
+    PutU32(data, pos, 0); { reserved5 }
   end;
   if pos <> headerSize then
   begin
@@ -2367,6 +2728,12 @@ begin
   end;
   PutBytes(data, pos, filter.Params, Length(filter.Params));
   PutBytes(data, pos, filter.Version, Length(filter.Version));
+  for i := 0 to Length(blocks) - 1 do
+  begin
+    PutU64(data, pos, blocks[i].Offset);
+    PutU64(data, pos, blocks[i].StoredSize);
+    PutU64(data, pos, blocks[i].RawSize);
+  end;
 
   for i := 0 to Length(entries) - 1 do
   begin
@@ -2376,7 +2743,7 @@ begin
     verLen := Length(e.FilterVersion);
     metaLen := 0;
     targetLen := 0;
-    if version = CONTAINER_VERSION_V3 then
+    if metaLayout then
     begin
       metaLen := Length(e.XattrBlob);
       targetLen := Length(e.SymlinkTarget);
@@ -2392,7 +2759,7 @@ begin
     PutU32(data, pos, e.FilterKind);
     PutU32(data, pos, LongWord(paramsLen));
     PutU32(data, pos, LongWord(verLen));
-    if version = CONTAINER_VERSION_V3 then
+    if metaLayout then
     begin
       PutU32(data, pos, e.Mode);
       PutU32(data, pos, e.Uid);
@@ -2407,7 +2774,7 @@ begin
     PutBytes(data, pos, e.Name, nameLen);
     PutBytes(data, pos, e.FilterParams, paramsLen);
     PutBytes(data, pos, e.FilterVersion, verLen);
-    if version = CONTAINER_VERSION_V3 then
+    if metaLayout then
     begin
       PutBytes(data, pos, e.XattrBlob, metaLen);
       PutBytes(data, pos, e.SymlinkTarget, targetLen);
@@ -2419,6 +2786,33 @@ begin
     Exit;
   end;
   Result := True;
+end;
+
+function SerializeManifestV(version, metadataPolicy, metadataFeatures: LongWord;
+  const entries: TContainerEntries; const opt: TContainerOptions;
+  const filter: TFilterInfo; out data: string; out errMsg: string): Boolean;
+begin
+  data := '';
+  if version = CONTAINER_VERSION_SOLID then
+  begin
+    errMsg := 'unsupported container version';
+    Exit(False);
+  end;
+  Result := SerializeManifestAny(version, metadataPolicy, metadataFeatures,
+    entries, nil, opt, filter, data, errMsg);
+end;
+
+function SerializeManifestSolid(metadataPolicy, metadataFeatures: LongWord;
+  const entries: TContainerEntries; const blocks: TContainerBlocks;
+  const opt: TContainerOptions; const filter: TFilterInfo;
+  out data: string; out errMsg: string): Boolean;
+var
+  raw: string;
+begin
+  data := '';
+  Result := SerializeManifestAny(CONTAINER_VERSION_SOLID, metadataPolicy,
+    metadataFeatures, entries, blocks, opt, filter, raw, errMsg) and
+    PackManifest(raw, data, errMsg);
 end;
 
 function SerializeManifest(const entries: TContainerEntries;
@@ -2439,7 +2833,8 @@ begin
   Result := False;
   data := '';
   if (version <> CONTAINER_VERSION_V1) and (version <> CONTAINER_VERSION) and
-     (version <> CONTAINER_VERSION_V3) then Exit;
+     (version <> CONTAINER_VERSION_V3) and
+     (version <> CONTAINER_VERSION_SOLID) then Exit;
   Result := True;
   SetLength(data, CONTAINER_TRAILER_SIZE);
   FillChar(data[1], CONTAINER_TRAILER_SIZE, 0);
@@ -2449,6 +2844,8 @@ begin
       data[i + 1] := CONTAINER_END_MAGIC_V1[i]
     else if version = CONTAINER_VERSION_V3 then
       data[i + 1] := CONTAINER_END_MAGIC_V3[i]
+    else if version = CONTAINER_VERSION_SOLID then
+      data[i + 1] := CONTAINER_END_MAGIC_V4[i]
     else
       data[i + 1] := CONTAINER_END_MAGIC_V2[i];
   end;

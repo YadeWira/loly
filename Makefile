@@ -495,6 +495,7 @@ check: all examples $(LIB_ARCHIVE) $(LIB_DEC_ARCHIVE) $(SHA_KAT_BIN)
 	tests/sha256/sha256_smoke.sh $(SHA_KAT_BIN)
 	tests/cli/cli_smoke.sh
 	tests/cli/container_smoke.sh
+	tests/cli/solid_smoke.sh
 	tests/cli/srep_smoke.sh
 	tests/api_smoke.sh
 	tests/regress/run.sh $(BUILD)/loly

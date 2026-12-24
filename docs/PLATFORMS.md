@@ -51,6 +51,9 @@ Linux host build (unchanged):
   toolchain.  `SOURCE_DATE_EPOCH` defaults to `1797811200`
   (`2026-12-21T00:00:00Z`) and can be overridden in the environment.
 
+**macOS support is theoretical and untested.** No macOS binaries are published and
+releases do not wait for the macOS CI job; do not rely on it working.
+
 macOS host build (Homebrew; CI job `macos` in `.github/workflows/ci.yml`):
 
 - `brew install gcc` plus the official FPC 3.2.4 package

@@ -83,9 +83,44 @@ type
     HardlinkCount: Integer;
   end;
 
-  TSinkMode = (smDiscard, smAtomic, smCompare, smMemory, smStdout, smSplit);
+  TSinkMode = (smDiscard, smAtomic, smCompare, smMemory, smStdout, smSplit,
+    smSolid);
 
   TSplitWriter = class;
+
+  { One file's bytes inside a solid block, in block order.  Entry is nil-like
+    (Wanted false) for files that are not being extracted. }
+  TSolidSlice = record
+    Size: QWord;
+    Wanted: Boolean;
+    Name: string;
+    Sha256: TSha256Digest;
+  end;
+
+  { Cuts the decoded bytes of one solid block back into its files, checking
+    each SHA-256 and, when Staging is set, writing the wanted ones there. }
+  TSolidSplit = class
+  private
+    FSlices: array of TSolidSlice;
+    FCount: Integer;      { slices added }
+    FCur: Integer;        { slice being received }
+    FDone: QWord;         { bytes of it received }
+    FLastWanted: Integer;
+    FCtx: TSha256Ctx;
+    FOut: TAtomicOut;
+    FStaging: string;
+    FNoSync: Boolean;
+    function OpenSlice(out errMsg: string): Boolean;
+    function CloseSlice(out errMsg: string): Boolean;
+  public
+    Finished: Boolean;    { every wanted slice is complete: decoding may stop }
+    WriteUs: QWord;
+    constructor Create(const staging: string; noSync: Boolean; count: Integer);
+    destructor Destroy; override;
+    procedure Add(const slice: TSolidSlice);
+    function Feed(data: PByte; len: QWord; out errMsg: string): Boolean;
+    function Complete: Boolean;
+  end;
 
   PSinkState = ^TSinkState;
   TAtomicOutPtr = ^TAtomicOut;
@@ -93,6 +128,7 @@ type
     Mode: TSinkMode;
     AtomicPtr: TAtomicOutPtr;
     SplitPtr: TSplitWriter;
+    SolidPtr: TSolidSplit;
     CompareFd: cint;
     CompareOffset: QWord;
     OutCount: QWord;
@@ -414,6 +450,18 @@ begin
           Sha256Update(st^.HashCtx, data, QWord(len));
         Result := cint(LOLY_OK);
       end;
+    smSolid:
+      begin
+        if not st^.SolidPtr.Feed(data, QWord(len), errMsg) then
+        begin
+          st^.ErrMsg := errMsg;
+          Exit(cint(LOLY_ERR_FILE));
+        end;
+        Inc(st^.OutCount, QWord(len));
+        if st^.SolidPtr.Finished then
+          Exit(cint(LOLY_ERR_CANCELLED));  { stop early; not an error }
+        Result := cint(LOLY_OK);
+      end;
     smStdout:
       begin
         if not WriteStdoutAll(data^, len, errMsg) then
@@ -431,6 +479,138 @@ begin
   end;
 end;
 
+constructor TSolidSplit.Create(const staging: string; noSync: Boolean;
+  count: Integer);
+begin
+  inherited Create;
+  FSlices := nil;
+  SetLength(FSlices, count);
+  FCount := 0;
+  FCur := 0;
+  FDone := 0;
+  FLastWanted := -1;
+  FStaging := staging;
+  FNoSync := noSync;
+  FillChar(FOut, SizeOf(FOut), 0);
+  FOut.Fd := -1;
+  Finished := False;
+  WriteUs := 0;
+end;
+
+destructor TSolidSplit.Destroy;
+begin
+  if FOut.Active then AtomicAbort(FOut);
+  inherited Destroy;
+end;
+
+procedure TSolidSplit.Add(const slice: TSolidSlice);
+begin
+  FSlices[FCount] := slice;
+  if slice.Wanted then FLastWanted := FCount;
+  Inc(FCount);
+end;
+
+function TSolidSplit.OpenSlice(out errMsg: string): Boolean;
+var
+  target, err2: string;
+begin
+  Result := True;
+  errMsg := '';
+  Sha256Init(FCtx);
+  if (not FSlices[FCur].Wanted) or (FStaging = '') then Exit;
+  target := JoinPath(FStaging, FSlices[FCur].Name);
+  Result := False;
+  if not EnsureDirPath(ExtractFileDir(target), err2) then
+  begin
+    errMsg := 'entry "' + FSlices[FCur].Name + '": ' + err2;
+    Exit;
+  end;
+  FillChar(FOut, SizeOf(FOut), 0);
+  FOut.Fd := -1;
+  if not AtomicBegin(FOut, target, err2) then
+  begin
+    errMsg := 'entry "' + FSlices[FCur].Name + '": ' + err2;
+    Exit;
+  end;
+  Result := True;
+end;
+
+function TSolidSplit.CloseSlice(out errMsg: string): Boolean;
+var
+  digest: TSha256Digest;
+  err2: string;
+  t0: QWord;
+begin
+  Result := False;
+  errMsg := '';
+  if FSlices[FCur].Wanted then
+  begin
+    Sha256Final(FCtx, digest);
+    if not DigestsEqual(digest, FSlices[FCur].Sha256) then
+    begin
+      errMsg := 'entry "' + FSlices[FCur].Name + '": SHA-256 checksum mismatch';
+      Exit;
+    end;
+    if FOut.Active then
+    begin
+      t0 := MonoUs;
+      if not AtomicCommit(FOut, False, FNoSync, err2) then
+      begin
+        errMsg := 'entry "' + FSlices[FCur].Name + '": ' + err2;
+        Exit;
+      end;
+      Inc(WriteUs, MonoUs - t0);
+    end;
+  end;
+  if FCur = FLastWanted then
+    { the rest of the block holds nothing that was asked for }
+    Finished := FCur < High(FSlices);
+  Inc(FCur);
+  FDone := 0;
+  Result := True;
+end;
+
+function TSolidSplit.Feed(data: PByte; len: QWord; out errMsg: string): Boolean;
+var
+  part: QWord;
+  err2: string;
+begin
+  Result := False;
+  errMsg := '';
+  while (len > 0) and not Finished do
+  begin
+    if FCur > High(FSlices) then
+    begin
+      errMsg := 'solid block decodes to more bytes than its files';
+      Exit;
+    end;
+    if (FDone = 0) and not OpenSlice(errMsg) then Exit;
+    part := FSlices[FCur].Size - FDone;
+    if part > len then part := len;
+    if FSlices[FCur].Wanted then
+    begin
+      Sha256Update(FCtx, data, part);
+      if FOut.Active then
+        if not AtomicWrite(FOut, data^, csize_t(part), err2) then
+        begin
+          errMsg := 'entry "' + FSlices[FCur].Name + '": ' + err2;
+          Exit;
+        end;
+    end;
+    Inc(data, part);
+    Dec(len, part);
+    Inc(FDone, part);
+    if FDone = FSlices[FCur].Size then
+      if not CloseSlice(errMsg) then Exit;
+  end;
+  Result := True;
+end;
+
+function TSolidSplit.Complete: Boolean;
+begin
+  Result := Finished or (FCur = Length(FSlices));
+end;
+
 procedure SetupSink(var sink: TlolySink; var st: TSinkState; mode: TSinkMode;
   atomicPtr: TAtomicOutPtr; hashEnabled: Boolean = False;
   memCap: QWord = 0; splitPtr: TSplitWriter = nil);
@@ -438,6 +618,7 @@ begin
   st.Mode := mode;
   st.AtomicPtr := atomicPtr;
   st.SplitPtr := splitPtr;
+  st.SolidPtr := nil;
   st.CompareFd := -1;
   st.CompareOffset := 0;
   st.OutCount := 0;
@@ -1384,6 +1565,252 @@ begin
   Result := True;
 end;
 
+procedure SortSlices(var idxs: array of Integer; lo, hi: Integer;
+  const entries: TContainerEntries);
+var
+  i, j, tmp: Integer;
+  pv: QWord;
+begin
+  if lo >= hi then Exit;
+  pv := entries[idxs[(lo + hi) div 2]].StoredOffset;
+  i := lo;
+  j := hi;
+  while i <= j do
+  begin
+    while entries[idxs[i]].StoredOffset < pv do Inc(i);
+    while entries[idxs[j]].StoredOffset > pv do Dec(j);
+    if i <= j then
+    begin
+      tmp := idxs[i];
+      idxs[i] := idxs[j];
+      idxs[j] := tmp;
+      Inc(i);
+      Dec(j);
+    end;
+  end;
+  if lo < j then SortSlices(idxs, lo, j, entries);
+  if i < hi then SortSlices(idxs, i, hi, entries);
+end;
+
+{ Decode the solid blocks of `cont` that hold a file of `view` (the entries
+  being tested or extracted), verifying each such file; with `staging` set the
+  files are also written there.  Empty files belong to no block. }
+function DecodeSolidBlocks(const src: TContainerSource;
+  const cont, view: TContainer; const opts: TOptions; const staging: string;
+  var codecUs, writeUs: QWord; out errMsg: string): Boolean;
+var
+  b, i, j, n, count: Integer;
+  perBlock: array of array of Integer;   { entry indices of cont }
+  used: array of Integer;
+  wanted: TStringList;                   { "block offset" of view files }
+  split: TSolidSplit;
+  slice: TSolidSlice;
+  e: TContainerEntry;
+  data, filtered, output, err2: string;
+  st: TSinkState;
+  sink: TlolySink;
+  inp: TlolyInput;
+  decOpts: TlolyDecOptions;
+  stats: TlolyCodecStats;
+  cerr: TlolyError;
+  stC: cint;
+  filter: TFilterInfo;
+  raw, cap, outCount, t0, w0, asked: QWord;
+  any: Boolean;
+
+  function SliceKey(const x: TContainerEntry): string;
+  begin
+    Result := HexStr(Int64(x.StoredSize), 8) + HexStr(Int64(x.StoredOffset), 16);
+  end;
+
+begin
+  Result := False;
+  errMsg := '';
+  perBlock := nil;
+  used := nil;
+  SetLength(perBlock, Length(cont.Blocks));
+  SetLength(used, Length(cont.Blocks));
+  for i := 0 to Length(cont.Entries) - 1 do
+    if (cont.Entries[i].Kind = CONTAINER_KIND_FILE) and (cont.Entries[i].Size > 0) then
+    begin
+      b := Integer(cont.Entries[i].StoredSize);
+      if used[b] >= Length(perBlock[b]) then
+        SetLength(perBlock[b], used[b] * 2 + 8);
+      perBlock[b][used[b]] := i;
+      Inc(used[b]);
+    end;
+  wanted := TStringList.Create;
+  split := nil;
+  try
+    wanted.Sorted := True;
+    wanted.CaseSensitive := True;
+    for i := 0 to Length(view.Entries) - 1 do
+      if (view.Entries[i].Kind = CONTAINER_KIND_FILE) and (view.Entries[i].Size > 0) then
+        wanted.AddObject(SliceKey(view.Entries[i]), TObject(PtrInt(i)));
+
+    for b := 0 to Length(cont.Blocks) - 1 do
+    begin
+      if StopRequested then HaltIfStopped;
+      count := used[b];
+      SetLength(perBlock[b], count);
+      SortSlices(perBlock[b], 0, count - 1, cont.Entries);
+      any := False;
+      asked := 0;    { bytes of this block that were asked for: progress }
+      split := TSolidSplit.Create(staging, opts.NoSync, count);
+      for j := 0 to count - 1 do
+      begin
+        e := cont.Entries[perBlock[b][j]];
+        slice.Size := e.Size;
+        slice.Wanted := wanted.Find(SliceKey(e), n);
+        slice.Name := e.Name;
+        slice.Sha256 := e.Sha256;
+        if slice.Wanted then
+        begin
+          any := True;
+          Inc(asked, e.Size);
+          { a selected hardlink takes the place of an unselected base file }
+          slice.Name := view.Entries[PtrInt(wanted.Objects[n])].Name;
+        end;
+        split.Add(slice);
+      end;
+      if not any then
+      begin
+        FreeAndNil(split);
+        Continue;
+      end;
+
+      raw := cont.Blocks[b].RawSize;
+      ProgressBeginUnit(asked);
+      if not ReadContainerBlockSource(src, cont.Blocks[b], data, err2) then
+      begin
+        errMsg := 'solid block ' + IntToStr(b) + ': ' + err2;
+        Exit;
+      end;
+      filter.Kind := cont.FilterKind;
+      filter.Params := cont.FilterParams;
+      filter.Version := cont.FilterVersion;
+      w0 := split.WriteUs;
+      if filter.Kind = FILTER_NONE then
+      begin
+        SetupSink(sink, st, smSolid, nil);
+        st.SolidPtr := split;
+        InitInput(inp);
+        inp.kind := LOLY_IN_BUFFER;
+        inp.data := PByte(PAnsiChar(data));
+        inp.size := csize_t(Length(data));
+        inp.offset := 0;
+        if raw < High(QWord) then cap := raw + 1 else cap := 0;
+        FillDecOptions(opts.Threads, False, cap, decOpts);
+        InitStats(stats);
+        InitError(cerr);
+        t0 := MonoUs;
+        stC := loly_decode(@inp, @sink, @decOpts, @stats, @cerr);
+        Inc(codecUs, MonoUs - t0);
+        if StopRequested then
+        begin
+          FreeAndNil(split);   { closes the file being written }
+          HaltIfStopped;
+        end;
+        if (stC <> LOLY_OK) and not split.Finished then
+        begin
+          errMsg := 'solid block ' + IntToStr(b) + ': ' +
+            CErrorText(cerr, stC, st.ErrMsg);
+          Exit;
+        end;
+        if (not split.Finished) and (st.OutCount <> raw) then
+        begin
+          errMsg := 'solid block ' + IntToStr(b) + ': decoded size mismatch (expected ' +
+            IntToStr(raw) + ' B, got ' + IntToStr(st.OutCount) + ' B)';
+          Exit;
+        end;
+      end
+      else
+      begin
+        ProgressRange(0.0, 0.7);
+        if not FilterDecodeCap(filter, raw, cap, err2) then
+        begin
+          errMsg := 'solid block ' + IntToStr(b) + ': ' + err2;
+          Exit;
+        end;
+        t0 := MonoUs;
+        stC := DecodeStreamToMemory(data, opts.Threads, cap, filtered,
+          outCount, err2, stats);
+        if stC <> LOLY_OK then
+        begin
+          errMsg := 'solid block ' + IntToStr(b) + ': ' + err2;
+          Exit;
+        end;
+        data := '';
+        ProgressRange(0.7, 0.9);
+        if not ApplyFilterInverseEx(filter, filtered, opts.SrepPath, raw,
+          @FilterProgressCb, nil, output, err2) then
+        begin
+          if StopRequested then HaltIfStopped;
+          errMsg := 'solid block ' + IntToStr(b) + ': ' + err2;
+          Exit;
+        end;
+        Inc(codecUs, MonoUs - t0);
+        filtered := '';
+        if QWord(Length(output)) <> raw then
+        begin
+          errMsg := 'solid block ' + IntToStr(b) + ': decoded size mismatch (expected ' +
+            IntToStr(raw) + ' B, got ' + IntToStr(Length(output)) + ' B)';
+          Exit;
+        end;
+        ProgressRange(0.9, 1.0);
+        if not split.Feed(PByte(PAnsiChar(output)), raw, err2) then
+        begin
+          errMsg := err2;
+          Exit;
+        end;
+        output := '';
+      end;
+      if not split.Complete then
+      begin
+        errMsg := 'solid block ' + IntToStr(b) + ': data ends early';
+        Exit;
+      end;
+      Inc(writeUs, split.WriteUs - w0);
+      FreeAndNil(split);
+      data := '';
+      ProgressEndUnit;
+    end;
+    Result := True;
+  finally
+    split.Free;
+    wanted.Free;
+  end;
+end;
+
+{ Verify the files of `view`, a selection of the entries of `cont` (both the
+  same for t and for verification). }
+function CheckSolidEntries(const src: TContainerSource;
+  const cont, view: TContainer; const opts: TOptions; maxTotal: QWord;
+  out totalOut, codecUs: QWord; out errMsg: string): Boolean;
+var
+  writeUs: QWord;
+  i: Integer;
+begin
+  Result := False;
+  codecUs := 0;
+  writeUs := 0;
+  if not ContainerTotalSize(view, totalOut, errMsg) then Exit;
+  if (maxTotal <> 0) and (totalOut > maxTotal) then
+  begin
+    errMsg := '--max-output exceeded';
+    Exit;
+  end;
+  Result := DecodeSolidBlocks(src, cont, view, opts, '', codecUs, writeUs,
+    errMsg);
+  if Result then
+    for i := 0 to Length(view.Entries) - 1 do
+      if view.Entries[i].Kind = CONTAINER_KIND_HARDLINK then
+      begin
+        ProgressBeginUnit(view.Entries[i].Size);
+        ProgressEndUnit;
+      end;
+end;
+
 function CheckContainerEntries(const src: TContainerSource; const cont: TContainer;
   const opts: TOptions; maxTotal: QWord; out totalOut, codecUs: QWord;
   out errMsg: string): Boolean;
@@ -1401,6 +1828,9 @@ begin
   totalOut := 0;
   codecUs := 0;
   errMsg := '';
+  if cont.Version = CONTAINER_VERSION_SOLID then
+    Exit(CheckSolidEntries(src, cont, cont, opts, maxTotal, totalOut, codecUs,
+      errMsg));
   for i := 0 to Length(cont.Entries) - 1 do
   begin
     if StopRequested then
@@ -2550,6 +2980,11 @@ begin
   end;
 end;
 
+function CompareByteOrder(List: TStringList; a, b: Integer): Integer;
+begin
+  Result := CompareStr(List[a], List[b]);
+end;
+
 procedure ProcessAddContainer(const opts: TOptions; var state: TRunState;
   const input: string; var res: TFileResult);
 var
@@ -2570,6 +3005,11 @@ var
   filterSeq: Integer;
   splitW: TSplitWriter;
   verifyReader: TPartReader;
+  solid: Boolean;
+  blocks: TContainerBlocks;
+  solidIdx: array of Integer;     { entries holding data, in walk order }
+  solidPath: array of string;     { their source paths }
+  solidCount: Integer;
 
   procedure AbortOutput;
   begin
@@ -2656,6 +3096,11 @@ var
       e.StoredOffset := currentOffset;
       e.StoredSize := 0;
       e.Method := CONTAINER_METHOD_LOLZ;
+      if solid then
+      begin
+        e.Method := CONTAINER_METHOD_SOLID;
+        e.StoredOffset := 0;
+      end;
       e.Flags := 0;
       e.FilterKind := filterInfo.Kind;
       e.FilterParams := filterInfo.Params;
@@ -2676,6 +3121,31 @@ var
           failMsg := 'entry "' + rel + '": ' + err2;
           Exit;
         end;
+      end;
+      if solid then
+      begin
+        { Encoded after the walk, in an order that puts similar files
+          together (EncodeSolid). }
+        e.Sha256 := Sha256OfString('');
+        if size > High(QWord) - totalInput then
+        begin
+          failMsg := 'container is too large';
+          Exit;
+        end;
+        Inc(totalInput, size);
+        if size > 0 then
+        begin
+          if solidCount >= Length(solidIdx) then
+          begin
+            SetLength(solidIdx, solidCount * 2 + 16);
+            SetLength(solidPath, Length(solidIdx));
+          end;
+          solidIdx[solidCount] := entryCount;
+          solidPath[solidCount] := fullPath;
+          Inc(solidCount);
+        end;
+        AddEntry(e);
+        Exit;
       end;
       origData := '';
       filteredData := '';
@@ -2770,6 +3240,320 @@ var
       ProgressEndUnit;
     finally
       if fd >= 0 then CloseFd(fd);
+    end;
+  end;
+
+  { Files with the same extension, then the same name, go next to each other:
+    matches only reach back as far as the dictionary. }
+  procedure SortSolid;
+  var
+    keys: TStringList;
+    i, p, k: Integer;
+    leaf, ext: string;
+    idx: array of Integer;
+    paths: array of string;
+  begin
+    keys := TStringList.Create;
+    try
+      keys.CaseSensitive := True;
+      for i := 0 to solidCount - 1 do
+      begin
+        leaf := LowerCase(BaseNameOf(entries[solidIdx[i]].Name));
+        ext := '';
+        for p := Length(leaf) downto 2 do
+          if leaf[p] = '.' then
+          begin
+            ext := Copy(leaf, p + 1, MaxInt);
+            Break;
+          end;
+        { #1 sorts below every byte a name may hold }
+        keys.AddObject(ext + #1 + leaf + #1 + entries[solidIdx[i]].Name,
+          TObject(PtrInt(i)));
+      end;
+      keys.Sorted := False;
+      keys.CustomSort(@CompareByteOrder);
+      idx := nil;
+      paths := nil;
+      SetLength(idx, solidCount);
+      SetLength(paths, solidCount);
+      for i := 0 to solidCount - 1 do
+      begin
+        k := PtrInt(keys.Objects[i]);
+        idx[i] := solidIdx[k];
+        paths[i] := solidPath[k];
+      end;
+      for i := 0 to solidCount - 1 do
+      begin
+        solidIdx[i] := idx[i];
+        solidPath[i] := paths[i];
+      end;
+    finally
+      keys.Free;
+    end;
+  end;
+
+  { Read a whole file of the expected size into buf at offset `at`. }
+  function ReadSolidFile(fd: cint; var buf: string; at, size: QWord;
+    out digest: TSha256Digest; out err: string): Boolean;
+  var
+    done, chunk: QWord;
+    got: csize_t;
+    extra: Byte;
+    ctx: TSha256Ctx;
+  begin
+    Result := False;
+    err := '';
+    done := 0;
+    while done < size do
+    begin
+      if StopRequested then HaltIfStopped;
+      chunk := size - done;
+      if chunk > 65536 then chunk := 65536;
+      if not ReadFd(fd, buf[SizeInt(at + done) + 1], csize_t(chunk), got, err) then
+      begin
+        err := 'read failed: ' + err;
+        Exit;
+      end;
+      if got = 0 then
+      begin
+        err := 'file changed while reading (shorter than expected)';
+        Exit;
+      end;
+      Inc(done, got);
+    end;
+    if not ReadFd(fd, extra, 1, got, err) then
+    begin
+      err := 'read failed: ' + err;
+      Exit;
+    end;
+    if got > 0 then
+    begin
+      err := 'file changed while reading (larger than expected)';
+      Exit;
+    end;
+    Sha256Init(ctx);
+    Sha256Update(ctx, @buf[SizeInt(at) + 1], size);
+    Sha256Final(ctx, digest);
+    Result := True;
+  end;
+
+  { One block: sorted files [first, last] of total `raw` bytes -> one stream. }
+  procedure EncodeBlock(first, last: Integer; raw: QWord);
+  var
+    i, n, fd: cint;
+    size, at, stored, t0: QWord;
+    buf, filtered, err2: string;
+    direct: Boolean;
+    encSink: TlolySink;
+    encState: TSinkState;
+    inp: TlolyInput;
+    encOpts: TlolyEncOptions;
+    stats: TlolyCodecStats;
+    cerr: TlolyError;
+    stC: cint;
+    digest: TSha256Digest;
+    what: string;
+
+    function Name1: string;
+    begin
+      Result := entries[solidIdx[first]].Name;
+    end;
+
+  begin
+    if failMsg <> '' then Exit;
+    what := 'solid block ' + IntToStr(Length(blocks));
+    if first = last then what := 'entry "' + Name1 + '"';
+    ProgressBeginUnit(raw);
+    fd := -1;
+    buf := '';
+    filtered := '';
+    { A file alone in its block is streamed from the file, so a large one is
+      not held twice in memory. }
+    direct := (first = last) and (filterInfo.Kind = FILTER_NONE);
+    try
+      if direct then
+      begin
+        if not OpenInputFile(solidPath[first], fd, size, err2) then
+        begin
+          failMsg := 'cannot open "' + Name1 + '": ' + err2;
+          Exit;
+        end;
+        if size <> raw then
+        begin
+          failMsg := what + ': file changed while reading';
+          Exit;
+        end;
+        ProgressRange(0.0, 0.02);
+        if not HashFdAndRewind(fd, size, digest, err2) then
+        begin
+          failMsg := what + ': ' + err2;
+          Exit;
+        end;
+        entries[solidIdx[first]].Sha256 := digest;
+        entries[solidIdx[first]].StoredOffset := 0;
+        entries[solidIdx[first]].StoredSize := QWord(Length(blocks));
+      end
+      else
+      begin
+        if raw > QWord(High(SizeInt)) then
+        begin
+          failMsg := what + ': too large for this build';
+          Exit;
+        end;
+        SetLength(buf, SizeInt(raw));
+        at := 0;
+        for i := first to last do
+        begin
+          n := solidIdx[i];
+          size := entries[n].Size;
+          if not OpenInputFile(solidPath[i], fd, stored, err2) then
+          begin
+            failMsg := 'cannot open "' + entries[n].Name + '": ' + err2;
+            Exit;
+          end;
+          if stored <> size then
+          begin
+            failMsg := 'entry "' + entries[n].Name +
+              '": file changed while reading';
+            Exit;
+          end;
+          if not ReadSolidFile(fd, buf, at, size, digest, err2) then
+          begin
+            failMsg := 'entry "' + entries[n].Name + '": ' + err2;
+            Exit;
+          end;
+          CloseFd(fd);
+          fd := -1;
+          entries[n].Sha256 := digest;
+          entries[n].StoredOffset := at;
+          entries[n].StoredSize := QWord(Length(blocks));
+          Inc(at, size);
+        end;
+        if filterInfo.Kind <> FILTER_NONE then
+        begin
+          ProgressRange(0.05, 0.35);
+          t0 := MonoUs;
+          if not ApplyFilterForwardEx(filterInfo, buf, srepResolved,
+            @FilterProgressCb, nil, filtered, err2) then
+          begin
+            failMsg := what + ': filter failed: ' + err2;
+            if StopRequested then HaltIfStopped;
+            Exit;
+          end;
+          Inc(res.CodecUs, MonoUs - t0);
+          buf := filtered;
+          filtered := '';
+        end;
+      end;
+
+      if opts.DryRun then
+        SetupSink(encSink, encState, smDiscard, nil)
+      else if splitActive then
+        SetupSink(encSink, encState, smSplit, nil, False, 0, splitW)
+      else
+        SetupSink(encSink, encState, smAtomic, @a);
+      InitInput(inp);
+      if direct then
+      begin
+        inp.kind := LOLY_IN_FD;
+        inp.fd := fd;
+        inp.size := raw;
+        ProgressRange(0.02, 1.0);
+      end
+      else
+      begin
+        inp.kind := LOLY_IN_BUFFER;
+        if Length(buf) > 0 then
+          inp.data := PByte(PAnsiChar(buf))
+        else
+          inp.data := nil;
+        inp.size := csize_t(Length(buf));
+        inp.offset := 0;
+        if filterInfo.Kind = FILTER_NONE then
+          ProgressRange(0.02, 1.0)
+        else
+          ProgressRange(0.35, 1.0);
+      end;
+      FillEncOptions(opts, encOpts);
+      { Every extra stream has its own history, which defeats a solid block:
+        without -th use one.  The codec's default splits inputs of 16 MiB and
+        more at levels 1-3; below that it is one stream anyway. }
+      if (not opts.ThreadsGiven) and (opts.Codec.Level < 4) and
+         (inp.size >= 16 * 1024 * 1024) then
+        encOpts.threads := 1;
+      InitStats(stats);
+      InitError(cerr);
+      t0 := MonoUs;
+      stC := loly_encode(@inp, @encSink, @encOpts, @stats, @cerr);
+      Inc(res.CodecUs, MonoUs - t0);
+      if stC <> LOLY_OK then
+      begin
+        failMsg := what + ': ' + CErrorText(cerr, stC, encState.ErrMsg);
+        Exit;
+      end;
+      stored := encState.OutCount;
+      if stored = 0 then
+      begin
+        failMsg := what + ': encoder produced an empty stream';
+        Exit;
+      end;
+      if stored > High(QWord) - currentOffset then
+      begin
+        failMsg := 'container is too large';
+        Exit;
+      end;
+      n := Length(blocks);
+      SetLength(blocks, n + 1);
+      blocks[n].Offset := currentOffset;
+      blocks[n].StoredSize := stored;
+      blocks[n].RawSize := raw;
+      Inc(currentOffset, stored);
+      ProgressEndUnit;
+    finally
+      if fd >= 0 then CloseFd(fd);
+    end;
+  end;
+
+  { Pack the collected files into blocks of at most opts.SolidBlock bytes; a
+    file larger than that gets a block of its own. }
+  procedure EncodeSolid;
+  var
+    i, first, j: Integer;
+    raw, size, limit: QWord;
+    links: TStringList;
+  begin
+    limit := opts.SolidBlock;
+    SortSolid;
+    first := 0;
+    raw := 0;
+    for i := 0 to solidCount - 1 do
+    begin
+      if (failMsg <> '') or StopRequested then Exit;
+      size := entries[solidIdx[i]].Size;
+      if (i > first) and ((raw >= limit) or (size > limit - raw)) then
+      begin
+        EncodeBlock(first, i - 1, raw);
+        first := i;
+        raw := 0;
+      end;
+      Inc(raw, size);
+    end;
+    if (solidCount > first) and (failMsg = '') and not StopRequested then
+      EncodeBlock(first, solidCount - 1, raw);
+    if failMsg <> '' then Exit;
+    { hardlink entries repeat their base file's hash, known only now }
+    links := TStringList.Create;
+    try
+      links.Sorted := True;
+      for i := 0 to entryCount - 1 do
+        if (entries[i].Kind = CONTAINER_KIND_FILE) and (entries[i].LinkId <> 0) then
+          links.AddObject(IntToStr(entries[i].LinkId), TObject(PtrInt(i)));
+      for i := 0 to entryCount - 1 do
+        if (entries[i].Kind = CONTAINER_KIND_HARDLINK) and
+           links.Find(IntToStr(entries[i].LinkId), j) then
+          entries[i].Sha256 := entries[PtrInt(links.Objects[j])].Sha256;
+    finally
+      links.Free;
     end;
   end;
 
@@ -3122,6 +3906,7 @@ var
 
 var
   t0, verifyStart: QWord;
+  verified: Boolean;
 begin
   res.IsContainer := True;
   singleFile := not EntryIsDirectory(input);
@@ -3169,6 +3954,13 @@ begin
     else
       metadataFeatures := MetadataPlatformFeatures;
   end;
+  solid := opts.Solid;
+  if solid then
+    containerVersion := CONTAINER_VERSION_SOLID;
+  blocks := nil;
+  solidIdx := nil;
+  solidPath := nil;
+  solidCount := 0;
   dest := ResolveDest(opts, input);
   splitActive := opts.SplitSize > 0;
   if splitActive then
@@ -3197,6 +3989,8 @@ begin
     Exit;
   end;
   FillContainerOptions(opts, opt);
+  if solid and not opts.ThreadsGiven then
+    opt.Threads := 1;
   FillChar(a, SizeOf(a), 0);
   a.Fd := -1;
   splitW := nil;
@@ -3277,6 +4071,8 @@ begin
     end
     else
       Walk('');
+    if solid and (failMsg = '') and not StopRequested then
+      EncodeSolid;
     res.InBytes := totalInput;
     res.OriginalSize := totalInput;
     if StopRequested then HaltIfStopped;
@@ -3287,8 +4083,13 @@ begin
       Exit;
     end;
     SetLength(entries, entryCount);
-    if not SerializeManifestV(containerVersion, metadataMode, metadataFeatures,
-      entries, opt, filterInfo, manifestData, errMsg) then
+    if solid then
+      verified := SerializeManifestSolid(metadataMode, metadataFeatures,
+        entries, blocks, opt, filterInfo, manifestData, errMsg)
+    else
+      verified := SerializeManifestV(containerVersion, metadataMode,
+        metadataFeatures, entries, opt, filterInfo, manifestData, errMsg);
+    if not verified then
     begin
       AbortOutput;
       res.ErrorMsg := errMsg;
@@ -3351,6 +4152,7 @@ begin
     res.Cont.FilterKind := filterInfo.Kind;
     res.Cont.FilterParams := filterInfo.Params;
     res.Cont.FilterVersion := filterInfo.Version;
+    res.Cont.Blocks := blocks;
     if opts.DryRun then
     begin
       if splitActive then
@@ -3563,11 +4365,124 @@ begin
   end;
 end;
 
+{ The entries `x --include/--exclude` asks for.  Excludes also prune
+  everything below a matching directory; includes match files, hardlinks and
+  symlinks.  Directories above a selected entry are kept.  A selected hardlink
+  whose base file is not selected becomes the file itself. }
+function SelectEntries(const opts: TOptions; const cont: TContainer): TContainer;
+var
+  i, k, n, idx: Integer;
+  keep: array of Boolean;
+  parents, bases: TStringList;
+  e, base: TContainerEntry;
+
+  function Matches(const rel: string): Boolean;
+  var
+    k: Integer;
+  begin
+    Result := False;
+    for k := 0 to opts.IncludeCount - 1 do
+      if GlobMatch(opts.Includes[k], rel) then Exit(True);
+  end;
+
+  function Excluded(const rel: string): Boolean;
+  var
+    k, p: Integer;
+  begin
+    Result := False;
+    for k := 0 to opts.ExcludeCount - 1 do
+    begin
+      if GlobMatch(opts.Excludes[k], rel) then Exit(True);
+      for p := 2 to Length(rel) do
+        if (rel[p] = '/') and GlobMatch(opts.Excludes[k], Copy(rel, 1, p - 1)) then
+          Exit(True);
+    end;
+  end;
+
+  procedure KeepParents(const rel: string);
+  var
+    p: Integer;
+  begin
+    for p := 2 to Length(rel) do
+      if rel[p] = '/' then
+        parents.Add(Copy(rel, 1, p - 1));
+  end;
+
+begin
+  Result := cont;
+  if (opts.IncludeCount = 0) and (opts.ExcludeCount = 0) then Exit;
+  keep := nil;
+  SetLength(keep, Length(cont.Entries));
+  parents := TStringList.Create;
+  bases := TStringList.Create;
+  try
+    parents.CaseSensitive := True;
+    parents.Sorted := True;
+    parents.Duplicates := dupIgnore;
+    bases.Sorted := True;
+    for i := 0 to Length(cont.Entries) - 1 do
+    begin
+      e := cont.Entries[i];
+      if (e.Kind = CONTAINER_KIND_FILE) and (e.LinkId <> 0) then
+        bases.AddObject(IntToStr(e.LinkId), TObject(PtrInt(i)));
+      if e.Kind = CONTAINER_KIND_DIR then Continue;
+      keep[i] := (not Excluded(e.Name)) and
+        ((opts.IncludeCount = 0) or Matches(e.Name));
+      if keep[i] then KeepParents(e.Name);
+    end;
+    for i := 0 to Length(cont.Entries) - 1 do
+    begin
+      e := cont.Entries[i];
+      if (e.Kind = CONTAINER_KIND_DIR) and (not Excluded(e.Name)) and
+         ((opts.IncludeCount = 0) or Matches(e.Name)) then
+      begin
+        keep[i] := True;
+        KeepParents(e.Name);
+      end;
+    end;
+    for i := 0 to Length(cont.Entries) - 1 do
+      if cont.Entries[i].Kind = CONTAINER_KIND_DIR then
+        if parents.Find(cont.Entries[i].Name, idx) then keep[i] := True;
+    Result.Entries := nil;
+    SetLength(Result.Entries, Length(cont.Entries));
+    n := 0;
+    for i := 0 to Length(cont.Entries) - 1 do
+    begin
+      if not keep[i] then Continue;
+      e := cont.Entries[i];
+      if (e.Kind = CONTAINER_KIND_HARDLINK) and
+         bases.Find(IntToStr(e.LinkId), idx) then
+      begin
+        k := PtrInt(bases.Objects[idx]);
+        if not keep[k] then
+        begin
+          base := cont.Entries[k];
+          e.Kind := CONTAINER_KIND_FILE;
+          e.Method := base.Method;
+          e.StoredOffset := base.StoredOffset;
+          e.StoredSize := base.StoredSize;
+          e.FilterKind := base.FilterKind;
+          e.FilterParams := base.FilterParams;
+          e.FilterVersion := base.FilterVersion;
+          { later links of the group now point at this entry }
+          bases.Objects[idx] := TObject(PtrInt(i));
+        end;
+      end;
+      Result.Entries[n] := e;
+      Inc(n);
+    end;
+    SetLength(Result.Entries, n);
+  finally
+    parents.Free;
+    bases.Free;
+  end;
+end;
+
 procedure ProcessExtractContainer(const opts: TOptions; var state: TRunState;
   const input: string; const nameInput: string; const src: TContainerSource;
   var res: TFileResult);
 var
-  cont: TContainer;
+  cont, whole: TContainer;
   errMsg, err2, dest, staging, target, streamData, linkErr: string;
   totalSize, outTotal, cUs, cap: QWord;
   files, dirs, symlinks, hardlinks, i, idx, canonIdx: Integer;
@@ -3610,12 +4525,20 @@ begin
   end;
   res.HasCont := True;
   res.Cont := cont;
+  whole := cont;
+  cont := SelectEntries(opts, whole);
   CountContainerEntries(cont, files, dirs, symlinks, hardlinks);
   res.EntryCount := Length(cont.Entries);
   res.FileCount := files;
   res.DirCount := dirs;
   res.SymlinkCount := symlinks;
   res.HardlinkCount := hardlinks;
+  if ((opts.IncludeCount > 0) or (opts.ExcludeCount > 0)) and
+     (Length(cont.Entries) = 0) then
+  begin
+    WarnFile(input, 'no entry matches --include/--exclude');
+    Inc(state.Counts.Warnings);
+  end;
   if not ContainerTotalSize(cont, totalSize, errMsg) then
   begin
     res.ErrorMsg := errMsg;
@@ -3633,8 +4556,13 @@ begin
 
   if opts.DryRun then
   begin
-    if not CheckContainerEntries(src, cont, opts, opts.MaxOutput, outTotal,
-      cUs, errMsg) then
+    if cont.Version = CONTAINER_VERSION_SOLID then
+      created := CheckSolidEntries(src, whole, cont, opts, opts.MaxOutput,
+        outTotal, cUs, errMsg)
+    else
+      created := CheckContainerEntries(src, cont, opts, opts.MaxOutput,
+        outTotal, cUs, errMsg);
+    if not created then
     begin
       res.ErrorMsg := errMsg;
       Exit;
@@ -3682,12 +4610,50 @@ begin
       end;
     end;
 
-    { 2. regular file entry streams }
+    { 2a. solid blocks, cut back into files; empty files have no data }
+    if cont.Version = CONTAINER_VERSION_SOLID then
+    begin
+      for i := 0 to Length(cont.Entries) - 1 do
+      begin
+        e := cont.Entries[i];
+        if e.Kind <> CONTAINER_KIND_FILE then Continue;
+        Inc(res.OutBytes, e.Size);
+        if e.Size <> 0 then Continue;
+        target := JoinPath(staging, e.Name);
+        if not EnsureDirPath(ExtractFileDir(target), err2) then
+        begin
+          res.ErrorMsg := 'entry "' + e.Name + '": ' + err2;
+          Exit;
+        end;
+        FillChar(fa, SizeOf(fa), 0);
+        fa.Fd := -1;
+        if not AtomicBegin(fa, target, errMsg) then
+        begin
+          res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
+          Exit;
+        end;
+        if not AtomicCommit(fa, False, opts.NoSync, errMsg) then
+        begin
+          if fa.Active then AtomicAbort(fa);
+          res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
+          Exit;
+        end;
+      end;
+      if not DecodeSolidBlocks(src, whole, cont, opts, staging, res.CodecUs,
+        res.WriteUs, errMsg) then
+      begin
+        res.ErrorMsg := errMsg;
+        Exit;
+      end;
+    end;
+
+    { 2b. regular file entry streams }
     for i := 0 to Length(cont.Entries) - 1 do
     begin
       if StopRequested then HaltIfStopped;
       e := cont.Entries[i];
-      if e.Kind <> CONTAINER_KIND_FILE then Continue;
+      if (e.Kind <> CONTAINER_KIND_FILE) or
+         (cont.Version = CONTAINER_VERSION_SOLID) then Continue;
       target := JoinPath(staging, e.Name);
       if not EnsureDirPath(ExtractFileDir(target), err2) then
       begin
@@ -4562,6 +5528,11 @@ begin
       ProcessExtractContainer(opts, state, input, nameInput, src, res);
       Exit;
     end;
+    if (opts.IncludeCount > 0) or (opts.ExcludeCount > 0) then
+    begin
+      res.ErrorMsg := '--include/--exclude select entries of a .llyc container; this is a raw stream';
+      Exit;
+    end;
     if stdoutMode then
     begin
       dest := '-';
@@ -5076,7 +6047,17 @@ begin
     else
       JsonAddStr(o, 'kind', 'file');
     JsonAddQWord(o, 'size', e.Size);
-    JsonAddQWord(o, 'stored_size', e.StoredSize);
+    if (cont.Version = CONTAINER_VERSION_SOLID) and
+       (e.Kind = CONTAINER_KIND_FILE) then
+    begin
+      if e.Size > 0 then
+      begin
+        JsonAddQWord(o, 'block', e.StoredSize);
+        JsonAddQWord(o, 'block_offset', e.StoredOffset);
+      end;
+    end
+    else
+      JsonAddQWord(o, 'stored_size', e.StoredSize);
     JsonAddQWord(o, 'method', QWord(e.Method));
     JsonAddStr(o, 'sha256', Sha256Hex(e.Sha256));
     JsonAddStr(o, 'filter', FilterName(e.FilterKind));
@@ -5136,14 +6117,20 @@ begin
   OutWriteLn('  stored_bytes: ' + IntToStr(res.Cont.FileSize) + ' B (' +
     FormatSize(res.Cont.FileSize) + ')');
   OutWriteLn('  manifest_bytes: ' + IntToStr(res.Cont.ManifestSize) + ' B');
-  OutWriteLn('  method: per-entry ' + LOLY_FORMAT_NAME + ' ' + LOLY_FORMAT_TAG + ' stream');
+  if res.Cont.Version = CONTAINER_VERSION_SOLID then
+    OutWriteLn('  method: solid, ' + IntToStr(Length(res.Cont.Blocks)) +
+      ' block(s), one ' + LOLY_FORMAT_NAME + ' ' + LOLY_FORMAT_TAG +
+      ' stream each')
+  else
+    OutWriteLn('  method: per-entry ' + LOLY_FORMAT_NAME + ' ' + LOLY_FORMAT_TAG + ' stream');
   OutWriteLn('  filter: ' + FilterName(res.Cont.FilterKind));
   if res.Cont.FilterKind <> FILTER_NONE then
   begin
     OutWriteLn('  filter_params: ' + res.Cont.FilterParams);
     OutWriteLn('  filter_version: ' + res.Cont.FilterVersion);
   end;
-  if res.Cont.Version >= CONTAINER_VERSION_V3 then
+  if (res.Cont.Version = CONTAINER_VERSION_V3) or
+     (res.Cont.MetadataPolicy <> METADATA_NONE) then
   begin
     OutWriteLn('  metadata: ' + MetadataPolicyName(res.Cont.MetadataPolicy));
     if res.Cont.MetadataPolicy <> METADATA_NONE then
@@ -5172,7 +6159,10 @@ begin
   if res.HardlinkCount > 0 then
     line := line + ', ' + IntToStr(res.HardlinkCount) + ' hardlinks';
   line := line + '), filter ' + FilterName(res.Cont.FilterKind);
-  if res.Cont.Version >= CONTAINER_VERSION_V3 then
+  if res.Cont.Version = CONTAINER_VERSION_SOLID then
+    line := line + ', solid (' + IntToStr(Length(res.Cont.Blocks)) + ' blocks)';
+  if (res.Cont.Version = CONTAINER_VERSION_V3) or
+     (res.Cont.MetadataPolicy <> METADATA_NONE) then
     line := line + ', metadata ' + MetadataPolicyName(res.Cont.MetadataPolicy) +
       ' (' + MetadataFeaturesText(res.Cont.MetadataFeatures, ',') + ')';
   OutWriteLn(line);
@@ -5191,8 +6181,14 @@ begin
         ContainerEntryMetaText(res.Cont, e))
     else
     begin
-      line := '  f  ' + IntToStr(e.Size) + ' B  stored ' +
-        IntToStr(e.StoredSize) + ' B  ' + e.Name;
+      if res.Cont.Version <> CONTAINER_VERSION_SOLID then
+        line := '  f  ' + IntToStr(e.Size) + ' B  stored ' +
+          IntToStr(e.StoredSize) + ' B  ' + e.Name
+      else if e.Size = 0 then
+        line := '  f  0 B  ' + e.Name
+      else
+        line := '  f  ' + IntToStr(e.Size) + ' B  block ' +
+          IntToStr(e.StoredSize) + '  ' + e.Name;
       if e.FilterKind <> FILTER_NONE then
         line := line + '  [' + FilterName(e.FilterKind) + ']';
       OutWriteLn(line + ContainerEntryMetaText(res.Cont, e));
@@ -5302,6 +6298,11 @@ begin
       if res.HasCont then
       begin
         JsonAddInt(o, 'container_version', res.Cont.Version);
+        if res.Cont.Version = CONTAINER_VERSION_SOLID then
+        begin
+          JsonAddBool(o, 'solid', True);
+          JsonAddInt(o, 'solid_blocks', Length(res.Cont.Blocks));
+        end;
         JsonAddQWord(o, 'original_size', res.OriginalSize);
         JsonAddQWord(o, 'stored_bytes', res.Cont.FileSize);
         JsonAddQWord(o, 'manifest_bytes', res.Cont.ManifestSize);

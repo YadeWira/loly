@@ -402,6 +402,10 @@ static int enc_build_candidates(const uint8_t *s, uint32_t n,
 /* Segmented encode: chunk size, fully tried chunk types, raw model. */
 #define ENC_SCREEN_CHUNK 32768u
 #define ENC_SCREEN_KEEP 3
+/* Whole chunks with more candidates than that: sample size and how many
+ * (type 0 included) get a full trial. */
+#define ENC_WHOLE_SAMPLE 32768u
+#define ENC_WHOLE_KEEP 2
 #define ENC_SCREEN_GM 4
 #define ENC_STRIDE_MAX 2048u
 
@@ -501,6 +505,109 @@ static void enc_add_cand(enc_cand out[], int *cnt, int type, uint32_t aux)
     }
 }
 
+/* Row length in bytes of picture-like data: a lag of 8..32768 bytes whose
+ * mean absolute difference stands clearly below the average over all lags,
+ * or 0.  The smallest near-best lag is taken, so that a multiple of the row
+ * does not win.  Sampled: 512 bytes per lag. */
+#define ENC_ROW_LAG_MAX 32768u
+static uint32_t enc_find_row_bytes(const uint8_t *s, uint32_t n)
+{
+    uint32_t max_lag = n / 4u;
+    uint32_t pos[8];
+    uint32_t *score;
+    uint32_t lag;
+    uint32_t w;
+    uint32_t i;
+    uint64_t total = 0u;
+    uint32_t best = 0xFFFFFFFFu;
+    uint32_t mean;
+    uint32_t found = 0u;
+    if (max_lag > ENC_ROW_LAG_MAX) {
+        max_lag = ENC_ROW_LAG_MAX;
+    }
+    if (max_lag < 64u || n - max_lag < 64u * 8u) {
+        return 0u;
+    }
+    score = (uint32_t *)malloc((size_t)(max_lag + 1u) * sizeof(*score));
+    if (score == NULL) {
+        return 0u; /* only the ratio suffers */
+    }
+    for (w = 0u; w < 8u; w++) {
+        pos[w] = max_lag +
+                 (uint32_t)(((uint64_t)(n - max_lag - 64u) * w) / 7u);
+    }
+    for (lag = 8u; lag <= max_lag; lag++) {
+        uint32_t sum = 0u;
+        for (w = 0u; w < 8u; w++) {
+            const uint8_t *a = s + pos[w];
+            const uint8_t *b = a - lag;
+            for (i = 0u; i < 64u; i++) {
+                int d = (int)a[i] - (int)b[i];
+                sum += (uint32_t)(d < 0 ? -d : d);
+            }
+        }
+        score[lag] = sum;
+        total += sum;
+        if (sum < best) {
+            best = sum;
+        }
+    }
+    mean = (uint32_t)(total / (max_lag - 7u));
+    if ((uint64_t)best * 4u < (uint64_t)mean * 3u) {
+        uint32_t limit = best + best / 8u;
+        for (lag = 8u; lag <= max_lag; lag++) {
+            if (score[lag] <= limit) {
+                /* the bottom of this dip */
+                while (lag < max_lag && score[lag + 1u] < score[lag]) {
+                    lag++;
+                }
+                found = lag;
+                break;
+            }
+        }
+    }
+    free(score);
+    return found;
+}
+
+/* Raw picture and sample candidates: the most promising element size without
+ * a row width, and the most promising one that divides the detected row. */
+static void enc_add_raw_cands(const uint8_t *s, uint32_t n, enc_cand out[],
+                              int *cnt)
+{
+    uint32_t plain;
+    uint32_t cost[5];
+    uint32_t row;
+    uint32_t u;
+    uint32_t flat = 0u;
+    uint32_t wide = 0u;
+    if (n < 4096u || enc_sample_all_same(s, n)) {
+        return;
+    }
+    plain = enc_residual_cost(s, n, 0u);
+    row = enc_find_row_bytes(s, n);
+    if (row != 0u && enc_residual_cost(s, n, row) > plain - plain / 4u) {
+        row = 0u; /* a period, but rows predict too little to matter */
+    }
+    for (u = 1u; u <= 4u; u++) {
+        cost[u] = enc_residual_cost(s, n, u);
+        if (cost[u] < plain - plain / 16u &&
+            (flat == 0u || cost[u] < cost[flat])) {
+            flat = u;
+        }
+        if (row != 0u && row % u == 0u && cost[u] < plain + plain / 4u &&
+            (wide == 0u || cost[u] < cost[wide])) {
+            wide = u;
+        }
+    }
+    if (flat != 0u) {
+        enc_add_cand(out, cnt, (int)flat, 0u);
+    }
+    if (wide != 0u) {
+        enc_add_cand(out, cnt, (int)wide, row / wide);
+    }
+}
+
 static int enc_build_screen_candidates(const uint8_t *s, uint32_t n,
                                        const lolz_enc_cfg *cfg,
                                        enc_cand out[])
@@ -525,6 +632,7 @@ static int enc_build_screen_candidates(const uint8_t *s, uint32_t n,
             enc_add_cand(out, &cnt, (int)unit, w);
         }
     }
+    enc_add_raw_cands(s, n, out, &cnt);
     for (t = 12; t <= 15; t++) {
         enc_add_cand(out, &cnt, t, 0u);
     }
@@ -603,6 +711,7 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
     lolz_enc_snap wsnap;
     lolz_enc_msnap wmsnap;
     int win_i = -1;
+    uint32_t sample;
     memset(&wsnap, 0, sizeof(wsnap));
     memset(&wmsnap, 0, sizeof(wmsnap));
 
@@ -626,6 +735,9 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
     } else {
         ncand = enc_build_candidates(sdata, clen, cfg, cands,
                                      ENC_MAX_CANDS);
+        if (cfg->raw_detect) {
+            enc_add_raw_cands(sdata, clen, cands, &ncand);
+        }
     }
     lolz_enc_state_snapshot(st, snap);
     lolz_enc_msnap_take_rolz(m, msnap);
@@ -640,10 +752,20 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
     }
     /* Rank many candidates on the head of the chunk, keep the generic model
        plus the best ones for the full trial. */
-    if (cfg->screen && ncand > ENC_SCREEN_KEEP && clen > ENC_SCREEN_SAMPLE) {
+    /* A sample for ranking whole chunks must hold several rows. */
+    sample = ENC_SCREEN_SAMPLE;
+    if (!cfg->screen) {
+        sample = ENC_WHOLE_SAMPLE;
+        for (i = 1; i < ncand; i++) {
+            if (cands[i].type >= 1 && cands[i].type <= 4 &&
+                cands[i].aux * (uint32_t)cands[i].type * 6u > sample) {
+                sample = cands[i].aux * (uint32_t)cands[i].type * 6u;
+            }
+        }
+    }
+    if (ncand > ENC_SCREEN_KEEP && clen > sample) {
         size_t score[ENC_MAX_CANDS];
-        uint32_t sample = ENC_SCREEN_SAMPLE;
-        int keep = ENC_SCREEN_KEEP;
+        int keep = cfg->screen ? ENC_SCREEN_KEEP : ENC_WHOLE_KEEP;
         int saved_mode = m->parser_mode;
         /* ranking only needs relative sizes: the fast parser is enough */
         m->parser_mode = LOLZ_ENC_PARSER_GREEDY;
@@ -2676,9 +2798,9 @@ static int enc_auto_passes(const uint8_t *input, size_t len,
                      (cfg->bm != 0 || cfg->bc != 0 || cfg->bll != 4 ||
                       cfg->blr != 4 || cfg->blo != 8);
         passes = (tune_model ? 3u : 2u) + (cfg->screen ? 2u : 0u);
-        /* Levels 4 and 5: the first passes encode exactly as 0.4.0 did; class
-         * 0 and segmented chunks are extra candidates, kept only if smaller,
-         * so the output is never larger. */
+        /* Levels 4 and 5: the first passes encode whole chunks without class
+         * 0; class 0 and segmented chunks are extra candidates, kept only if
+         * smaller. */
         if (cfg->screen) {
             cg.short_rep = 0;
             co.short_rep = 0;

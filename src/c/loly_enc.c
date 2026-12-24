@@ -401,7 +401,13 @@ static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
     /* The model-context candidate costs a third full pass and gains about
        0.05 %: only levels 4 and 5 run it. */
     cfg->model_pass = (level >= 4) ? 1 : 0;
-    cfg->gm = 2;
+    /* Raw graphics/sample models: run both record models and adapt which one
+       is coded (X = 2), no warm-up.  About 4 % smaller on raw pictures than
+       the fixed second model (X = 1), at about the same cost. */
+    cfg->gm = 4;
+    /* Raw picture/sample candidates with a detected row width.  Level 1 skips
+       them: they cost up to 80 % more time there on pictures and audio. */
+    cfg->raw_detect = (cfg->detect && level >= 2) ? 1 : 0;
     cfg->dmX = 0;
     cfg->dmY = 0;
     cfg->bm = 4;

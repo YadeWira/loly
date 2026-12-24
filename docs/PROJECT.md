@@ -49,8 +49,9 @@ Decisions (Wira, 2026-12-20):
   advice; FreePascal 3.2.4 required.  Faster compression: automatic streams at levels
   1-3 (at least 8 MiB of input each; very repetitive data compresses up to 8x worse than
   with `--threads=1`), parallel candidate passes; stream formats unchanged.
-- Future ideas/backlog (after 0.7.0): see `docs/ROADMAP.md` (solid container mode,
-  encoder/decoder tuning, CLS Windows/VM matrix, verification follow-ups, optional
+- 0.8.0 (2026-12-24): encoder ratio tuning (raw/image/audio), opt-in solid containers (`a --solid`, container version 4) and
+  `x --include/--exclude`; raw streams and default containers unchanged.
+- Future ideas/backlog (after 0.8.0): see `docs/ROADMAP.md` (encoder/decoder tuning, CLS Windows/VM matrix, verification follow-ups, optional
   non-v22c4b extensions).
 - File extension policy (Wira, 2026-12-21): loly's default compressed-output extension
   is **`.lly`**; **`.loly`** is also accepted as an alias/input suffix; original **`.lolz`**

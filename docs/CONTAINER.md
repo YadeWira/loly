@@ -1,6 +1,6 @@
 # loly container (`.llyc`), folder support and dedup filters
 
-Status: container versions 1–3 (0.3.0 release WP37 + WP40; 0.4.0 adds WP41
+Status: container versions 1–4 (4 is the opt-in solid layout, `a --solid`); 1–3 (0.3.0 release WP37 + WP40; 0.4.0 adds WP41
 entry-selection globs/stale-staging cleanup, WP44 opt-in version 3 metadata
 policy and WP45 split volumes). This is a separate, versioned container
 format for multiple files and directories with an optional per-container
@@ -16,9 +16,11 @@ SREP) are documented in [SREP.md](SREP.md).
   filter.
 - A container holds a list of entries (directories and regular files). Each
   regular file is stored as an **independent, complete lolz v22c4b stream**
-  produced through the existing C codec ABI (`loly_encode`). There is no solid
-  mode yet: files can be decoded, tested, verified and accessed
-  independently. Streams are written sequentially in manifest order.
+  produced through the existing C codec ABI (`loly_encode`), so files can be
+  decoded, tested, verified and accessed independently. Streams are written
+  sequentially in manifest order. The opt-in solid layout
+  ([version 4](#version-4-solid)) stores one stream per block of files
+  instead.
 - Version 2 adds per-container and per-entry filter metadata:
   `filter` = `none` (default), `osrep` or `srep`, plus canonical parameters
   and implementation version strings. Compression is
@@ -332,18 +334,106 @@ Creation and extraction rules for metadata:
   inode identity, then directory metadata is applied to the destination
   directories deepest-first.
 
+### Version 4 (solid)
+
+Written only by `a --solid[=SIZE]`; header version `4`, trailer end magic
+`LLYCEOF4` (`4c 4c 59 43 45 4f 46 34`), manifest version `4`. Header, trailer
+and the manifest SHA-256 are as in version 2. Versions 1–3 are still what is
+written without `--solid`, byte for byte. loly 0.7.0 and older refuse a
+version 4 container with `unsupported container version 4`.
+
+**Payload**: a contiguous run of blocks from offset 32 to the manifest. Each
+block is one complete v22c4b stream over the bytes of several files laid end
+to end (after the container filter, if any: OSREP/SREP run once per block, so
+they also find repeats between its files). Files are ordered by lower-case
+extension, then lower-case name, then path, and packed into blocks of at most
+SIZE original bytes (default 64 MiB, 64 KiB..1 GiB). A file is never split: one
+larger than SIZE gets a block of its own. Empty files belong to no block.
+
+**Stored manifest**: unlike versions 1-3 it is compressed, since solid
+containers are for many files. `manifest_offset`/`manifest_size` and the
+trailer's SHA-256 refer to the stored bytes:
+
+| offset | size | field |
+|---:|---:|---|
+| 0 | 4 | magic `"LMZ1"` |
+| 4 | 4 | reserved (`u32`, must be `0`) |
+| 8 | 8 | manifest size before compression (`u64`, `104` .. 64 MiB) |
+| 16 | rest | one v22c4b stream decoding to exactly that many bytes |
+
+The reader checks the SHA-256, then the prefix, decodes with the declared size
+as the output limit and requires exactly that length. Everything below
+describes the decoded manifest.
+
+**Manifest header** (104 bytes): the version 3 header of 96 bytes (version `4`;
+the metadata policy may also be `0` with feature mask `0`, the default),
+followed by
+
+| offset | size | field |
+|---:|---:|---|
+| 96 | 4 | block count (`u32`, at most the entry count) |
+| 100 | 4 | reserved (`u32`, must be `0`) |
+
+Then the global filter params and version bytes, then the **block table**, one
+24-byte record per block:
+
+| offset | size | field |
+|---:|---:|---|
+| 0 | 8 | stored offset of the block's stream (`u64`) |
+| 8 | 8 | stored size (`u64`, `> 0`) |
+| 16 | 8 | original size of the block (`u64`, `> 0`) |
+
+Then the entries, laid out exactly as in version 3 (124-byte header; all
+metadata fields `0` when the policy is `0`), in the same walk order as other
+versions. For a regular file, three fields change meaning:
+
+| offset | size | field |
+|---:|---:|---|
+| 16 | 8 | offset of the file's first byte inside its decoded block |
+| 24 | 8 | block number |
+| 32 | 4 | method = `2` (slice of a solid block) |
+
+An empty file has offset `0`, block `0` and the SHA-256 of no bytes.
+
+**Validation**, before anything is decoded or written: the blocks are
+contiguous, start at offset 32 and end exactly at the manifest; every file
+slice lies inside its block; the slices of each block cover it with no gap or
+overlap and add up to its declared original size. All other version 3 rules
+(paths, metadata, hardlink groups, symlink targets) apply unchanged.
+
+**Extraction** decodes each block once and cuts the output into its files,
+verifying each file's SHA-256, inside the usual staging directory; nothing is
+published unless every selected file verifies. An unfiltered block is streamed
+to disk (memory: the block's compressed bytes plus the decoder's dictionary);
+a filtered block is held in memory (decoded and unfiltered). `t` and the
+verification after `a` check every file.
+
+**Trade-offs**: `x --include` has to decode a block from its start up to the
+last file asked for; damage in a block loses all its files, and as with any bad
+entry the extraction then fails as a whole (`x --include` can still take files
+from the other blocks); creating uses memory for one
+block plus the encoder. Unless `-th` is given, a solid block is compressed as
+one stream (levels 1-3 would otherwise split 16 MiB and more into streams with
+separate histories), so large blocks are compressed on one thread: on large
+mixed data creating a solid container can take about 3x as long as a normal one.
+`-th 0` trades ratio for speed and memory (33% larger on 30 source snapshots,
+9% on 105 MB of mixed files, 2-8x faster). A block
+larger than the level's dictionary (16/32/64/256/1024 MiB for levels 1-5) finds
+little more without `--dict`.
+
 ### Bounds and malformed input
 
 The reader never trusts container fields:
 
 - minimum file size is `32 + 64 + 80 = 176` bytes (v1),
-  `32 + 80 + 80 = 192` bytes (v2) or `32 + 96 + 80 = 208` bytes (v3);
+  `32 + 80 + 80 = 192` bytes (v2) or `32 + 96 + 80 = 208` bytes (v3); v4 needs
+  a stored manifest of more than 16 bytes that decodes to at least 104;
 - manifest size is capped at **64 MiB**, entry count at **1,000,000**, name
   length at **4096** bytes, path component at **255** bytes, path components
   at **256**; filter params at **4096** bytes and filter version at **256**
   bytes per entry/global (and repeated per entry within the manifest size cap);
 - the manifest SHA-256, total size, manifest/trailer geometry, entry count,
-  version, trailer magic (v1/v2/v3), kind/method/flags, directory zero fields
+  version, trailer magic (v1-v4), kind/method/flags, directory zero fields
   and file stream offsets/sizes are all checked before any allocation or
   decode;
   entry count is also checked against the manifest byte budget before
@@ -584,9 +674,18 @@ name. Using `--include`/`--exclude` with an unfiltered regular-file input
 (which would otherwise be written as a raw `.lly` stream) is a usage error
 (exit 2) with no output. If selection removes every entry, a valid empty
 container (0 entries) is produced; `t`/`x`/`list`/`info` handle it normally
-(`x` creates the destination directory). Both options are valid only for `a`;
-using them with `x`, `t`, `info`, `list`, `bench` or `selftest` is a usage error
+(`x` creates the destination directory). Both options are valid for `a` and `x`;
+using them with `t`, `info`, `list`, `bench` or `selftest` is a usage error
 (exit 2).
+
+On `x`, the same two options extract part of a container (any version).
+Excludes prune a matching directory and everything below it; includes match
+files, hardlinks and symlinks by their own path, and a directory that matches is
+created; directories above a selected entry are kept. A selected hardlink whose
+base file is not selected becomes the file itself. If nothing matches, a warning
+is printed and the destination is an empty directory. `--max-output` and the
+free-space check count the selected files only. On a raw stream the options are
+an error (exit 1); on `t`, `list` and `info` a usage error.
 
 #### Metadata policy (`--metadata=MODE`, `--no-metadata`)
 
@@ -840,7 +939,7 @@ embedded (e.g. corrupt stream) or external SREP driver are file errors
   external process or one in-process library call per entry and also stages
   the file in memory/temp.
 - Entry selection (`--include`/`--exclude`) is per-entry path globbing only;
-  no size/age/content-based excludes, no solid blocks, or ACLs. Split volumes
+  no size/age/content-based excludes and no ACLs. Split volumes
   (`--split` creation and automatic contiguous `.001` part reading for raw
   streams and containers, including decoder-only builds) are supported.
   Streaming stdin/stdout is supported by the CLI for raw streams and for
@@ -863,4 +962,4 @@ embedded (e.g. corrupt stream) or external SREP driver are file errors
 - Version 1 and 2 containers remain supported for reading; v2 and v3 readers
   reject unknown flags/kinds/methods/filter ids/metadata policies/features and
   metadata mismatches rather than guessing. A future format version may add
-  solid blocks/ACLs/etc.
+  ACLs etc. Solid blocks (version 4) are decoded and encoded one at a time.

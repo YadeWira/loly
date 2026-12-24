@@ -1,6 +1,6 @@
 # loly roadmap / future ideas
 
-Status: ideas and work items **after** the 0.7.0 release. Nothing here is a compatibility
+Status: ideas and work items **after** the 0.8.0 release. Nothing here is a compatibility
 promise; item order/scope can change with Wira's priorities. Only lolz **v22c4b** is in
 scope (older lolz versions are discarded; reading ytool `.ytp` containers is discarded /
 not planned).
@@ -15,12 +15,18 @@ not planned).
    regressions, extra literal models/exposed model-context knobs, special-model price-optimal selection, detector segmentation/
    width tuning, further ldmf/level presets; decoder memory/cache tuning and extra
    fuzz/sanitizer campaigns.
-3. **Hard:** optional container solid/whole-container mode; multithreaded decoder and
+3. **Hard:** multithreaded decoder and
    SIMD/assembly hot paths beyond the 0.3.0 C fast paths; automated Windows 7/10/XP VM matrix
    and FreeArc/unarc integration tests.
 4. **Hardest / last:** Windows CLS transfer worker (`named events/mappings`), optional
    32-bit `cls-lolz.dll` (`ClsMain`), and optional non-v22c4b extensions (separate
    container/layer or future format version).
+
+## Completed in 0.8.0 (2026-12-24)
+
+- Solid `.llyc` containers (`a --solid`, format version 4) and `x --include/--exclude`.
+- Encoder ratio tuning for raw/image/audio data: model default, price-based choice inside
+  special chunks, row-width detection.
 
 ## Completed in 0.7.0 (2026-12-23)
 
@@ -148,7 +154,7 @@ not planned).
   archives with docs, `SHA256SUMS`; extension default `.lly` (`.loly` alias, `.lolz`
   input supported); Wine verification and CI.
 
-## After 0.7.0
+## After 0.8.0
 
 ### Verification follow-ups
 
@@ -161,8 +167,10 @@ not planned).
 
 ### CLI / container features
 
-- Optional whole-container/solid dedup mode (currently per-entry independent streams
-  only); mixed-filter entries if useful.
+- Solid containers (`a --solid`, done in 0.8.0): possible follow-ups are encoding
+  several blocks at once, one stream with parallel candidate passes at levels 1-3
+  for blocks of 16 MiB and more (needs an encoder option), and `t`/`list` selection;
+  mixed-filter entries if useful.
 - Metadata extensions beyond v3 (ACLs, special files, absolute/escaping symlink policy,
   Windows ACL/owner preservation) if wanted.
 - Size/age/content-based entry selection beyond path globs; package-manager manifests

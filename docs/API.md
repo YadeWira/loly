@@ -29,11 +29,11 @@ build matrix in `docs/PLATFORMS.md`.
   `loly_dec.h`). The FreePascal mirror is `LOLY_ABI_VERSION = 2` in
   `src/fpc/loly_capi.pas`.
 - **Codec version string**: `loly_codec_version()` returns a static string
-  (`"0.7.0"` for this tree); `loly_codec_capabilities()` returns a bitmask of
+  (`"0.8.0"` for this tree); `loly_codec_capabilities()` returns a bitmask of
   `LOLY_CAP_DECODE | LOLY_CAP_ENCODE | LOLY_CAP_INSPECT` (`7` in the full
   library, `5` in decoder-only builds). Stream format version is 22 (lolz
   v22c4b). The C API covers raw v22c4b streams only; `.llyc` containers
-  (v1/v2/v3 metadata, split volumes) and OSREP/SREP filters are CLI-layer
+  (v1-v4: metadata, solid blocks, split volumes) and OSREP/SREP filters are CLI-layer
   features documented in `docs/CONTAINER.md` and `docs/SREP.md`.
 - **Designated stable API**:
   - C: the types, constants and functions declared in `src/c/loly_dec.h`

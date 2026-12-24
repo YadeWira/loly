@@ -13,7 +13,7 @@ uses
 
 const
   LOLY_NAME = 'loly';
-  LOLY_VERSION = '0.7.0';
+  LOLY_VERSION = '0.8.0';
   LOLY_FORMAT_NAME = 'lolz';
   LOLY_FORMAT_TAG = 'v22c4b';
   LOLY_FORMAT_NOTE = 'lolz v22c4b stream format';
@@ -170,6 +170,8 @@ type
     { Container metadata policy (a: --metadata=none|basic|full; x: none). }
     MetadataMode: LongWord;
     MetadataGiven: Boolean;
+    Solid: Boolean;          { a --solid: files share a stream per block }
+    SolidBlock: QWord;       { most original bytes per block }
   end;
 
 function CommandName(c: TCommand): string;
@@ -234,6 +236,8 @@ begin
   o.ExcludeCount := 0;
   o.MetadataMode := METADATA_NONE;
   o.MetadataGiven := False;
+  o.Solid := False;
+  o.SolidBlock := 0;
 end;
 
 procedure AddInput(var o: TOptions; const s: string);

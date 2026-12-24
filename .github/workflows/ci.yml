@@ -136,8 +136,11 @@ jobs:
       - name: Static Linux x64 checks
         run: make check_static
 
+  # macOS support is theoretical: this job is informative and never blocks a
+  # release (GitHub's macOS runners are often unavailable).
   macos:
     runs-on: macos-latest
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - name: Install GCC (Homebrew)

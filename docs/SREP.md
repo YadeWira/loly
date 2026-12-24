@@ -294,8 +294,9 @@ reported as an error (exit 1) and no output is created.
   file is unchanged.
 - One filter per container (no mixed filters in the same manifest); no
   `osrep_cli` CLI-scripting surface (the v6 encoder/decoder units are called
-  directly over memory streams); no solid/multi-file dedup across entries yet
-  (dedup is per-entry through the loly stream; each file is independent).
+  directly over memory streams). Dedup is per entry (each file independent),
+  except in solid containers (`a --solid`), where the filter runs once over each
+  block and also finds repeats between its files.
 - Filter decoding is memory-based for filtered entries (original + filter
   output bounded as above); SREP is one external process per entry (executable
   driver) or one in-process `srep_run` call per entry (library driver).

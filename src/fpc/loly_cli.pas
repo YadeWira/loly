@@ -27,10 +27,10 @@ const
   BuiltOS = {$I %FPCTARGETOS%};
 
 const
-  KnownOptions: array[0..49] of string = (
+  KnownOptions: array[0..50] of string = (
     '--help', '--version', '--force', '--dry-run', '--quiet', '--progress',
     '--no-progress', '--stats', '--json', '--no-verify', '--no-sync',
-    '--clean-temps', '--split', '--include', '--exclude', '--metadata',
+    '--clean-temps', '--split', '--include', '--exclude', '--solid', '--metadata',
     '--no-metadata', '--output', '--output-dir', '--threads', '--max-output',
     '--runs', '--level', '--dict', '--block-size', '--lmode',
     '--parser-paths', '--ldmf', '--ldmf-min-len', '--ldmf-memory',
@@ -206,7 +206,14 @@ begin
   WriteLn('  --osrep and --srep are exclusive (exit 2); SREP 3.94+ recommended (3.93a warns);');
   WriteLn('  decoding a filtered container needs the embedded OSREP or the SREP driver.');
   WriteLn;
-  WriteLn('container entry selection (a; only entries in .llyc containers):');
+  WriteLn('solid containers (a; off by default):');
+  WriteLn('  --solid                files share one stream, so what they have in common is stored');
+  WriteLn('  --solid=SIZE           once; SIZE is the most data per stream (block), 64K..1G,');
+  WriteLn('                         default 64M. A larger file gets a block of its own. Uses one');
+  WriteLn('                         thread unless -th is given (more streams compress worse).');
+  WriteLn('                         Damage or selective x costs a whole block. Needs loly 0.8+.');
+  WriteLn;
+  WriteLn('container entry selection (a, x; only entries in .llyc containers):');
   WriteLn('  -i GLOB, --include=GLOB  keep only matching entries (repeatable; OR within list)');
   WriteLn('  -x GLOB, --exclude=GLOB  drop matching entries/directories and subtrees (repeatable)');
   WriteLn('                         globs: case-sensitive full relative /-paths; * = any chars');
@@ -523,6 +530,23 @@ begin
         UsageError('--metadata: none, basic or full, not "' + v + '"');
       opts.MetadataGiven := True;
     end
+    else if a = '--solid' then
+    begin
+      opts.Solid := True;
+      opts.SolidBlock := CONTAINER_SOLID_DEFAULT_BLOCK;
+    end
+    else if Copy(a, 1, 8) = '--solid=' then
+    begin
+      v := Copy(a, 9, MaxInt);
+      if not ParseSize(v, sv) then
+        UsageError('--solid: a block size like 16M or 256M, not "' + v + '"');
+      if (sv < CONTAINER_SOLID_MIN_BLOCK) or (sv > CONTAINER_SOLID_MAX_BLOCK) then
+        UsageError('--solid: the block size must be ' +
+          FormatSize(CONTAINER_SOLID_MIN_BLOCK) + ' to ' +
+          FormatSize(CONTAINER_SOLID_MAX_BLOCK) + ', not "' + v + '"');
+      opts.Solid := True;
+      opts.SolidBlock := sv;
+    end
     else if a = '--no-metadata' then
     begin
       opts.MetadataMode := METADATA_NONE;
@@ -752,8 +776,10 @@ begin
   if opts.FilterSet and (opts.Command <> cmdAdd) then
     UsageError('filter options --osrep/--srep are for a');
   if ((opts.IncludeCount > 0) or (opts.ExcludeCount > 0)) and
-     (opts.Command <> cmdAdd) then
-    UsageError('entry selection options --include/--exclude are for a');
+     not (opts.Command in [cmdAdd, cmdExtract]) then
+    UsageError('entry selection options --include/--exclude are for a and x');
+  if opts.Solid and (opts.Command <> cmdAdd) then
+    UsageError('--solid is for a');
   if osrepGiven and srepGiven then
     UsageError('--osrep and --srep are mutually exclusive');
   if opts.SrepPathGiven and
@@ -778,6 +804,13 @@ begin
     for i := 0 to opts.InputCount - 1 do
       if EntryIsRegularFollowing(opts.Inputs[i]) then
         UsageError('--include/--exclude need a directory or filtered file input, not raw file "' +
+          opts.Inputs[i] + '"');
+
+  if (opts.Command = cmdAdd) and opts.Solid and
+     (opts.Filter.Kind = FILTER_NONE) then
+    for i := 0 to opts.InputCount - 1 do
+      if EntryIsRegularFollowing(opts.Inputs[i]) then
+        UsageError('--solid needs a directory or filtered file input, not raw file "' +
           opts.Inputs[i] + '"');
 
   if opts.Codec.OS_ >= 0 then
@@ -811,6 +844,8 @@ begin
        (opts.FilterSet or (opts.Filter.Kind <> FILTER_NONE) or
         (opts.IncludeCount > 0) or (opts.ExcludeCount > 0)) then
       UsageError('stdin input "-" cannot be used with container filters or --include/--exclude');
+    if (opts.Command = cmdAdd) and opts.Solid then
+      UsageError('--solid needs a directory or filtered file input, not stdin "-"');
     if (opts.Command = cmdAdd) and opts.MetadataGiven and
        (opts.MetadataMode <> METADATA_NONE) then
       UsageError('--metadata=basic|full needs a directory or filtered file input, not stdin "-"');
@@ -825,7 +860,7 @@ begin
       UsageError('--split output cannot be written to stdout (-o -); use a file base or --output-dir');
     if opts.Command = cmdAdd then
     begin
-      if opts.FilterSet or (opts.Filter.Kind <> FILTER_NONE) or
+      if opts.FilterSet or (opts.Filter.Kind <> FILTER_NONE) or opts.Solid or
          (opts.IncludeCount > 0) or (opts.ExcludeCount > 0) then
         UsageError('container output cannot be written to stdout (-o -)');
       for i := 0 to opts.InputCount - 1 do

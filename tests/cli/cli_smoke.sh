@@ -166,12 +166,12 @@ expect_stdout_has "usage: loly a" "-h"
 
 run --version
 expect_rc 0 "--version"
-expect_stdout_has "loly 0.7.0" "--version"
+expect_stdout_has "loly 0.8.0" "--version"
 expect_stdout_has "lolz v22c4b" "--version"
 
 run -V
 expect_rc 0 "-V"
-expect_stdout_has "loly 0.7.0" "-V"
+expect_stdout_has "loly 0.8.0" "-V"
 
 # --- no args / usage errors ----------------------------------------------
 run
@@ -719,9 +719,9 @@ run a --exclude= -o "$SELV/bad2.lly" "$SELV/f.txt"
 expect_rc 2 "empty exclude is usage error"
 expect_stderr_has "empty glob pattern" "empty exclude message"
 expect_absent "$SELV/bad2.lly" "empty exclude no output"
-run x --include='*.txt' "$SELV/f.txt"
-expect_rc 2 "selection on x is usage error"
-expect_stderr_has "--include/--exclude are for a" "selection on x message"
+run t --include='*.txt' "$SELV/f.txt"
+expect_rc 2 "selection on t is usage error"
+expect_stderr_has "--include/--exclude are for a and x" "selection on t message"
 
 # --- streaming stdin/stdout and pipes ------------------------------------
 PIPETMP="$WORK/pipe-tmp"
@@ -1477,6 +1477,28 @@ else
   echo "cli_smoke: note: no user namespaces, full-filesystem cases skipped" >&2
 fi
 rm -rf "$L"
+
+# --- raw sample models ----------------------------------------------------
+# 16-bit random-walk samples: byte LZ does poorly, the 16-bit model must be
+# found (about 209 kB with it, 239 kB without).
+if command -v python3 >/dev/null 2>&1; then
+  python3 -I - "$WORK/pcm16.bin" <<'PY'
+import random, struct, sys
+r = random.Random(11)
+v = 0
+out = bytearray()
+for _ in range(150000):
+    v = max(-30000, min(30000, v + r.randrange(-900, 901)))
+    out += struct.pack('<h', v)
+open(sys.argv[1], 'wb').write(out)
+PY
+  run a -q -f --threads=1 -o "$WORK/pcm16.lly" "$WORK/pcm16.bin"
+  expect_rc 0 "raw samples: compress"
+  if [ "$(wc -c <"$WORK/pcm16.lly")" -lt 222000 ]; then ok; else fail "raw samples: 16-bit model not used"; fi
+  run x -q -f -o "$WORK/pcm16.out" "$WORK/pcm16.lly"
+  expect_rc 0 "raw samples: extract"
+  if cmp -s "$WORK/pcm16.bin" "$WORK/pcm16.out"; then ok; else fail "raw samples: roundtrip differs"; fi
+fi
 
 # --- final report ---------------------------------------------------------
 if [ "$FAILS" -ne 0 ]; then

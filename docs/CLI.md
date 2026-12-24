@@ -82,7 +82,7 @@ archive `make lib-linux-x64-decoder`).
 
 The FreePascal layer owns argument parsing, paths, bounds, atomic output and
 messages; C owns the codec hot paths behind the ABI in `src/c/loly_dec.h`.
-Folders/containers (`.llyc`, v1/v2/v3) are specified in `docs/CONTAINER.md`;
+Folders/containers (`.llyc`, v1-v4) are specified in `docs/CONTAINER.md`;
 the embedded OSREP / external SREP dedup filter layer is specified in
 `docs/SREP.md`.
 Windows x64 uses the same CLI/safety layer with a Win32 implementation of
@@ -392,8 +392,9 @@ modern CLI (they belong to the legacy compatibility layer).
 | `--osrep[=PARAMS]`, `--osrep:PARAMS` | a | embedded OSREP 0.0.23 filter for container entries; `mode=m6` default (v7/`-m6`, canonical `minlen=512,align=16,block=8M,digest=off`) or `mode=m0..m5`/`mx` (v6); PARAMS is comma `key=value`: m6 `minlen`/`l`, `align`/`a`, `block`/`blocksize`/`b`, `digest`/`hash`; v6 adds `stride`, `chain`, `threads`, `seed`, `dup` (see `docs/SREP.md`); mutually exclusive with `--srep` |
 | `--srep[=PARAMS]`, `--srep:PARAMS` | a | external SREP driver filter for container entries; PARAMS is whitespace-separated SREP switches from an allowlist (default `-m3`); needs the driver at run time (3.94+ recommended; 3.93a warns) and at decode time; the driver may be an executable or a shared library |
 | `--srep-path=PATH` | a, x, t | explicit SREP executable or shared library (`.so`/`.so.*`/`.dylib`/`.dll`, e.g. `libsrep.so`/`srep.dll`; exports `srep_run`/`srep_version`); else libraries then executables next to loly, then in `PATH`; relative paths become absolute; invalid/missing path is an error |
-| `-i GLOB`, `--include=GLOB` | a | repeatable container entry selection: keep only regular files matching at least one include glob; ancestor directories of included files and directories whose own path matches are kept |
-| `-x GLOB`, `--exclude=GLOB` | a | repeatable container entry selection: drop matching entries silently; a matching directory prunes its whole subtree; excludes win over includes |
+| `--solid[=SIZE]` | a | solid `.llyc` (version 4): files share one stream per block of at most `SIZE` original bytes (default 64M; 64K..1G; a larger file gets its own block). Needs a directory or filtered file input. One thread unless `-th` is given. Not readable by loly 0.7.0 and older (see `docs/CONTAINER.md`) |
+| `-i GLOB`, `--include=GLOB` | a, x | repeatable container entry selection (on `x`: extract only these): keep only regular files matching at least one include glob; ancestor directories of included files and directories whose own path matches are kept |
+| `-x GLOB`, `--exclude=GLOB` | a, x | repeatable container entry selection: drop matching entries silently; a matching directory prunes its whole subtree; excludes win over includes |
 | `-m MODE`, `--metadata=MODE` | a, x (only `none` on x) | container metadata policy: `none` default (v2, current behavior), `basic` (v3: mtime seconds+ns + rwx mode bits), `full` (v3: basic + POSIX uid/gid, hardlink identity, safe relative symlinks, `user.*` xattrs where supported); on `x` only `none` is accepted (suppress restoring metadata) |
 | `--no-metadata` | a, x | alias for `--metadata=none`: default v2 creation on `a`; on `x` suppress restoring stored modes/mtimes/owner/xattrs while still materializing entries |
 
@@ -401,8 +402,8 @@ Entry-selection globs are case-sensitive and match the full normalized relative
 path with `/` separators (no leading `/`): `*` matches any sequence of
 characters including `/`, `?` matches one character (UTF-8 aware), and every
 other byte is literal (no character classes or escapes). `--include=GLOB` /
-`--exclude=GLOB` require a non-empty pattern, are valid only for `a` (usage
-error exit 2 on other commands), and append within their own list; multiple
+`--exclude=GLOB` require a non-empty pattern, are valid only for `a` and `x`
+(usage error exit 2 on other commands; on `x` with a raw stream, exit 1), and append within their own list; multiple
 includes are OR-ed, multiple excludes are OR-ed, and an exclude always wins
 over an include. They are only meaningful for containers: an unfiltered
 regular-file input (which would otherwise become a raw `.lly`) is rejected as
@@ -500,7 +501,8 @@ decoder-only builds).
   `--metadata=none|basic|full` metadata policy (and `--no-metadata`) and
   `--clean-temps` (stale temp files and stale `.loly-tmp-<pid>-<seq>`
   staging directories) and `--split=SIZE` (split `.llyc` volumes, see Split
-  volumes). No solid/whole-container dedup mode yet. Progress includes
+  volumes) and `--solid[=SIZE]` (files share a stream, off by default; `x`
+  and `t` read solid containers without any option). Progress includes
   container `read+hash`, OSREP encoder passes
   (`pass p/3` for m6: filter/matches/blocks; `pass p/1` for v6 modes),
   `unfilter osrep` and `sha256` verification; an external SREP executable
