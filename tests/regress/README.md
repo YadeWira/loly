@@ -38,7 +38,7 @@ new streams with the original.
 
 The original packer accepts `-rt1` but in practice emits no class 11 (ROLZ)
 tokens, while its unpacker decodes them.  These streams of synthetic data were
-written by an experimental ROLZ encoder (not part of loly) and each was checked
+written by an experimental ROLZ encoder (not `a --rolz`) and each was checked
 with the **original** x64 and x86 unpackers, which write the input back.
 
 | stream | covers | expected output SHA-256 |
@@ -47,3 +47,7 @@ with the **original** x64 and x86 unpackers, which write the input back.
 | `rolz_raw.lolz` | two streams, raw chunks feeding the rings | `e3ef7e563a3043a06537f3f8fd3779f67f3a940387f0a831a5cdca97a5680a60` |
 | `rolz_cm0.lolz` | `cm=0`, smallest ring (rd field 0) | `8aecb4bb9c9234e53c0f347336f61af59ed45833e02f4c39512c072c6ad7b676` |
 | `rolz_bad_index.lolz` | candidate index past what the ring holds | must be rejected |
+
+`run.sh` also encodes inputs from `gen_inputs.py` with `a --rolz` (levels 1-4,
+mtt1, several streams, ldmf spans) and roundtrips them; with `LOLY_ORACLE` the
+original unpacks them too.

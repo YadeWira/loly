@@ -322,12 +322,6 @@ void lolz_templates_free(lolz_templates *t)
    copies do not.  A token names an entry by its age.  Rings are never reset
    during the life of a stream state. */
 
-/* Byte offsets in the class 11 model buffer (b68 of the original). */
-#define ROLZ_LEN_ESC 0x9b200u   /* ctx*0x2200 + state*0x22 below this */
-#define ROLZ_SLOT    0x9bbb2u   /* 8 rows of 16 symbols */
-#define ROLZ_BITS    0x9c4c2u   /* binary probabilities of the extra bits */
-#define ROLZ_BYTES   (ROLZ_BITS + 0x200u)
-
 typedef struct rolz_ring {
     uint32_t *pos;
     uint32_t cap;
@@ -356,7 +350,9 @@ static void rolz_free(lolz_rolz *z)
     free(z);
 }
 
-static lolz_rolz *rolz_create(int rd)
+/* Code 0 is index 0; then `count' codes of each width, one fewer per wider
+   step until the widest one. */
+void lolz_rolz_codes(int rd, uint32_t code_base[16], uint8_t code_bits[16])
 {
     uint32_t b = lolz_rolz_slots_a2c0[rd & 0xFF];
     uint32_t count = b & 0x1Fu;
@@ -366,6 +362,25 @@ static lolz_rolz *rolz_create(int rd)
     uint32_t base = 1u;
     uint32_t idx = 1u;
     uint32_t i;
+    code_base[0] = 0u;
+    code_bits[0] = 0u;
+    while (idx < 16u) {
+        for (i = 0; i < count && idx < 16u; i++) {
+            code_base[idx] = base;
+            code_bits[idx] = (uint8_t)bits;
+            idx++;
+            base += step;
+        }
+        if (bits < max_bits) {
+            count = (count >= 2u) ? count - 1u : 1u;
+            bits++;
+            step *= 2u;
+        }
+    }
+}
+
+static lolz_rolz *rolz_create(int rd)
+{
     lolz_rolz *z = (lolz_rolz *)calloc(1u, sizeof(*z));
     if (z == NULL) {
         return NULL;
@@ -376,21 +391,7 @@ static lolz_rolz *rolz_create(int rd)
         return NULL;
     }
     z->size = ((uint32_t)rd + 1u) * 0x800u;
-    /* code 0 is index 0; then `count' codes of each width, one fewer per
-       wider step until the widest one */
-    while (idx < 16u) {
-        for (i = 0; i < count && idx < 16u; i++) {
-            z->base[idx] = base;
-            z->bits[idx] = (uint8_t)bits;
-            idx++;
-            base += step;
-        }
-        if (bits < max_bits) {
-            count = (count >= 2u) ? count - 1u : 1u;
-            bits++;
-            step *= 2u;
-        }
-    }
+    lolz_rolz_codes(rd, z->base, z->bits);
     fill_models16(z->model, 0u, 0x2480u * 2u);
     fill_models16(z->model, ROLZ_LEN_ESC, 0x24u * 2u + 1u);
     fill_models16(z->model, ROLZ_SLOT, 8u);

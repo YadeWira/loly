@@ -493,6 +493,8 @@ begin
   e.os := opts.Codec.OS_;
   e.fba := opts.Codec.FBA;
   e.fbb := opts.Codec.FBB;
+  if opts.Codec.Rolz then
+    e.flags := LOLY_ENC_F_ROLZ;
 end;
 
 function CErrorText(const err: TlolyError; st: cint; const sinkErr: string): string;

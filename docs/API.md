@@ -318,7 +318,8 @@ loly_status_t loly_encode(const loly_input_t *input,
                           loly_error_t *error);
 ```
 
-Options (`loly_enc_options_t`): `struct_size`, `flags` (`LOLY_ENC_F_NONE`),
+Options (`loly_enc_options_t`): `struct_size`, `flags` (`LOLY_ENC_F_NONE`, or
+`LOLY_ENC_F_ROLZ` for ROLZ matches, the CLI's `--rolz`: see `docs/CLI.md`),
 `dict_size` (bytes; 0 = preset; 16..2032 MiB), `block_size` (bytes; 0 = preset;
 2..512 MiB), `progress`/`progress_user`, and signed fields left at `LOLY_AUTO`
 (-1) for the preset default: `level` 1..5 (default 3), `threads` `LOLY_AUTO`
@@ -333,6 +334,10 @@ differences: `max_output` does not exist for encoding; the sink always receives
 the compressed v22c4b stream; the encoder does **not** verify its own output
 (a consumer that needs verification must decode the sink output and compare,
 as the CLI does unless `--no-verify`). `mtt1` (`lmode = 1`) forces ldmf off.
+
+`LOLY_ENC_F_ROLZ` adds no field: the struct layout and `struct_size` are those
+of ABI 2.  A library that predates the flag refuses it with `LOLY_ERR_USAGE`
+("unsupported encoder flags"), so a program can try it and fall back.
 The implementation is deterministic for a fixed input, option set and
 effective thread count.
 

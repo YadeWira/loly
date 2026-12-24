@@ -60,12 +60,67 @@ def straddle():
     return bytes(d)
 
 
+def text(n, seed, vocab=1500):
+    r = random.Random(seed)
+    cons, vow = 'bcdfghjklmnprstvz', 'aeiou'
+    words = [''.join(r.choice(cons) + r.choice(vow)
+                     for _ in range(r.randrange(1, 4))) +
+             r.choice(('', 'n', 'r', 's')) for _ in range(vocab)]
+    out = bytearray()
+    while len(out) < n:
+        line = [words[int(r.random() ** 2 * vocab)]
+                for _ in range(r.randrange(3, 14))]
+        out += (' '.join(line) +
+                r.choice(('.\n', ',\n', ';\n',
+                          ' = %d\n' % r.randrange(1000)))).encode()
+    return bytes(out[:n])
+
+
+def rolz_mixed():
+    """Text for ROLZ matches, raw-model and DXT5 data (special tokens) and
+    random bytes (raw chunks) between them."""
+    r = random.Random(77)
+    out = bytearray()
+    for i in range(6):
+        out += text(70000, 20 + i) + pixels(20000, 30 + i, 256)
+        out += dxt5(20000, 40 + i) + r.randbytes(12000)
+    return bytes(out)
+
+
+def rolz_long():
+    """Text whose second half repeats long stretches, for ldmf spans."""
+    r = random.Random(92)
+    a = text(1 << 20, 91)
+    out = bytearray(a)
+    while len(out) < 2 << 20:
+        n = r.randrange(2000, 40000)
+        o = r.randrange(0, len(a) - n)
+        out += a[o:o + n] + text(r.randrange(200, 3000), r.randrange(1 << 30))
+    return bytes(out)
+
+
+def rolz_far():
+    """Repeats 17 MiB apart: ldmf spans with a 16 MiB dictionary, between
+    stretches coded with ROLZ."""
+    r = random.Random(96)
+    a = text(1 << 19, 95)
+    out = bytearray(a + bytes(17 * M))
+    for _ in range(40):
+        n = r.randrange(3000, 20000)
+        o = r.randrange(0, len(a) - n)
+        out += a[o:o + n] + text(r.randrange(2000, 9000), r.randrange(1 << 30))
+    return bytes(out)
+
+
 def main():
     out = sys.argv[1]
     for name, data in (
             ('tail_raw24', repeat_edited(pixels, 1500, 900, 48)),
             ('tail_dxt5', repeat_edited(dxt5, 4096, 2048, 72)),
-            ('straddle_copy', straddle())):
+            ('straddle_copy', straddle()),
+            ('rolz_mixed', rolz_mixed()),
+            ('rolz_long', rolz_long()),
+            ('rolz_far', rolz_far())):
         with open(os.path.join(out, name), 'wb') as f:
             f.write(data)
 

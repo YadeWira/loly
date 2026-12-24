@@ -46,6 +46,7 @@ typedef struct lolz_enc_cfg {
     int threads;          /* 0 = auto, 1..256 requested (effective <=16) */
     int parallel;         /* 1 = independent AUTO passes may use threads */
     int model_pass;       /* 1 = AUTO also tries fewer model contexts     */
+    int rolz_rd;          /* -1 = off, else header rd with rt=1           */
 } lolz_enc_cfg;
 
 /*

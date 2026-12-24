@@ -27,14 +27,14 @@ const
   BuiltOS = {$I %FPCTARGETOS%};
 
 const
-  KnownOptions: array[0..48] of string = (
+  KnownOptions: array[0..49] of string = (
     '--help', '--version', '--force', '--dry-run', '--quiet', '--progress',
     '--no-progress', '--stats', '--json', '--no-verify', '--no-sync',
     '--clean-temps', '--split', '--include', '--exclude', '--metadata',
     '--no-metadata', '--output', '--output-dir', '--threads', '--max-output',
     '--runs', '--level', '--dict', '--block-size', '--lmode',
     '--parser-paths', '--ldmf', '--ldmf-min-len', '--ldmf-memory',
-    '--ldmf-parser', '--detect', '--oh', '--os', '--fba', '--fbb', '--osrep',
+    '--ldmf-parser', '--detect', '--oh', '--os', '--fba', '--fbb', '--rolz', '--osrep',
     '--srep', '--srep-path', '-o', '-th', '-f', '-n', '-q', '-r', '-d', '-b',
     '-s', '-D');
   KnownCommands: array[0..7] of string = (
@@ -187,6 +187,8 @@ begin
   WriteLn('  --os=N                 secondary context order, 0..oh');
   WriteLn('  --fba=N                feedback threshold A, 0..4096 (clears --fbb)');
   WriteLn('  --fbb=N                feedback threshold B, 0..4096 (clears --fba)');
+  WriteLn('  --rolz                 extra match type: text usually 1-3 % smaller; slower to');
+  WriteLn('                         compress and to decompress (off by default)');
   WriteLn('  Explicit encoder options override the values of --level.');
   WriteLn;
   WriteLn('container filters (a; .llyc only; raw .lly/.loly/.lolz streams stay v22c4b):');
@@ -634,6 +636,12 @@ begin
     begin
       SetIntOpt('--fbb', v, 0, MAX_FBB, opts.Codec.FBB);
       opts.Codec.FBA := -1;
+      opts.Codec.AnyGiven := True;
+    end
+
+    else if a = '--rolz' then
+    begin
+      opts.Codec.Rolz := True;
       opts.Codec.AnyGiven := True;
     end
 

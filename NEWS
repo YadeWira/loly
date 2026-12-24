@@ -4,12 +4,18 @@ loly NEWS
 Unreleased
 ----------
 
+* Added: `loly a --rolz` (library: `LOLY_ENC_F_ROLZ`), off by default.  It
+  lets the encoder use ROLZ matches (header `rt=1`).  Text comes out
+  about 1.4-2.7 % smaller and logs/SQL/CSV 3-7 % smaller; executables and mixed
+  data gain under 1 %.  Compression and decompression take longer.
+  The original v22c4b unpacker reads these streams; loly 0.6.0 and older do
+  not.  Output without `--rolz` is unchanged.
 * Added: the decoder reads ROLZ streams (header `rt=1`) the same way the
   original v22c4b unpacker does: `x`, `t`, `info`, the library API, the
-  decoder-only builds.  loly does not write them.  A stream that declares
-  `rt=1` needs extra memory to decode: up to about 8 bytes per output byte, at most
-  `256 * (rd+1) * 8 KiB` per stream (`rd` is a header field, 0..255; 64 MiB per
-  stream with the default 31).  `rt=2` and `lm` are still rejected.
+  decoder-only builds.  A stream that declares `rt=1` needs extra memory to
+  decode: up to about 8 bytes per output byte, at most `256 * (rd+1) * 8 KiB`
+  per stream (`rd` is a header field, 0..255; 56 MiB per stream for `--rolz`).
+  `rt=2` and `lm` are still rejected.
 
 0.6.0 (2026-12-23) — faster compression, one progress bar per file, FPC 3.2.4
 ------------------------------------------------------------------------------

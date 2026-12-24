@@ -3,6 +3,7 @@
 #include "lolz_enc_lz.h"
 #include "lolz_enc_models.h"
 #include "lolz_enc_parser.h"
+#include "lolz_lz.h"
 #include "lolz_tables.h"
 
 #include <stdlib.h>
@@ -302,6 +303,7 @@ void lolz_enc_state_free(lolz_enc_state *st)
     free(st->b58);
     free(st->b70);
     free(st->b78);
+    free(st->b68);
     st->b50 = NULL;
     st->b58 = NULL;
     st->b70 = NULL;
@@ -310,15 +312,36 @@ void lolz_enc_state_free(lolz_enc_state *st)
     memset(st, 0, sizeof(*st));
 }
 
-int lolz_enc_snap_init(lolz_enc_snap *snap, lolz_ctx *c)
+int lolz_enc_state_enable_rolz(lolz_enc_state *st, int rd, lolz_ctx *c)
+{
+    if (!lolz_enc_rolz_codes_init(&st->rolz_codes, rd)) {
+        return lolz_fail(c, LOLY_ERR_INTERNAL, "unsupported rolz rd");
+    }
+    st->b68 = (uint16_t *)calloc(ROLZ_BYTES / 2u, sizeof(uint16_t));
+    if (st->b68 == NULL) {
+        return lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+    }
+    /* mirror of the decoder's rolz_create */
+    (void)fill_models16(st->b68, 0u, 0x2480u * 2u);
+    (void)fill_models16(st->b68, ROLZ_LEN_ESC, 0x24u * 2u + 1u);
+    (void)fill_models16(st->b68, ROLZ_SLOT, 8u);
+    (void)fill_bin16(st->b68, ROLZ_BITS, (ROLZ_BYTES - ROLZ_BITS) >> 5,
+                     0x2000u);
+    return 1;
+}
+
+int lolz_enc_snap_init(lolz_enc_snap *snap, int rolz, lolz_ctx *c)
 {
     memset(snap, 0, sizeof(*snap));
     snap->b50 = (uint16_t *)malloc((size_t)LOLZ_ENC_B50_BYTES);
     snap->b58 = (uint16_t *)malloc((size_t)LOLZ_ENC_B58_BYTES);
     snap->b70 = (uint16_t *)malloc((size_t)LOLZ_ENC_B70_BYTES);
     snap->b78 = (uint16_t *)malloc((size_t)LOLZ_ENC_B78_BYTES);
+    if (rolz) {
+        snap->b68 = (uint16_t *)malloc((size_t)ROLZ_BYTES);
+    }
     if (snap->b50 == NULL || snap->b58 == NULL || snap->b70 == NULL ||
-        snap->b78 == NULL) {
+        snap->b78 == NULL || (rolz && snap->b68 == NULL)) {
         lolz_enc_snap_free(snap);
         return lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
     }
@@ -334,6 +357,8 @@ void lolz_enc_snap_free(lolz_enc_snap *snap)
     free(snap->b58);
     free(snap->b70);
     free(snap->b78);
+    free(snap->b68);
+    snap->b68 = NULL;
     snap->b50 = NULL;
     snap->b58 = NULL;
     snap->b70 = NULL;
@@ -346,6 +371,9 @@ void lolz_enc_state_snapshot(const lolz_enc_state *st, lolz_enc_snap *snap)
     memcpy(snap->b58, st->b58, (size_t)LOLZ_ENC_B58_BYTES);
     memcpy(snap->b70, st->b70, (size_t)LOLZ_ENC_B70_BYTES);
     memcpy(snap->b78, st->b78, (size_t)LOLZ_ENC_B78_BYTES);
+    if (st->b68 != NULL) {
+        memcpy(snap->b68, st->b68, (size_t)ROLZ_BYTES);
+    }
     memcpy(snap->hist, st->hist, sizeof(snap->hist));
     snap->lit_state = st->lit_state;
     snap->ppos = st->ppos;
@@ -362,6 +390,9 @@ void lolz_enc_state_restore(lolz_enc_state *st, const lolz_enc_snap *snap)
     memcpy(st->b58, snap->b58, (size_t)LOLZ_ENC_B58_BYTES);
     memcpy(st->b70, snap->b70, (size_t)LOLZ_ENC_B70_BYTES);
     memcpy(st->b78, snap->b78, (size_t)LOLZ_ENC_B78_BYTES);
+    if (st->b68 != NULL) {
+        memcpy(st->b68, snap->b68, (size_t)ROLZ_BYTES);
+    }
     memcpy(st->hist, snap->hist, sizeof(st->hist));
     st->lit_state = snap->lit_state;
     st->ppos = snap->ppos;
@@ -451,7 +482,18 @@ void lolz_enc_matcher_free(lolz_enc_matcher *m)
     free(m->head3);
     free(m->head2);
     free(m->prev3);
+    free(m->rolz);
     memset(m, 0, sizeof(*m));
+}
+
+int lolz_enc_matcher_enable_rolz(lolz_enc_matcher *m, lolz_ctx *c)
+{
+    m->rolz = (lolz_enc_rolz *)malloc(sizeof(*m->rolz));
+    if (m->rolz == NULL) {
+        return lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+    }
+    lolz_enc_rolz_reset(m->rolz);
+    return 1;
 }
 
 int lolz_enc_msnap_init(lolz_enc_msnap *snap, const lolz_enc_matcher *m,
@@ -462,7 +504,11 @@ int lolz_enc_msnap_init(lolz_enc_msnap *snap, const lolz_enc_matcher *m,
     snap->head3 = (int32_t *)malloc((size_t)LOLZ_ENC_H3_BUCKETS *
                                     sizeof(int32_t));
     snap->head2 = (int32_t *)malloc(65536u * sizeof(int32_t));
-    if (snap->head3 == NULL || snap->head2 == NULL) {
+    if (m->rolz != NULL) {
+        snap->rolz = (lolz_enc_rolz *)malloc(sizeof(*snap->rolz));
+    }
+    if (snap->head3 == NULL || snap->head2 == NULL ||
+        (m->rolz != NULL && snap->rolz == NULL)) {
         lolz_enc_msnap_free(snap);
         return lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
     }
@@ -476,6 +522,7 @@ void lolz_enc_msnap_free(lolz_enc_msnap *snap)
     }
     free(snap->head3);
     free(snap->head2);
+    free(snap->rolz);
     memset(snap, 0, sizeof(*snap));
 }
 
@@ -485,6 +532,23 @@ void lolz_enc_msnap_take(const lolz_enc_matcher *m, lolz_enc_msnap *snap)
            (size_t)LOLZ_ENC_H3_BUCKETS * sizeof(int32_t));
     memcpy(snap->head2, m->head2, 65536u * sizeof(int32_t));
     snap->inserted = m->inserted;
+    lolz_enc_msnap_take_rolz(m, snap);
+}
+
+void lolz_enc_msnap_take_rolz(const lolz_enc_matcher *m,
+                              lolz_enc_msnap *snap)
+{
+    if (m->rolz != NULL) {
+        memcpy(snap->rolz, m->rolz, sizeof(*m->rolz));
+    }
+}
+
+void lolz_enc_msnap_restore_rolz(lolz_enc_matcher *m,
+                                 const lolz_enc_msnap *snap)
+{
+    if (m->rolz != NULL) {
+        memcpy(m->rolz, snap->rolz, sizeof(*m->rolz));
+    }
 }
 
 /* prev3[] is not saved: a trial only writes entries at or after
@@ -495,6 +559,7 @@ void lolz_enc_msnap_restore(lolz_enc_matcher *m, const lolz_enc_msnap *snap)
            (size_t)LOLZ_ENC_H3_BUCKETS * sizeof(int32_t));
     memcpy(m->head2, snap->head2, 65536u * sizeof(int32_t));
     m->inserted = snap->inserted;
+    lolz_enc_msnap_restore_rolz(m, snap);
 }
 
 static void matcher_insert_until(lolz_enc_matcher *m, size_t limit)
@@ -1086,6 +1151,50 @@ static int emit_new_match(lolz_enc_state *st, lolz_enc_evvec *ev,
     }
 }
 
+/* Class 11: length, then the age of the history entry.  The distance it
+ * stands for enters the history like that of a new match. */
+static int emit_rolz_match(lolz_enc_state *st, lolz_enc_evvec *ev,
+                           uint32_t ctx, uint32_t length, uint32_t u,
+                           uint64_t dm1, int lit_state, uint8_t last,
+                           uint32_t rep0s, int *newst)
+{
+    const lolz_enc_rolz_codes *k = &st->rolz_codes;
+    uint16_t *m68 = st->b68;
+    uint32_t len = length - 2u;
+    uint32_t row;
+    int slot;
+
+    if (m68 == NULL || length < 2u || length > LOLZ_ENC_ROLZ_LEN_MAX ||
+        u > k->umax) {
+        ev->failed = 1;
+        return 0;
+    }
+    code_match_class(st, ev, ctx, 11, lit_state, last, rep0s, st->hist[0]);
+    encode_length(ev, m68, ctx * 0x2200u + (uint32_t)lit_state * 0x22u,
+                  ROLZ_LEN_ESC, len);
+    row = bitlen64(len);
+    if (row > 7u) {
+        row = 7u;
+    }
+    slot = lolz_enc_rolz_slot(k, u);
+    lolz_enc_ev_sym16(ev, m68, ROLZ_SLOT + row * 0x22u, TGT16_2980, 5u, slot);
+    {
+        uint32_t v = u - k->base[slot];
+        uint32_t node = 1u;
+        uint32_t b;
+        for (b = k->bits[slot]; b-- > 0u;) {
+            int bit = (int)((v >> b) & 1u);
+            lolz_enc_ev_bin(ev, m68,
+                            ROLZ_BITS + k->base[slot] * 2u + node * 2u,
+                            14u, 5u, bit);
+            node = node * 2u + (uint32_t)bit;
+        }
+    }
+    hist_insert17(st, dm1);
+    *newst = (int)lolz_state_match_123_11_a270[lit_state];
+    return 1;
+}
+
 static int rep_selector_for(uint64_t idx)
 {
     int i;
@@ -1334,6 +1443,10 @@ static int encode_chunk_lz(lolz_enc_state *st, lolz_enc_matcher *m,
                     continue;
                 }
                 ring_write_slice(st, cur, sdata + rel, nb);
+                if (m != NULL && m->rolz != NULL) {
+                    lolz_enc_rolz_skip(m->rolz, m->data, (size_t)abs_pos,
+                                       (size_t)abs_pos + nb);
+                }
                 cur = (cur + (uint64_t)nb) % dict_bytes;
                 last = sdata[rel + nb - 1u];
                 lit_state = (int)lolz_state_ldmf_a2b0[lit_state];
@@ -1401,6 +1514,13 @@ static int encode_chunk_lz(lolz_enc_state *st, lolz_enc_matcher *m,
                 dm1 = marg;
                 if (!emit_new_match(st, ev, ctx, length, dm1, stslot, last,
                                     rep0s, &newst)) {
+                    return 0;
+                }
+            } else if (kind == LOLZ_ENC_TOKEN_ROLZ) {
+                dm1 = marg & 0xFFFFFFFFu;
+                if (!emit_rolz_match(st, ev, ctx, length,
+                                     (uint32_t)(marg >> 32), dm1, stslot,
+                                     last, rep0s, &newst)) {
                     return 0;
                 }
             } else {
@@ -1606,6 +1726,10 @@ static int encode_chunk_special(lolz_enc_state *st, lolz_enc_matcher *m,
                 return 0;
             }
             ring_write_slice(st, cur, outbytes, (size_t)width);
+            if (sid >= 5u && m != NULL && m->rolz != NULL) {
+                size_t at = (size_t)st->abs_pos + rel;
+                lolz_enc_rolz_skip(m->rolz, m->data, at, at + width);
+            }
             lolz_ring_special_tail(&st->ring, cur, (int)sid);
             cur = (cur + (uint64_t)width) % dict_bytes;
             rel += (size_t)width;

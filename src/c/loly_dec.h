@@ -346,6 +346,14 @@ loly_status_t loly_inspect_stream(loly_stream_read_fn read_fn,
  * Fields left at LOLY_AUTO (or 0 for the u64 sizes) take the preset value.
  */
 #define LOLY_ENC_F_NONE 0u
+/*
+ * LOLY_ENC_F_ROLZ: also use rolz tokens (match class 11; the stream declares
+ * rt=1).  Text usually gets 1-3 % smaller; encoding and decoding get slower
+ * and decoding needs up to 56 MiB more memory per stream.  The original lolz
+ * decoder reads these streams; its packer never writes them.  Libraries that
+ * do not know the flag reject it ("unsupported encoder flags").
+ */
+#define LOLY_ENC_F_ROLZ 0x1u
 
 typedef struct loly_enc_options {
     loly_u32 struct_size;      /* set to sizeof(loly_enc_options_t)            */

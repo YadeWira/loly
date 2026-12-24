@@ -109,10 +109,10 @@ loly --help, -h                help text
 
 - `info` and `list` are synonyms for the same inspection API (`loly_inspect`);
   they differ only in human-readable formatting.
-- `x` and `t` also read ROLZ streams (original `-rt1`); `a` never writes them.
+- `x` and `t` also read ROLZ streams (header `rt=1`, written by `a --rolz`).
   Such a stream needs up to about 8 more bytes of memory per output byte, at most
-  `256 * (rd+1) * 8 KiB` per stream (64 MiB with the default `rd` of 31).
-  `rt=2` and `lm` streams are rejected.
+  `256 * (rd+1) * 8 KiB` per stream (56 MiB per stream for `a --rolz`, 64 MiB
+  with the original's `rd` of 31).  `rt=2` and `lm` streams are rejected.
 - `selftest` takes no input files and no `--json`; it checks size parsing,
   output naming, JSON escaping, temporary-name validation and atomic
   create/commit/no-clobber/force/abort behavior in a private temp directory.
@@ -555,6 +555,39 @@ again by the C codec core:
 | `--os=N` | `-os<N>` | 0..oh (effective oh; default 12), must not exceed `--oh` | 8 |
 | `--fba=N` | `-fba<N>` | 0..4096; clears `--fbb` | 256 |
 | `--fbb=N` | `-fbb<N>` | 0..4096; clears `--fba` | 0 |
+| `--rolz` | `-rt1` | flag, no value | off |
+
+### `--rolz`
+
+Lets the encoder use a second match type (ROLZ, match class 11): a match named
+by its age among the recent positions that followed the same byte, instead of
+by its distance.  The stream declares `rt=1`.  Off by default, and without it
+the output is exactly what it would be if the option did not exist.
+
+Measured on copies of real files (default threads; size with `--rolz` against
+size without it, and encode CPU time as a multiple of the time without it):
+
+| files | L1 | L2 | L3 | L5 |
+|---|---|---|---|---|
+| text, 36 files, 33 MiB | -2.0 % (1.3x) | -1.4 % (1.2x) | -2.3 % (1.8x) | -2.2 % (2.0x) |
+| logs/SQL/CSV, 4 files, 12 MiB | -3.9 % (1.4x) | -2.7 % (1.2x) | -7.2 % (3.1x) | -7.3 % (3.1x) |
+| one 45 MiB text concatenation | -2.2 % | -1.4 % | -2.7 % (2.0x) | |
+| executables, 14 files, 16 MiB | -0.9 % (1.5x) | -0.4 % (1.4x) | -0.1 % (1.5x) | 0.0 % (1.5x) |
+| mixed, 12 files, 14 MiB | -0.8 % (1.4x) | -0.5 % (1.2x) | -0.5 % (1.3x) | -0.4 % (1.3x) |
+
+Level 4 was not measured.  On very repetitive files levels 3 and 5 can take up
+to about 5 times as long with `--rolz`.
+
+- The gain comes from text, logs and similar data.  On executables and mixed
+  binary data it is well under 1 %, and a few files come out slightly larger.
+- It works at every level, with any thread count, block layout, ldmf setting,
+  single files and containers.  `info`, `list` and the container manifest do not
+  record it.
+- Decoding needs more time, and up to 56 MiB of extra memory per stream (never
+  more than about 8 bytes per output byte).
+- The original lolz unpacker (`cls-lolz`) reads these streams.  The original
+  packer accepts `-rt1` but never writes a ROLZ token.
+- loly 0.6.0 and older reject such streams (`invalid stream header`).
 
 Preset levels (`--level=N`; encoder parameter fields left unset use the
 preset value, then explicit options override it):

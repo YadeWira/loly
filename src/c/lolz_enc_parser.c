@@ -9,6 +9,7 @@
  * same ctx terms as lolz_enc_lz.c (for type 0 ctx == 0).
  */
 #include "lolz_enc_parser.h"
+#include "lolz_lz.h"
 #include "lolz_tables.h"
 
 #include <stdlib.h>
@@ -501,6 +502,62 @@ uint32_t lolz_enc_price_rep_match(const lolz_enc_state *st, uint32_t ctx,
     return p;
 }
 
+/* Class 11 price in its parts: flag and class (per node), length, and age
+ * (per candidate; the slot model row depends on the length). */
+static uint32_t price_rolz_class(const lolz_enc_state *st, uint32_t ctx,
+                                 int st_i, uint8_t last, uint32_t rep0s,
+                                 uint64_t rep0_dist, uint32_t *mc)
+{
+    uint32_t p = price_bin(st->b50, ctx * 0x40u + (uint32_t)st_i * 4u, 14u,
+                           1);
+    return p + price_match_class_memo(mc, st, st->b50, ctx, st_i, last, rep0s,
+                                      rep0_dist, 11);
+}
+
+static uint32_t price_rolz_row(uint32_t length)
+{
+    uint32_t len = length - 2u;
+    uint32_t row = (len != 0u) ? lolz_bitlen64((uint64_t)len) : 0u;
+
+    return (row > 7u) ? 7u : row;
+}
+
+static uint32_t price_rolz_len(const lolz_enc_state *st, uint32_t ctx,
+                               int st_i, uint32_t length)
+{
+    return price_length(st->b68, ctx * 0x2200u + (uint32_t)st_i * 0x22u,
+                        ROLZ_LEN_ESC, length - 2u);
+}
+
+/* The age part depends on the length only through its row. */
+static uint32_t price_rolz_age(const lolz_enc_state *st, uint32_t row,
+                               uint32_t u)
+{
+    const lolz_enc_rolz_codes *k = &st->rolz_codes;
+    const uint16_t *m68 = st->b68;
+    int slot = lolz_enc_rolz_slot(k, u);
+    uint32_t v = u - k->base[slot];
+    uint32_t node = 1u;
+    uint32_t b;
+    uint32_t p;
+
+    p = price_sym_cdf(m68, ROLZ_SLOT + row * 0x22u, slot);
+    for (b = k->bits[slot]; b-- > 0u;) {
+        int bit = (int)((v >> b) & 1u);
+        p += price_bin(m68, ROLZ_BITS + k->base[slot] * 2u + node * 2u, 14u,
+                       bit);
+        node = node * 2u + (uint32_t)bit;
+    }
+    return p;
+}
+
+static uint32_t price_rolz_tail(const lolz_enc_state *st, uint32_t ctx,
+                                int st_i, uint32_t length, uint32_t u)
+{
+    return price_rolz_len(st, ctx, st_i, length) +
+           price_rolz_age(st, price_rolz_row(length), u);
+}
+
 /* ------------------------------------------------------------------------- */
 /* Optimal DP workspace and nodes                                            */
 /* ------------------------------------------------------------------------- */
@@ -768,6 +825,8 @@ static int parser_plan(lolz_enc_state *st, lolz_enc_matcher *m, int typ,
     uint32_t long_skip = m->parser_long_skip;
     int short_lens = m->parser_short_lens ? 1 : 0;
     uint32_t ctx_mask = st->ctx_mask;
+    lolz_enc_rcand rcands[LOLZ_ENC_ROLZ_MAX_CANDS];
+    int nrolz = 0;
 
     ps->tok_count = 0u;
     ps->tok_pos = 0u;
@@ -909,6 +968,11 @@ static int parser_plan(lolz_enc_state *st, lolz_enc_matcher *m, int typ,
             row_d0 = data[pos];
             row_d1 = ((pos + 1u < n) ? (int)data[pos + 1u] : -1);
             row_d2 = ((pos + 2u < n) ? (int)data[pos + 2u] : -1);
+            if (m->rolz != NULL && !m->no_lz) {
+                nrolz = lolz_enc_rolz_candidates(
+                    m->rolz, &st->rolz_codes, data, pos,
+                    (size_t)rem_window, (uint64_t)m->dict_bytes, rcands);
+            }
             memset(rep_cache_used, 0, sizeof(rep_cache_used));
             nodes_in_row = rc;
             rowp = &ps->rows[(size_t)p * eff];
@@ -1009,6 +1073,59 @@ static int parser_plan(lolz_enc_state *st, lolz_enc_matcher *m, int typ,
                             p + L > p + 1u) {
                             jump_to = (int32_t)(p + L);
                             break;
+                        }
+                    }
+                }
+                if (jump_to > 0) {
+                    break;
+                }
+                /* rolz matches (class 11): every length, each with the
+                 * newest entry that reaches it. */
+                if (nrolz > 0) {
+                    uint32_t cp = price_rolz_class(st, ctx, (int)st_i, last,
+                                                   rep0s, (uint64_t)h0, mc);
+                    uint32_t ll = 2u;
+                    int ri;
+                    for (ri = 0; ri < nrolz && jump_to <= 0; ri++) {
+                        uint32_t L = rcands[ri].len;
+                        uint32_t age_row = UINT32_MAX;
+                        uint32_t age_price = 0u;
+                        for (; ll <= L; ll++) {
+                            uint64_t dprice;
+                            int did;
+                            /* past 64 only the full length is worth it */
+                            if (ll > 64u && ll < L) {
+                                ll = L;
+                            }
+                            work++;
+                            if (opt_rejects(&pc, p + ll, node->price + cp)) {
+                                continue;
+                            }
+                            if (price_rolz_row(ll) != age_row) {
+                                age_row = price_rolz_row(ll);
+                                age_price = price_rolz_age(st, age_row,
+                                                           rcands[ri].u);
+                            }
+                            dprice = node->price + (uint64_t)cp + age_price +
+                                     price_rolz_len(st, ctx, (int)st_i, ll);
+                            if (dprice > ENC_PARSER_INF) {
+                                dprice = ENC_PARSER_INF;
+                            }
+                            if (opt_rejects(&pc, p + ll, dprice)) {
+                                continue;
+                            }
+                            hist_new_match(node->hist, chist,
+                                           rcands[ri].dm1);
+                            did = opt_relax(&pc, p + ll, dprice,
+                                            LOLZ_ENC_TOKEN_ROLZ,
+                                            (uint16_t)ll, rcands[ri].u,
+                                            node_id,
+                                            (uint8_t)lolz_state_match_123_11_a270[st_i],
+                                            chist);
+                            if (did && long_skip > 0u && ll >= long_skip &&
+                                p + ll > p + 1u) {
+                                jump_to = (int32_t)(p + ll);
+                            }
                         }
                     }
                 }
@@ -1190,7 +1307,7 @@ static int parser_plan(lolz_enc_state *st, lolz_enc_matcher *m, int typ,
         ps->toks[0].kind = LOLZ_ENC_TOKEN_LITERAL;
         ps->toks[0].len = 1u;
         ps->toks[0].arg = (uint32_t)data[pos0];
-        ps->toks[0].pad = 0u;
+        ps->toks[0].age = 0u;
         ps->tok_count = 1u;
         ps->tok_pos = 0u;
         return 1;
@@ -1209,7 +1326,11 @@ static int parser_plan(lolz_enc_state *st, lolz_enc_matcher *m, int typ,
         ps->toks[cnt].kind = node->kind;
         ps->toks[cnt].len = node->len;
         ps->toks[cnt].arg = node->arg;
-        ps->toks[cnt].pad = 0u;
+        ps->toks[cnt].age = 0u;
+        if (node->kind == LOLZ_ENC_TOKEN_ROLZ) {
+            ps->toks[cnt].age = (uint8_t)node->arg;
+            ps->toks[cnt].arg = node->hist[17];
+        }
         total += (uint32_t)node->len;
         cnt++;
         nid = node->pred;
@@ -1286,6 +1407,72 @@ void lolz_enc_parser_free(lolz_enc_matcher *m)
     m->parser = NULL;
 }
 
+/*
+ * Greedy/lazy modes: replace their choice (kind, len, arg) by a rolz match
+ * when that saves more, valuing each byte covered at what the current byte
+ * would cost as a literal.
+ */
+static int greedy_rolz(const lolz_enc_state *st, lolz_enc_matcher *m,
+                       int typ, size_t rel, int lit_state, int kind,
+                       uint32_t *len_out, uint64_t *arg_out)
+{
+    lolz_enc_rcand rcands[LOLZ_ENC_ROLZ_MAX_CANDS];
+    const uint8_t *data = m->data;
+    size_t pos = m->chunk_start + rel;
+    size_t remaining = (m->chunk_end > pos) ? (m->chunk_end - pos) : 0u;
+    uint32_t mc[16];
+    uint32_t ctx;
+    uint32_t rep0s;
+    uint32_t cp;
+    uint8_t last;
+    int64_t lit;
+    int64_t best = 0;
+    int64_t ridx;
+    int n;
+    int i;
+
+    if (m->no_lz || remaining < 2u) {
+        return kind;
+    }
+    n = lolz_enc_rolz_candidates(m->rolz, &st->rolz_codes, data, pos,
+                                 remaining, (uint64_t)m->dict_bytes, rcands);
+    if (n == 0) {
+        return kind;
+    }
+    ctx = parser_ctx_at(st, typ, rel);
+    last = (pos > 0u) ? data[pos - 1u] : 0u;
+    ridx = (int64_t)pos - (int64_t)st->hist[0] - 1;
+    rep0s = (ridx >= 0) ? (uint32_t)data[ridx] : 0u;
+    memset(mc, 0, sizeof(mc));
+    lit = (int64_t)lolz_enc_price_literal(st, ctx, lit_state, last, rep0s,
+                                          data[pos]);
+    if (kind == 1) {
+        uint32_t pr = lolz_enc_price_new_match(st, ctx, lit_state, last,
+                                               rep0s, st->hist[0], *len_out,
+                                               *arg_out, mc);
+        best = lit * (int64_t)*len_out - (int64_t)pr;
+    } else if (kind == 2) {
+        uint32_t pr = lolz_enc_price_rep_match(st, ctx, lit_state, last,
+                                               rep0s, st->hist[0], *len_out,
+                                               (int)*arg_out,
+                                               st->hist[*arg_out], mc);
+        best = lit * (int64_t)*len_out - (int64_t)pr;
+    }
+    cp = price_rolz_class(st, ctx, lit_state, last, rep0s, st->hist[0], mc);
+    for (i = 0; i < n; i++) {
+        int64_t gain = lit * (int64_t)rcands[i].len - (int64_t)cp -
+                       (int64_t)price_rolz_tail(st, ctx, lit_state,
+                                                rcands[i].len, rcands[i].u);
+        if (gain > best) {
+            best = gain;
+            kind = LOLZ_ENC_TOKEN_ROLZ;
+            *len_out = rcands[i].len;
+            *arg_out = ((uint64_t)rcands[i].u << 32) | rcands[i].dm1;
+        }
+    }
+    return kind;
+}
+
 int lolz_enc_parser_choose(lolz_enc_state *st, lolz_enc_matcher *m,
                            int typ, size_t rel, int lit_state,
                            uint32_t *len_out, uint64_t *arg_out,
@@ -1302,12 +1489,23 @@ int lolz_enc_parser_choose(lolz_enc_state *st, lolz_enc_matcher *m,
         return 0;
     }
     if (m->parser_mode == LOLZ_ENC_PARSER_GREEDY) {
-        return lolz_enc_matcher_choose(m, rel, len_out, arg_out);
+        kind = lolz_enc_matcher_choose(m, rel, &len, &arg);
+        if (m->rolz != NULL) {
+            kind = greedy_rolz(st, m, typ, rel, lit_state, kind, &len, &arg);
+        }
+        if (kind != 0) {
+            *len_out = len;
+            *arg_out = arg;
+        }
+        return kind;
     }
     if (m->parser_mode == LOLZ_ENC_PARSER_LAZY) {
         size_t total = (m->chunk_end > m->chunk_start) ?
                            (m->chunk_end - m->chunk_start) : 0u;
         kind = lolz_enc_matcher_choose(m, rel, &len, &arg);
+        if (m->rolz != NULL) {
+            kind = greedy_rolz(st, m, typ, rel, lit_state, kind, &len, &arg);
+        }
         if (kind != 0 && rel + 1u < total) {
             uint32_t nlen = 0u;
             uint64_t narg = 0u;
@@ -1349,6 +1547,9 @@ int lolz_enc_parser_choose(lolz_enc_state *st, lolz_enc_matcher *m,
         }
         *len_out = (uint32_t)tok.len;
         *arg_out = (uint64_t)tok.arg;
+        if (tok.kind == LOLZ_ENC_TOKEN_ROLZ) {
+            *arg_out |= (uint64_t)tok.age << 32;
+        }
         return (int)tok.kind;
     }
 }

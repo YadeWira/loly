@@ -25,6 +25,15 @@ void lolz_templates_free(lolz_templates *t);
 
 typedef struct lolz_rolz lolz_rolz;
 
+/* rolz (match class 11): layout of its model buffer (b68 of the original),
+   as byte offsets, and the 16 age codes selected by the header rd. */
+#define ROLZ_LEN_ESC 0x9b200u   /* ctx*0x2200 + state*0x22 below this */
+#define ROLZ_SLOT    0x9bbb2u   /* 8 rows of 16 symbols */
+#define ROLZ_BITS    0x9c4c2u   /* binary probabilities of the extra bits */
+#define ROLZ_BYTES   (ROLZ_BITS + 0x200u)
+
+void lolz_rolz_codes(int rd, uint32_t base[16], uint8_t bits[16]);
+
 typedef struct lolz_dec_state {
     const lolz_params *p;
     uint64_t dict_bytes;

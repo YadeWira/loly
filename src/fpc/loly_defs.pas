@@ -117,6 +117,7 @@ type
     OS_: Integer;          { -1 = preset default; 0..oh }
     FBA: Integer;          { -1 = preset default; 0..4096 }
     FBB: Integer;          { -1 = preset default; 0..4096 }
+    Rolz: Boolean;         { --rolz: use match class 11 (header rt=1) }
     AnyGiven: Boolean;     { at least one codec option was given }
   end;
 
@@ -219,6 +220,7 @@ begin
   o.Codec.OS_ := -1;
   o.Codec.FBA := -1;
   o.Codec.FBB := -1;
+  o.Codec.Rolz := False;
   o.Codec.AnyGiven := False;
   o.Filter.Kind := FILTER_NONE;
   o.Filter.Params := '';

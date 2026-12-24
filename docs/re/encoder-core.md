@@ -1585,8 +1585,8 @@ static tracing; a loly encoder can generate both from shared constants).
   [H]: `-rt2` leaves LZ candidate slot uninitialized/NULL and crash is the
   missing LZ worker.  `-rt1` payload is mostly unchanged on ordinary data
   (WP7); class-11 decode path is in decoder but encoder rolz matcher is
-  barely characterised.  For loly, implement rt=0 only initially; keep
-  header field 0.
+  barely characterised.  loly writes `rt=0` by default; `a --rolz` writes
+  `rt=1` with `rd=27` and its own matcher (`src/c/lolz_enc_rolz.c`).
 * **`-lm`** (`E+0x1fd`, header bits 40-42): author calls non-functional;
   encoder has real branches for lm 0..4 (extra literal model buffer
   `E+0xe0` and alternate literal encoders `0x14004e610/64530/648f0/65590`,

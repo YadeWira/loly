@@ -123,7 +123,7 @@ conventions, in a single multiplatform binary:
   LZMA-family: LZ77 matchfinder + optimal parser, literal/match/rep0 coding, position
   context, context mixer, automatic data detection (`-dt`), `ldmf` long-distance match finder
   (v22c4+).
-- Name origin: lz + rolz; rolz was abandoned (`-rt` is documented as non-functional).
+- Name origin: lz + rolz; rolz was abandoned (`-rt` is documented as non-functional by lolz; loly's opt-in `--rolz` uses the `rt=1` path the original unpacker still has).
 - **No backwards compatibility between versions**: each `cls-lolz_*.exe` decoder decodes
   only streams made by the same version's `lolz_x64.exe`. Version banner is printed by
   `lolz_x64.exe` (ours: `lolz v22c4b [Dec 30 2018 16:44:58]`).

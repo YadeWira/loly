@@ -15,6 +15,7 @@
 #define LOLZ_ENC_TOKEN_LITERAL 0
 #define LOLZ_ENC_TOKEN_NEW     1
 #define LOLZ_ENC_TOKEN_REP     2
+#define LOLZ_ENC_TOKEN_ROLZ    3 /* class 11 */
 
 /* Parser modes (config + matcher parser_mode).  AUTO is resolved at stream
  * level by encoding the greedy and optimal tokenisations and keeping the
@@ -25,10 +26,10 @@
 #define LOLZ_ENC_PARSER_AUTO    3
 
 typedef struct lolz_enc_tok {
-    uint32_t arg;  /* literal byte, new-match dm1, or rep slot index */
+    uint32_t arg;  /* literal byte, new/rolz dm1, or rep slot index  */
     uint16_t len;  /* token length (1 for literals)                  */
     uint8_t kind;  /* LOLZ_ENC_TOKEN_*                              */
-    uint8_t pad;
+    uint8_t age;   /* rolz: age of the history entry               */
 } lolz_enc_tok;
 
 /* Configure the parser workspace attached to a matchfinder. */
@@ -43,7 +44,8 @@ void lolz_enc_parser_free(lolz_enc_matcher *m);
 /*
  * Choose the next token at chunk-relative position rel.  Returns 0 for a
  * literal, 1 for a new match (*len_out, *arg_out = dm1), 2 for a rep match
- * (*len_out, *arg_out = history slot index), or -1 on error (ctx failed).
+ * (*len_out, *arg_out = history slot index), 3 for a rolz match (*len_out,
+ * *arg_out = age << 32 | dm1), or -1 on error (ctx failed).
  */
 int lolz_enc_parser_choose(lolz_enc_state *st, lolz_enc_matcher *m,
                            int typ, size_t rel, int lit_state,

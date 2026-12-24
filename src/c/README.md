@@ -96,6 +96,11 @@ and timing code: POSIX pthreads/`clock_gettime`/`sysconf` on Unix,
     0/1/2 + Y catch-up, predictor weights/features, record 0/1 trees, raw
     code table low bits, adaptive selectors); reuses decoder-identical cost
     helpers to update non-selected models during adaptive selection.
+  - `lolz_enc_rolz.c/.h` — rolz (class 11, `rt=1`, `--rolz`): a fixed block
+    with the newest 128 positions per previous byte, saved and restored with
+    the matcher for candidate trials; ldmf copies and predictor tokens are not
+    recorded.  The optimal parser prices every length of each candidate; the
+    greedy/lazy modes replace their choice when a rolz match saves more.
   - `lolz_port.h` — portable mutex/thread/CPU/monotonic-clock helpers
     (POSIX pthreads + Win32 CRITICAL_SECTION/`_beginthreadex`).
   - `lolz_enc_stream.c/.h` — block/chunk partition (`blockbyte` in 2 MiB
@@ -453,8 +458,7 @@ Python refdec and original Wine oracle):
    unless `--block-size` is set).  Progress caches are serialised through a
    global mutex per run; per-worker ldmf hash tables dominate memory at high
    thread counts.
-4. Parser/model tuning beyond the exposed knobs: class 11 (rolz; class 0
-   is emitted since 0.5.0), `-ac/-x/-al`, `-lm` extra literal models, model context
+4. Parser/model tuning beyond the exposed knobs: `rt=2`, `-ac/-x/-al`, `-lm` extra literal models, model context
    fields (`-bm/-bc/-bll/-blr/-blo`) exposed only as fixed defaults, and
    further optimal-DP improvements (within-slice price updates, exact
    fba/fbb big-match rollback, special-model DP prices).

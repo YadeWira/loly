@@ -283,6 +283,52 @@ int main(void)
         }
     }
 
+    /* 7. Optional encoder flag: rolz matches.  Unknown flags are refused. */
+    if (!failed) {
+        mem_free(&encoded);
+        mem_free(&decoded);
+        memset(&encoded, 0, sizeof(encoded));
+        memset(&decoded, 0, sizeof(decoded));
+        init_input_buffer(&in, plain, plain_len);
+        init_sink(&sink, mem_write, &encoded);
+        init_enc_options(&encopt);
+        encopt.flags = LOLY_ENC_F_ROLZ;
+        init_stats(&stats);
+        init_error(&err);
+        st = loly_encode(&in, &sink, &encopt, &stats, &err);
+        if (!expect_ok(st, &err, "loly_encode ROLZ")) {
+            failed = 1;
+        }
+    }
+    if (!failed) {
+        init_input_buffer(&in, encoded.data, encoded.len);
+        init_sink(&sink, mem_write, &decoded);
+        init_dec_options(&decopt);
+        init_stats(&stats);
+        init_error(&err);
+        st = loly_decode(&in, &sink, &decopt, &stats, &err);
+        if (!expect_ok(st, &err, "loly_decode ROLZ")) {
+            failed = 1;
+        } else if (decoded.len != plain_len ||
+                   memcmp(decoded.data, plain, plain_len) != 0) {
+            fprintf(stderr, "FAIL: ROLZ roundtrip mismatch\n");
+            failed = 1;
+        }
+    }
+    if (!failed) {
+        init_input_buffer(&in, plain, plain_len);
+        init_sink(&sink, mem_write, &encoded);
+        init_enc_options(&encopt);
+        encopt.flags = 0x80000000u;
+        init_stats(&stats);
+        init_error(&err);
+        st = loly_encode(&in, &sink, &encopt, &stats, &err);
+        if (st != LOLY_ERR_USAGE) {
+            fprintf(stderr, "FAIL: unknown encoder flag accepted\n");
+            failed = 1;
+        }
+    }
+
     if (!failed) {
         printf("PASS: loly C API demo (codec %s, ABI %u): %lu B -> %lu B -> %lu B\n",
                version, (unsigned)LOLY_ABI_VERSION, (unsigned long)plain_len,

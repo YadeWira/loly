@@ -38,6 +38,7 @@
 #include "loly_dec.h"
 #include "lolz_common.h"
 #include "lolz_enc_parser.h"
+#include "lolz_enc_rolz.h"
 #include "lolz_enc_stream.h"
 #include "lolz_port.h"
 
@@ -155,7 +156,7 @@ static int validate_encode_args(const loly_input_t *input,
         snprintf(msg, 256, "encoder options struct_size mismatch");
         return 0;
     }
-    if (options->flags != (loly_u32)LOLY_ENC_F_NONE) {
+    if ((options->flags & ~(loly_u32)LOLY_ENC_F_ROLZ) != 0u) {
         snprintf(msg, 256, "unsupported encoder flags");
         return 0;
     }
@@ -422,6 +423,8 @@ static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
     cfg->threads = (options->threads == LOLY_AUTO) ? ((level <= 3) ? 0 : 1)
                                                    : options->threads;
     cfg->parallel = (options->threads != 1) ? 1 : 0;
+    cfg->rolz_rd = ((options->flags & LOLY_ENC_F_ROLZ) != 0u)
+                       ? LOLZ_ENC_ROLZ_RD : -1;
     /* Internal verification hooks (not part of the public CLI/ABI). */
     {
         const char *v;
@@ -501,6 +504,13 @@ static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
             int ch = atoi(v);
             if (ch >= 1 && ch <= 1024) {
                 cfg->max_chain = (uint32_t)ch;
+            }
+        }
+        v = getenv("LOLY_ENC_ROLZ_RD"); /* other history sizes, when on */
+        if (v != NULL && *v != '\0' && cfg->rolz_rd >= 0) {
+            int rd = atoi(v);
+            if (rd >= 0 && rd <= 255) {
+                cfg->rolz_rd = rd;
             }
         }
         v = getenv("LOLY_ENC_MATCH_LENS");

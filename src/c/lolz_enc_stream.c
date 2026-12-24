@@ -129,6 +129,9 @@ static void build_settings_header(uint8_t hdr9[9], const lolz_enc_cfg *cfg,
                   (mt_nib << 20) | ((cfg->blockbyte & 0xFFu) << 24);
     uint32_t ldmf_bit = (!mtt && cfg->ldmf) ? 1u : 0u;
 
+    if (cfg->rolz_rd >= 0) { /* rt=1; rd sizes the rolz history */
+        w1 = (w1 & ~0xFFu) | ((uint32_t)cfg->rolz_rd & 0xFFu) | (1u << 11);
+    }
     put_le32(hdr9, w0);
     put_le32(hdr9 + 4u, w1);
     hdr9[8] = (uint8_t)(((((uint32_t)cfg->gm) & 7u) << 1) | ldmf_bit);
@@ -625,6 +628,7 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
                                      ENC_MAX_CANDS);
     }
     lolz_enc_state_snapshot(st, snap);
+    lolz_enc_msnap_take_rolz(m, msnap);
     if (ncand > 1) {
         lolz_enc_msnap_take(m, msnap);
         ring_n = ((uint64_t)clen < st->dict_bytes) ? (size_t)clen
@@ -749,7 +753,7 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
                 win_i = i;
                 if (i + 1 < ncand) { /* a later trial will overwrite it */
                     if (wsnap.b50 == NULL &&
-                        (!lolz_enc_snap_init(&wsnap, c) ||
+                        (!lolz_enc_snap_init(&wsnap, m->rolz != NULL, c) ||
                          !lolz_enc_msnap_init(&wmsnap, m, c))) {
                         lolz_enc_snap_free(&wsnap);
                         lolz_enc_msnap_free(&wmsnap);
@@ -797,6 +801,8 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
             return fail_buf(c, rec, "record allocation failed");
         }
         (void)enc_write_ring_bytes(st, sdata, clen);
+        /* raw bytes are all recorded, whatever the trials skipped */
+        lolz_enc_msnap_restore_rolz(m, msnap);
         if (rs != NULL) {
             rs->chunks++;
             rs->raw_chunks++;
@@ -841,6 +847,7 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
         if (use_raw) {
             /* Roll back models/history; ring already holds the raw bytes. */
             lolz_enc_state_rollback_raw(st, snap, (uint64_t)clen);
+            lolz_enc_msnap_restore_rolz(m, msnap);
             lolz_enc_hdr_chunk(hdr_ev, hs, 0x3Fu, clen, 0u, 0u);
             if (hdr_ev->failed) {
                 free(payload);
@@ -1247,7 +1254,9 @@ static int encode_thread_stream(lolz_ctx *c, const uint8_t *input, size_t len,
 
     if (!lolz_enc_state_init(&st, cfg->cm, cfg->dict_field, cfg->gm,
                              cfg->dmX, cfg->dmY, cfg->bm, cfg->bc,
-                             cfg->bll, cfg->blr, cfg->blo, c)) {
+                             cfg->bll, cfg->blr, cfg->blo, c) ||
+        (cfg->rolz_rd >= 0 &&
+         !lolz_enc_state_enable_rolz(&st, cfg->rolz_rd, c))) {
         goto done;
     }
     if (ldmf_on) {
@@ -1272,11 +1281,12 @@ static int encode_thread_stream(lolz_ctx *c, const uint8_t *input, size_t len,
             goto done;
         }
     }
-    if (!lolz_enc_snap_init(&snap, c)) {
+    if (!lolz_enc_snap_init(&snap, cfg->rolz_rd >= 0, c)) {
         goto done;
     }
     if (!lolz_enc_matcher_init(&m, input, len, st.dict_bytes,
-                               cfg->max_chain, cfg->no_lz, st.hist, c)) {
+                               cfg->max_chain, cfg->no_lz, st.hist, c) ||
+        (cfg->rolz_rd >= 0 && !lolz_enc_matcher_enable_rolz(&m, c))) {
         goto done;
     }
     m.parser_short_rep = cfg->short_rep;
@@ -1874,11 +1884,14 @@ static int encode_mtt1_one_block(lolz_ctx *c, const uint8_t *bdata,
 
     if (!lolz_enc_state_init(&st, cfg->cm, cfg->dict_field, cfg->gm,
                              cfg->dmX, cfg->dmY, cfg->bm, cfg->bc,
-                             cfg->bll, cfg->blr, cfg->blo, c)) {
+                             cfg->bll, cfg->blr, cfg->blo, c) ||
+        (cfg->rolz_rd >= 0 &&
+         !lolz_enc_state_enable_rolz(&st, cfg->rolz_rd, c))) {
         goto done;
     }
     if (!lolz_enc_matcher_init(&m, bdata, blen, st.dict_bytes,
-                               cfg->max_chain, cfg->no_lz, st.hist, c)) {
+                               cfg->max_chain, cfg->no_lz, st.hist, c) ||
+        (cfg->rolz_rd >= 0 && !lolz_enc_matcher_enable_rolz(&m, c))) {
         goto done;
     }
     m.parser_short_rep = cfg->short_rep;
@@ -1977,7 +1990,7 @@ static void *enc_mtt1_worker(void *arg)
     memset(&snap, 0, sizeof(snap));
     lolz_enc_evvec_init(&chunk_ev);
     enc_worker_ctx_init(&wa->wctx, wa->parent, &co->ctl, &wa->prog);
-    if (!lolz_enc_snap_init(&snap, &wa->wctx)) {
+    if (!lolz_enc_snap_init(&snap, co->cfg->rolz_rd >= 0, &wa->wctx)) {
         goto done;
     }
     hdr_model = (uint16_t *)malloc((size_t)LOLZ_ENC_HDR_MODEL_WORDS *
@@ -2087,7 +2100,7 @@ static int encode_mtt1(const uint8_t *input, size_t len,
         uint16_t *hdr_model = NULL;
         memset(&snap, 0, sizeof(snap));
         lolz_enc_evvec_init(&chunk_ev);
-        if (!lolz_enc_snap_init(&snap, c)) {
+        if (!lolz_enc_snap_init(&snap, cfg->rolz_rd >= 0, c)) {
             lolz_enc_evvec_free(&chunk_ev);
             lolz_enc_snap_free(&snap);
             goto done;

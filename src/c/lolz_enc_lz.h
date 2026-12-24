@@ -11,6 +11,7 @@
 #include "lolz_common.h"
 #include "lolz_enc_rans.h"
 #include "lolz_enc_ldmf.h"
+#include "lolz_enc_rolz.h"
 
 #define LOLZ_ENC_B50_BYTES 0xE5FE8u
 #define LOLZ_ENC_B58_BYTES 0x1B96C0u
@@ -26,6 +27,8 @@ typedef struct lolz_enc_state {
     uint16_t *b58;
     uint16_t *b70;
     uint16_t *b78;
+    uint16_t *b68;            /* class 11 models; NULL without rolz */
+    lolz_enc_rolz_codes rolz_codes;
     uint64_t hist[22];
     int lit_state;
     uint64_t ppos;
@@ -48,12 +51,15 @@ int lolz_enc_state_init(lolz_enc_state *st, int cm, uint32_t dict_field,
                         int bm, int bc, int bll, int blr, int blo,
                         lolz_ctx *c);
 void lolz_enc_state_free(lolz_enc_state *st);
+/* Add the class 11 models for a stream written with rt=1 and this rd. */
+int lolz_enc_state_enable_rolz(lolz_enc_state *st, int rd, lolz_ctx *c);
 
 typedef struct lolz_enc_snap {
     uint16_t *b50;
     uint16_t *b58;
     uint16_t *b70;
     uint16_t *b78;
+    uint16_t *b68;
     uint64_t hist[22];
     int lit_state;
     uint64_t ppos;
@@ -63,7 +69,7 @@ typedef struct lolz_enc_snap {
     uint64_t raw_last[4];
 } lolz_enc_snap;
 
-int lolz_enc_snap_init(lolz_enc_snap *snap, lolz_ctx *c);
+int lolz_enc_snap_init(lolz_enc_snap *snap, int rolz, lolz_ctx *c);
 void lolz_enc_snap_free(lolz_enc_snap *snap);
 void lolz_enc_state_snapshot(const lolz_enc_state *st, lolz_enc_snap *snap);
 /* Restore all adaptive model/history state, leaving the ring untouched. */
@@ -101,6 +107,7 @@ typedef struct lolz_enc_matcher {
     int parser_short_lens;
     int parser_short_rep;
     struct lolz_enc_parser *parser; /* optimal-parser workspace (lazy) */
+    lolz_enc_rolz *rolz;      /* NULL unless class 11 is enabled */
 } lolz_enc_matcher;
 
 #define LOLZ_ENC_H3_BUCKETS 262144u
@@ -110,6 +117,7 @@ int lolz_enc_matcher_init(lolz_enc_matcher *m, const uint8_t *data,
                           size_t n, uint64_t dict_bytes, uint32_t max_chain,
                           int no_lz, uint64_t *hist, lolz_ctx *c);
 void lolz_enc_matcher_free(lolz_enc_matcher *m);
+int lolz_enc_matcher_enable_rolz(lolz_enc_matcher *m, lolz_ctx *c);
 
 /*
  * Fill out[0..cap) with new-match candidates (length, dm1) with strictly
@@ -128,6 +136,7 @@ typedef struct lolz_enc_msnap {
     int32_t *head2;
     size_t n;
     size_t inserted;
+    lolz_enc_rolz *rolz;
 } lolz_enc_msnap;
 
 int lolz_enc_msnap_init(lolz_enc_msnap *snap, const lolz_enc_matcher *m,
@@ -135,6 +144,12 @@ int lolz_enc_msnap_init(lolz_enc_msnap *snap, const lolz_enc_matcher *m,
 void lolz_enc_msnap_free(lolz_enc_msnap *snap);
 void lolz_enc_msnap_take(const lolz_enc_matcher *m, lolz_enc_msnap *snap);
 void lolz_enc_msnap_restore(lolz_enc_matcher *m, const lolz_enc_msnap *snap);
+/* Only the rolz history, which unlike the hash chains depends on how the
+ * bytes were coded: needed even when there is a single trial. */
+void lolz_enc_msnap_take_rolz(const lolz_enc_matcher *m,
+                              lolz_enc_msnap *snap);
+void lolz_enc_msnap_restore_rolz(lolz_enc_matcher *m,
+                                 const lolz_enc_msnap *snap);
 
 /* Returns 0 = literal, 1 = new match, 2 = rep match; sets *len and *arg. */
 int lolz_enc_matcher_choose(lolz_enc_matcher *m, size_t rel,

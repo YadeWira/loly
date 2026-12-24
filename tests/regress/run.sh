@@ -26,15 +26,44 @@ if "$LOLY" x -q -f -o "$T/out" "$DIR/cross_chunk.lolz" 2>/dev/null; then
     fail "cross_chunk: accepted"
 fi
 python3 -I "$DIR/gen_inputs.py" "$T"
+if [ -n "${LOLY_ORACLE:-}" ]; then
+    O=$(CDPATH= cd -- "$(dirname -- "$LOLY_ORACLE")" && pwd)/$(basename -- "$LOLY_ORACLE")
+fi
 for n in tail_raw24 tail_dxt5 straddle_copy; do
     "$LOLY" a -q -f --level=1 --ldmf=off --dict=16M -o "$T/$n.lolz" "$T/$n" ||
         fail "$n: encode"
     "$LOLY" x -q -f -o "$T/out" "$T/$n.lolz" || fail "$n: redecode"
     cmp -s "$T/$n" "$T/out" || fail "$n: roundtrip"
     if [ -n "${LOLY_ORACLE:-}" ]; then
-        O=$(CDPATH= cd -- "$(dirname -- "$LOLY_ORACLE")" && pwd)/$(basename -- "$LOLY_ORACLE")
         (cd "$T" && "$O" unpack "$n.lolz" "$n.orig") || fail "$n: oracle"
         cmp -s "$T/$n" "$T/$n.orig" || fail "$n: oracle output"
     fi
 done
+
+# the encoder's --rolz: roundtrip, rt=1 streams, and the original if asked
+rolz() { # name input options...
+    n=$1 f=$2
+    shift 2
+    "$LOLY" a -q -f --rolz "$@" -o "$T/$n.lolz" "$T/$f" || fail "$n: encode"
+    # header byte 5, bits 3..4: rt
+    [ $(($(od -An -tu1 -j5 -N1 "$T/$n.lolz") >> 3 & 3)) = 1 ] ||
+        fail "$n: rt not set"
+    "$LOLY" x -q -f -o "$T/out" "$T/$n.lolz" || fail "$n: redecode"
+    cmp -s "$T/$f" "$T/out" || fail "$n: roundtrip"
+    if [ -n "${LOLY_ORACLE:-}" ]; then
+        (cd "$T" && "$O" unpack "$n.lolz" "$n.orig") || fail "$n: oracle"
+        cmp -s "$T/$f" "$T/$n.orig" || fail "$n: oracle output"
+    fi
+}
+rolz r1 rolz_mixed -1
+rolz r2 rolz_mixed -2
+rolz r3 rolz_mixed -3
+rolz r3m rolz_mixed -3 --lmode=1 --block-size=2M -th 3
+rolz r3t rolz_long -3 -th 3
+rolz r4 rolz_mixed -4
+rolz r1f rolz_far -1 --ldmf=on --dict=16M -th 1
+# a match type that is in use makes the text smaller
+"$LOLY" a -q -f -3 -o "$T/plain.lolz" "$T/rolz_long" || fail "plain: encode"
+[ "$(wc -c < "$T/r3t.lolz")" != "$(wc -c < "$T/plain.lolz")" ] ||
+    fail "rolz: no effect"
 echo "regress: all checks passed"

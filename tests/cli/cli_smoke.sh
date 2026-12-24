@@ -269,6 +269,18 @@ expect_rc 2 "dict below minimum"
 run a --block-size=1G "$WORK/in.txt"
 expect_rc 2 "block-size above maximum"
 
+# --rolz: an encoder option of a; the stream sets rt=1 and roundtrips
+run a --rolz -q -f -o "$WORK/rolz.lly" "$WORK/in.txt"
+expect_rc 0 "--rolz encode"
+run x -q -f -o "$WORK/rolz.out" "$WORK/rolz.lly"
+expect_rc 0 "--rolz decode"
+if cmp -s "$WORK/in.txt" "$WORK/rolz.out"; then ok; else fail "--rolz roundtrip"; fi
+run x --rolz "$WORK/rolz.lly"
+expect_rc 2 "--rolz with x"
+expect_stderr_has "encoder parameter options are for a" "--rolz with x message"
+run a --rolz=1 "$WORK/in.txt"
+expect_rc 2 "--rolz takes no value"
+
 run a --lmode=2 "$WORK/in.txt"
 expect_rc 2 "lmode out of range"
 

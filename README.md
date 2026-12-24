@@ -70,6 +70,7 @@ from source (`make static-linux-x64`, `make static-linux-x64-decoder`,
 
 ```sh
 loly a data.bin                    # raw v22c4b stream -> data.bin.lly (auto threads; -th 1 = one CPU)
+loly a --rolz server.log           # smaller on text/logs, slower (off by default)
 loly x data.bin.lly                # decompress; also strips .loly/.lolz
 loly t archive.lolz                # verify without writing
 loly info archive.lolz             # stream header/parameters
@@ -178,6 +179,7 @@ x86 decoder-only builds need 32-bit GCC support. Details: [`docs/PLATFORMS.md`](
 | Windows (0.5.1) | Real VMs: x64 full, x64 and x86 decoders on Windows 10 and 7, x86 decoder on XP (selftest **91/91**, decoding of Linux-made streams/containers/split volumes matched, non-ASCII names) |
 | Extraction limit (0.5.2) | `make check` on Linux; default extraction above 256 MiB on real Windows 10, 7 (x64 full, x64 and x86 decoders) and XP (x86 decoder); full-disk refusal on Windows 10 and 7, not tested on XP; macOS not compiled locally |
 | Speed and threads (0.6.0) | Levels 1-3 use one stream per 8 MiB of input by default; sizes, times and memory in `docs/BENCHMARKS.md`. Final tree: `make check` and compat 277 on Linux, new streams decoded byte-exact by the original unpacker, x64 encoder byte-identical to Linux on real Windows 10 and 7, x86 decoder on XP |
+| ROLZ (unreleased) | `rt=1` decoder and the opt-in `loly a --rolz` encoder option in `main`; `--rolz` streams decoded byte-exact by the original unpacker in tests; measured sizes and times in `docs/CLI.md` |
 | Benchmarks | [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md): 0.5.0 size and CPU-ratio measurements; older campaigns kept as history. `docs/FILTERS-BENCH.md` was measured with the 0.3.0 codec |
 
 Known 0.6.0 limits: with automatic threads (the levels 1-3 default) inputs of 16 MiB or
