@@ -3198,6 +3198,13 @@ var
           solidIdx[solidCount] := entryCount;
           solidPath[solidCount] := fullPath;
           Inc(solidCount);
+        end
+        { Nothing is read for an empty file, so make sure it is one: /proc
+          and the like report size 0 for files with content. }
+        else if not HashFdAndRewind(fd, 0, digest, err2) then
+        begin
+          failMsg := 'entry "' + rel + '": ' + err2;
+          Exit;
         end;
         AddEntry(e);
         Exit;

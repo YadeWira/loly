@@ -33,6 +33,8 @@ packed streams and metadata live transiently under
 `/mnt/IA_LAB/agentes/loly/work/wp10/corpus/` (override with `--work-dir` or
 `$LOLY_TEST_WORK`); their deterministic inputs are regenerated on demand.
 `tests/cli/` belongs to WP11 and is not touched here.
+`tests/cli/reparse_win.ps1` (junctions and other reparse points) is not part
+of `make check`: run it by hand with `pwsh` on a Windows machine.
 
 ## Quick start
 

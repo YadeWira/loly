@@ -469,7 +469,11 @@ decoder-only builds).
   file or directory inside the input that cannot be examined, read or stored
   under its name (permissions, a path longer than the system allows, a
   backslash or colon in a name) is an error naming it and no archive is
-  written; `--exclude` it to go on without it. With the default policy and `basic`, symlinks and special
+  written; `--exclude` it to go on without it. A file whose content does not
+  match its reported size (as in `/proc`) is such an error. On Windows only
+  name-surrogate reparse points (symlinks, junctions and the like) are links;
+  others (OneDrive and other cloud files, deduplicated files) are ordinary
+  files and directories, so reading them may download their content. With the default policy and `basic`, symlinks and special
   files inside a directory are skipped with `WARNING:` and counted in warnings;
   special files are always skipped. Version 3 `full` stores safe relative
   symlinks (targets lexically resolving inside the root) and cannot be used to

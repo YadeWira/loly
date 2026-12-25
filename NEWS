@@ -15,8 +15,15 @@ Unreleased
   (`a 'p\q'` looked for a directory `p`).  It is now part of the name; a
   container still cannot store it.
 * Fixed (Windows): a directory that cannot be opened or read to its end is an
-  error, not an empty directory; so are a reparse point that is not a link
-  (cloud placeholder, deduplicated file) and a name ending in a dot or space.
+  error, not an empty directory; so is a name ending in a dot or space.
+* Fixed (Windows): reparse points that are not links (OneDrive and other cloud
+  files, deduplicated files) were skipped as symlinks.  Only links (symlinks,
+  junctions and other name surrogates) are treated as such now; the rest are
+  ordinary files and directories, read through, and one that cannot be read is
+  an error naming it.
+* Fixed: with `--solid`, a file that reports size 0 but has content (as in
+  /proc) was stored empty; it is now the "file changed while reading" error
+  given without `--solid`.
 * Fixed: with `--metadata=full`, a symlink that cannot be read is an error, and
   extended attributes that cannot be read give a warning.
 * Fixed: a full or closed standard output (`list x > /dev/full`, `| head`) is

@@ -295,7 +295,10 @@ const
   _O_BINARY_ = $8000;
   FILE_READ_ATTRIBUTES_ = $00000080;
   FILE_WRITE_ATTRIBUTES_ = $00000100;
-  IO_REPARSE_TAG_MOUNT_POINT_ = $A0000003;
+  { Set in the tags of reparse points that stand for another path (symlinks,
+    junctions and the like).  The rest (cloud files, deduplication, ...) are
+    ordinary files and directories to read through. }
+  REPARSE_NAME_SURROGATE_ = $20000000;
   MOVEFILE_WRITE_THROUGH_ = 8;
   WIN_EXISTS_ERR = 183;
   EPOCH100NS = QWord(116444736000000000);
@@ -615,7 +618,8 @@ var
 begin
   Result := False;
   tag := 0;
-  w := PathW(path);
+  { FindFirstFileW finds nothing for "dir\" }
+  w := PathW(TrimTrailingSeparators(path));
   h := FindFirstFileW(PWideChar(w), wfd);
   if h = INVALID_HANDLE_VALUE then Exit;
   try
@@ -929,7 +933,7 @@ function OpenInputFile(const path: string; out fd: cint; out size: QWord;
 var
   w: UnicodeString;
   h: THandle;
-  attrs, ftype, err: DWORD;
+  attrs, ftype, err, tag: DWORD;
   fbi: BY_HANDLE_FILE_INFORMATION;
   fsz: Int64;
   cfd: cint;
@@ -966,6 +970,9 @@ begin
   if h = INVALID_HANDLE_VALUE then
   begin
     errMsg := MapWinErr(GetLastError);
+    if ((attrs and FILE_ATTRIBUTE_REPARSE_POINT) <> 0) and
+       GetReparseTag(path, tag) then
+      errMsg := errMsg + ' (reparse point, tag 0x' + IntToHex(tag, 8) + ')';
     Exit;
   end;
   if not GetFileInformationByHandle(h, fbi) then
@@ -1800,16 +1807,12 @@ begin
       begin
         attrs := wfd.dwFileAttributes;
         e.Name := name;
-        e.IsSymlink := (attrs and FILE_ATTRIBUTE_REPARSE_POINT) <> 0;
+        e.IsSymlink := ((attrs and FILE_ATTRIBUTE_REPARSE_POINT) <> 0) and
+          ((wfd.dwReserved0 and REPARSE_NAME_SURROGATE_) <> 0);
         e.IsDir := ((attrs and FILE_ATTRIBUTE_DIRECTORY) <> 0) and not e.IsSymlink;
         e.IsRegular := (not e.IsSymlink) and (not e.IsDir) and
-          ((attrs and (FILE_ATTRIBUTE_DEVICE or FILE_ATTRIBUTE_REPARSE_POINT)) = 0);
+          ((attrs and FILE_ATTRIBUTE_DEVICE) = 0);
         e.Error := '';
-        { a reparse point that is no link (cloud placeholder, deduplicated
-          file, ...) holds data this program cannot archive }
-        if e.IsSymlink and (wfd.dwReserved0 <> IO_REPARSE_TAG_SYMLINK) and
-           (wfd.dwReserved0 <> IO_REPARSE_TAG_MOUNT_POINT_) then
-          e.Error := 'unsupported reparse point';
         { Win32 drops a trailing dot or space, so the path would open another file }
         if (name <> '') and (name[Length(name)] in ['.', ' ']) then
           e.Error := 'name ends with a dot or a space';
@@ -2894,8 +2897,8 @@ begin
   attrs := GetFileAttributesW(PWideChar(PathW(path)));
   if attrs = INVALID_FILE_ATTRIBUTES then Exit(False);
   Result := ((attrs and FILE_ATTRIBUTE_DIRECTORY) = 0) and
-    ((attrs and FILE_ATTRIBUTE_REPARSE_POINT) = 0) and
-    ((attrs and FILE_ATTRIBUTE_DEVICE) = 0);
+    ((attrs and FILE_ATTRIBUTE_DEVICE) = 0) and
+    not EntryIsSymlinkNoFollow(path);
 end;
 
 function EntryIsSymlinkNoFollow(const path: string): Boolean;
@@ -2910,8 +2913,7 @@ begin
   if not GetReparseTag(path, tag) then
     Result := True
   else
-    Result := (tag = IO_REPARSE_TAG_SYMLINK) or
-              (tag = IO_REPARSE_TAG_MOUNT_POINT_);
+    Result := (tag and REPARSE_NAME_SURROGATE_) <> 0;
 end;
 {$endif}
 

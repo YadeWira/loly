@@ -95,6 +95,18 @@ PY
 refused "path over PATH_MAX" 'cannot archive "long/ddd' long
 python3 -I -c 'import shutil; shutil.rmtree("long")'
 
+# --- size 0 reported for a file with content --------------------------------
+if [ -r /proc/sys/fs/inotify/max_user_watches ]; then
+  refused "size 0 with content" 'file changed while reading' /proc/sys/fs/inotify
+  refused "size 0 with content, --solid" 'file changed while reading' \
+    /proc/sys/fs/inotify --solid
+fi
+mkdir empty && : >empty/a && : >empty/b
+run a empty --solid -o empty.llyc
+check "empty files, --solid: exit" rc_is 0
+run t empty.llyc
+check "empty files, --solid: test" rc_is 0
+
 # --- full or closed standard output -------------------------------------------
 mkdir ls
 for i in 1 2 3; do echo "$i" > "ls/$i"; done
