@@ -6,9 +6,15 @@ ProFrager (Krinkels.org, 2016–2018; last public build 2018-12-30), written in
 
 The original Windows binaries still exist, but their author apparently abandoned the
 project (not confirmed with certainty). `loly` keeps lolz streams **readable and
-writable** on current systems with an independent implementation, and adds a modern CLI,
+writable** on current systems with its own code, and adds a modern CLI,
 a safe legacy-compatibility layer, folders/containers, split volumes, streams, filters and
 a public C/Pascal library.
+
+> **Unofficial project.** loly is not affiliated with or endorsed by ProFrager. It was built
+> by reverse engineering lolz v22c4b, for interoperability, and some of its data tables were
+> extracted from the original unpacker. No original binaries are distributed. The MIT license
+> covers only the contributors' own work. Rights holders: please open an issue. See
+> [`NOTICE`](NOTICE).
 
 📖 **[Documentation is in the wiki](https://github.com/YadeWira/loly/wiki)** — status,
 format notes, benchmarks, compatibility and roadmap.
@@ -236,7 +242,8 @@ and `.ytp` containers are out of scope.
 
 ## License and third party
 
-- `loly` code and docs: **MIT** — see [`LICENSE`](LICENSE).
+- `loly`: **MIT** for the contributors' own work — see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
+  The MIT license grants nothing over lolz itself or material taken from its binaries.
 - Embedded OSREP 0.1.3: **MIT**, vendored in [`contrib/osrep/`](contrib/osrep/) with its
   own `LICENSE`, `VERSION` and attribution.
 - Original lolz binaries and SREP are the property of their authors and are **not**

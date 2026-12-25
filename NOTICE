@@ -1,0 +1,21 @@
+loly is an unofficial, open-source reconstruction of lolz v22c4b, the closed-source
+compressor written by ProFrager.  It is not affiliated with, or endorsed by, ProFrager.
+
+How it was made
+  loly was built by reverse engineering the original programs, including with a
+  decompiler, so that lolz files stay readable and writable on current systems.
+  It is not a clean-room implementation.  Some data tables were extracted byte for
+  byte from the original unpacker (see tools/tables/), and parts of the model code
+  follow the structure of the decompiled programs.
+
+What is not included
+  No original lolz binaries are distributed.
+
+License
+  The MIT license in LICENSE covers only the work of loly's contributors.  It grants
+  no rights over lolz, its format as implemented in the original programs, or any
+  material taken from them.
+
+Rights holders
+  If you hold rights in any of this material, please open an issue at
+  https://github.com/YadeWira/loly/issues
