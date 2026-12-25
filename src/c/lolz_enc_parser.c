@@ -2,7 +2,6 @@
  * lolz_enc_parser.c -- exact pre-update price model and greedy / lazy /
  * receding-horizon optimal token parser for the encoder.
  *
- * The price formulas and DP geometry mirror tools/ref/lolz_refenc_opt.py.
  * Context offsets are generalised for the chunk types handled by the LZ
  * token loop (type 0, o1 types 12..15 and the detect-off pseudo type 0x3e):
  * the encoder passes a per-position ctx byte and these helpers apply the

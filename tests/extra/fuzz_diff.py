@@ -5,7 +5,7 @@ Generates random small inputs (random, zeros, repeats, small alphabet, text,
 structured records, raw 8/16/24/32-bit rasters, small DXT1/DXT3/DXT5 textures,
 mixed) and random safe/valid option sets, packs them with the reference
 packer through tools/oracle/oracle.sh (Wine, flock-serialized by the wrapper),
-decodes the resulting stream with tools/ref/lolz_refdec.py (python3 -I), and
+decodes the resulting stream with build/loly x (or --decoder-cmd), and
 compares output byte-for-byte with the original input.
 
 Usage:
@@ -35,7 +35,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent.parent
 DEFAULT_ORACLE = REPO_ROOT / "tools" / "oracle" / "oracle.sh"
-DEFAULT_REFDEC = REPO_ROOT / "tools" / "ref" / "lolz_refdec.py"
+DEFAULT_LOLY = REPO_ROOT / "build" / "loly"
 DEFAULT_WORK_DIR = Path(
     "/mnt/IA_LAB/agentes/loly/work/wp14"
     if Path("/mnt/IA_LAB/agentes/loly/work").is_dir()
@@ -470,10 +470,9 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=DEFAULT_SEED)
     ap.add_argument("--cases", type=int, default=100)
     ap.add_argument("--oracle", default=str(DEFAULT_ORACLE))
-    ap.add_argument("--refdec", default=str(DEFAULT_REFDEC))
     ap.add_argument("--decoder-cmd", default=None,
                     help="decoder template; tokens <in> and <out> are replaced "
-                         "(default: python3 -I tools/ref/lolz_refdec.py <in> <out>)")
+                         "(default: build/loly x -q -f -o <out> <in>)")
     ap.add_argument("--work-dir", default=str(DEFAULT_WORK_DIR))
     ap.add_argument("--pack-timeout", type=float, default=120.0)
     ap.add_argument("--decode-timeout", type=float, default=60.0)
@@ -485,14 +484,10 @@ def main(argv=None):
     work_dir.mkdir(parents=True, exist_ok=True)
     fails_dir.mkdir(parents=True, exist_ok=True)
     oracle = Path(args.oracle)
-    refdec = Path(args.refdec)
     if not oracle.is_file():
         ap.error("oracle script not found: %s" % oracle)
-    if not refdec.is_file():
-        ap.error("reference decoder not found: %s" % refdec)
     if args.decoder_cmd is None:
-        decoder_template = "%s -I %s <in> <out>" % (
-            shlex.quote(sys.executable), shlex.quote(str(refdec)))
+        decoder_template = "%s x -q -f -o <out> <in>" % shlex.quote(str(DEFAULT_LOLY))
     else:
         decoder_template = args.decoder_cmd
     if "<in>" not in decoder_template or "<out>" not in decoder_template:
@@ -638,12 +633,8 @@ def main(argv=None):
                     "cd %s && %s pack input.bin repro.lolz %s" % (
                         fdir, oracle, " ".join(opts)),
                 ]
-                if args.decoder_cmd is None:
-                    repro.append("cd %s && python3 -I %s packed.lolz out.bin" % (
-                        fdir, refdec))
-                else:
-                    repro.append(" ".join(shlex.quote(t) for t in build_dec_cmd(
-                        fdir / "packed.lolz", fdir / "out.bin")))
+                repro.append(" ".join(shlex.quote(t) for t in build_dec_cmd(
+                    fdir / "packed.lolz", fdir / "out.bin")))
                 repro.append("cmp %s %s" % (fdir / "input.bin", fdir / "out.bin"))
                 case_info["repro"] = repro
                 case_info["fail_dir"] = str(fdir)
@@ -668,7 +659,6 @@ def main(argv=None):
         "failed": failed,
         "elapsed_seconds": round(elapsed, 2),
         "oracle": str(oracle),
-        "refdec": str(refdec),
         "decoder_template": decoder_template,
         "content_class_counts": class_counts,
         "option_family_counts": option_family_counts,

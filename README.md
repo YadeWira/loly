@@ -237,7 +237,7 @@ and `.ytp` containers are out of scope.
 | [`docs/compat.md`](docs/compat.md) | Legacy CLI, `CLS.ini`/FreeArc mapping, CLS protocol status |
 | [`docs/ROADMAP.md`](docs/ROADMAP.md) | Completed items and future work |
 | [`docs/PROJECT.md`](docs/PROJECT.md) | Project context, decisions and policy |
-| [`docs/re/`](docs/re/) | Reverse-engineering reports and format notes |
+| [`docs/FORMAT.md`](docs/FORMAT.md) | Stream format notes |
 | [`NEWS`](NEWS) | Release history |
 
 ## License and third party

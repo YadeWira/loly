@@ -9,7 +9,7 @@ The decoder command prefix is invoked once per fixture as:
   <decoder-cmd...> <packed.lolz> <output.bin>
 
 and must decode the packed stream into the given output file.  Examples:
-  tests/run_diff.sh python3 -I tools/ref/lolz_refdec.py
+  tests/run_diff.sh -- tests/decoders/loly.sh
   tests/run_diff.sh build/loly d
   tests/run_diff.sh --quick --fixtures-dir /path/to/fixtures build/loly d
 
@@ -217,7 +217,7 @@ def main(argv=None) -> int:
         return 0
 
     if not opts.decoder_cmd:
-        print("missing decoder command prefix (example: python3 -I tools/ref/lolz_refdec.py)", file=sys.stderr)
+        print("missing decoder command prefix (example: tests/decoders/loly.sh)", file=sys.stderr)
         return 2
     if not entries:
         print("no fixtures selected", file=sys.stderr)

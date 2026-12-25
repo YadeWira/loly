@@ -1,7 +1,6 @@
 /*
  * lolz_enc_parser.h -- encoder-side token selection: exact pre-update price
- * model and greedy / lazy / receding-horizon optimal parser (port of
- * tools/ref/lolz_refenc_opt.py).
+ * model and greedy / lazy / receding-horizon optimal parser.
  */
 #ifndef LOLZ_ENC_PARSER_H
 #define LOLZ_ENC_PARSER_H

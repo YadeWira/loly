@@ -4,7 +4,7 @@
 /*
  * loly_enc.c -- loly_encode: compressing lolz v22c4b encoder.
  *
- * Port of the validated tools/ref/lolz_refenc.py algorithm: type-0 chunks with
+ * Algorithm: type-0 chunks with
  * literals + greedy LZ tokens (classes 1, 2, 3, 4..10, 12..15), history MTF /
  * ring simulation, cm=0/cm=1 context mixing, forward model updates with event
  * recording and backward rANS encoding, chunk-header H stream, raw type-0x3f

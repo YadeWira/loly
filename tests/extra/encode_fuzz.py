@@ -3,10 +3,10 @@
 
 This tool drives a configurable encoder command (default ``build/loly a``) on
 deterministically generated inputs and option combinations, then checks every
-stream with up to three independent decoders:
+stream with up to three decoders:
 
   * ``build/loly x`` (C/FPC decoder)
-  * ``python3 -I tools/ref/lolz_refdec.py`` (Python reference decoder)
+  * an external Python decoder given by ``--refdec`` (optional; none shipped)
   * ``tools/oracle/oracle.sh unpack`` (original v22c4b decoder under Wine,
     on a selected subset by default or all cases with ``--oracle``)
 
@@ -52,7 +52,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent.parent
 DEFAULT_LOLY = REPO_ROOT / "build" / "loly"
-DEFAULT_REFDEC = REPO_ROOT / "tools" / "ref" / "lolz_refdec.py"
+DEFAULT_REFDEC = os.environ.get("LOLY_REFDEC") or None
 DEFAULT_ORACLE = REPO_ROOT / "tools" / "oracle" / "oracle.sh"
 DEFAULT_WORK_DIR = Path(
     "/mnt/IA_LAB/agentes/loly/work/wp23"
@@ -1155,7 +1155,7 @@ class Context:
     def __init__(self, args):
         self.args = args
         self.loly = Path(args.loly).resolve() if args.loly else DEFAULT_LOLY
-        self.refdec = Path(args.refdec).resolve() if args.refdec else DEFAULT_REFDEC
+        self.refdec = Path(args.refdec).resolve() if args.refdec else None
         self.oracle_script = Path(args.oracle_script).resolve() if args.oracle_script else DEFAULT_ORACLE
         self.work_dir = Path(args.work_dir).resolve() if args.work_dir else DEFAULT_WORK_DIR
         self.timeout = float(args.timeout)
@@ -1298,7 +1298,7 @@ def save_failure_artifacts(ctx: Context, case_dir: Path, record: dict, leftovers
         "saved_files": saved,
         "reproduce": {
             "loly": str(ctx.loly),
-            "refdec": str(ctx.refdec),
+            "refdec": str(ctx.refdec) if ctx.refdec else None,
             "oracle": str(ctx.oracle_script),
             "encoder_template": ctx.encoder_template,
             "decoder_template": ctx.decoder_template,
@@ -1323,7 +1323,7 @@ def save_failure_artifacts(ctx: Context, case_dir: Path, record: dict, leftovers
     # Executable convenient repro when input.bin was saved and default loly path works.
     if (fail_dir / "input.bin").exists() and ctx.loly_exists and not ctx.encoder_template:
         qloly = shlex.quote(str(ctx.loly))
-        qref = shlex.quote(str(ctx.refdec))
+        qref = shlex.quote(str(ctx.refdec or ""))
         qoracle = shlex.quote(str(ctx.oracle_script))
         opts = shlex.join(record.get("options", []))
         script_lines = [
@@ -1338,7 +1338,7 @@ def save_failure_artifacts(ctx: Context, case_dir: Path, record: dict, leftovers
             "echo \"encoder rc=$?\"",
             "\"$LOLY\" x -q -f -o repro.loly.bin repro.lolz || true",
             "if [ -f repro.loly.bin ]; then cmp input.bin repro.loly.bin && echo 'loly decode: exact'; fi",
-            f"\"{shlex.quote(ctx.python)}\" -I \"$REFDEC\" repro.lolz repro.refdec.bin || true",
+            f"[ -z \"$REFDEC\" ] || \"{shlex.quote(ctx.python)}\" -I \"$REFDEC\" repro.lolz repro.refdec.bin || true",
             "if [ -f repro.refdec.bin ]; then cmp input.bin repro.refdec.bin && echo 'refdec: exact'; fi",
             "rm -rf repro.oracle && mkdir -p repro.oracle && cp repro.lolz repro.oracle/packed.lolz",
             "(cd repro.oracle && \"$ORACLE\" unpack packed.lolz out.bin) || true",
@@ -1535,7 +1535,7 @@ def process_case(ctx: Context, spec: dict, run_root: Path, oracle_selected: bool
 
     # --- refdec decode -----------------------------------------------------
     dec_ref_path = case_dir / "dec_refdec.bin"
-    if enc_ok and stream_path.is_file() and stream_size:
+    if ctx.refdec and enc_ok and stream_path.is_file() and stream_size:
         run = run_argv(ctx.refdec_argv(stream_path, dec_ref_path), cwd=case_dir,
                        timeout=ctx.timeout)
         info = compare_to_input(input_path, input_size, input_sha, dec_ref_path)
@@ -1558,7 +1558,7 @@ def process_case(ctx: Context, spec: dict, run_root: Path, oracle_selected: bool
         if run["returncode"] != 0 and info["exists"]:
             add_failure(record, "refdec_left_output_on_error")
     else:
-        record["refdec_decode"] = {"checked": False, "reason": "encoder_failed_or_no_stream"}
+        record["refdec_decode"] = {"checked": False, "reason": "encoder_failed_or_no_stream" if ctx.refdec else "no_refdec"}
 
     # --- original oracle decode (selected subset / --oracle) ---------------
     if oracle_selected and enc_ok and stream_path.is_file() and stream_size:
@@ -2523,8 +2523,8 @@ def build_arg_parser():
     p.add_argument("--decoder-cmd", default=None,
                    help="custom loly decoder command template (shlex); placeholders <in> (stream), <out>, <loly>; "
                         "default: '<loly> x -q -f -o <out> <in>'")
-    p.add_argument("--refdec", default=str(DEFAULT_REFDEC),
-                   help=f"Python reference decoder (default: {DEFAULT_REFDEC})")
+    p.add_argument("--refdec", default=DEFAULT_REFDEC,
+                   help="external Python decoder script (default: $LOLY_REFDEC; unset = skip)")
     p.add_argument("--oracle-script", default=str(DEFAULT_ORACLE),
                    help=f"original decoder oracle wrapper (default: {DEFAULT_ORACLE})")
     p.add_argument("--work-dir", default=str(DEFAULT_WORK_DIR),
@@ -2601,7 +2601,7 @@ def main(argv=None):
     if not ctx.loly_exists:
         print(f"ERROR: loly binary not found or not executable: {ctx.loly}", file=sys.stderr)
         return 2
-    if not ctx.refdec.is_file():
+    if ctx.refdec and not ctx.refdec.is_file():
         print(f"ERROR: reference decoder not found: {ctx.refdec}", file=sys.stderr)
         return 2
     if args.no_determinism is False and ctx.encoder_template is None:
@@ -2735,7 +2735,7 @@ def main(argv=None):
             "loly": str(ctx.loly),
             "encoder_template": ctx.encoder_template,
             "decoder_template": ctx.decoder_template,
-            "refdec": str(ctx.refdec),
+            "refdec": str(ctx.refdec) if ctx.refdec else None,
             "oracle_script": str(ctx.oracle_script),
             "python": ctx.python,
             "platform": platform.platform(),

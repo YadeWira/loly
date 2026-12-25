@@ -1,9 +1,9 @@
 # Encoder verification harness (Wave 5 / E0, WP17)
 
 `tests/encode/` validates whatever `loly a` emits by checking that every
-produced stream round-trips byte-for-byte through **three independent
-decoders**: the modern `loly x` decoder, the Python reference decoder
-(`tools/ref/lolz_refdec.py`), and the **original v22c4b decoder oracle**
+produced stream round-trips byte-for-byte through the decoders: the modern
+`loly x` decoder, an optional external Python decoder (`--refdec` or
+`$LOLY_REFDEC`; none is shipped), and the **original v22c4b decoder oracle**
 (`tools/oracle/oracle.sh unpack` under Wine).  Stream bytes are *not*
 compared with the original encoder's bytes: per `docs/PROJECT.md`, format
 compatibility is "the original decoder reconstructs the input".
@@ -36,7 +36,7 @@ tests/encode/run_encode_diff.sh --quick
 tests/encode/run_encode_diff.sh --quick --level 1
 tests/encode/run_encode_diff.sh --quick --level 4 --threads 4 --encoder-opt=--ldmf=on
 
-# Wine-free (skip original decoder oracle; loly + refdec only):
+# Wine-free (skip original decoder oracle):
 tests/encode/run_encode_diff.sh --quick --no-oracle
 
 # filter case names (re.search, case-insensitive) and tune scratch/timeout:
@@ -119,8 +119,8 @@ For each case:
    file, and that the input file bytes were not modified.
 2. **loly decoder**: `build/loly x -q -f -o <dec> <stream>`, require exit 0
    and byte-identical output to the original input.
-3. **refdec** (unless `--no-refdec`): `python3 -I tools/ref/lolz_refdec.py
-   <stream> <dec>`, require exit 0 and byte-identical output.
+3. **refdec** (only with `--refdec`/`$LOLY_REFDEC`, and no `--no-refdec`):
+   `python3 -I <refdec> <stream> <dec>`, require exit 0 and byte-identical output.
 4. **Original decoder oracle** (unless `--no-oracle`): copies the stream into
    `<case>/oracle/packed.lolz`, then runs `tools/oracle/oracle.sh unpack
    packed.lolz out.bin` with cwd `<case>/oracle` (relative filenames are
@@ -139,7 +139,7 @@ Decoder result statuses are `pass`, `mismatch`, `error`, `timeout`,
 | verdict | condition |
 |---|---|
 | `PASS` | encoder ok, input unchanged, all enabled decoders pass |
-| `WARN` | encoder ok and all enabled decoders except the **original oracle** pass, the oracle fails, and the encoder command/options include a known **oracle-unfriendly** setting: detection disabled (`-dt0` / `--detect=off`), whose type-0x3e streams crash the original decoder (documented original defect, see `tests/README.md` / `docs/re/stream-format.md` §6).  The warning is shown and recorded, never silently ignored. |
+| `WARN` | encoder ok and all enabled decoders except the **original oracle** pass, the oracle fails, and the encoder command/options include a known **oracle-unfriendly** setting: detection disabled (`-dt0` / `--detect=off`), whose type-0x3e streams crash the original decoder (documented original defect, see `tests/README.md`).  The warning is shown and recorded, never silently ignored. |
 | `FAIL` | encoder failed/timed out/no output/modified input, or loly/refdec failed, or the oracle failed in a non-oracle-unfriendly case |
 
 Failures are labeled by stage/decoder and kept distinct in the JSON report
@@ -165,7 +165,7 @@ scratch directory is deleted after the run unless `--keep` is given.
 Default `--work-dir` is `$LOLY_ENCODE_WORK` or `/tmp/loly-encode-harness`.
 `--timeout` applies to each external command (encoder and each decoder);
 default 60 s (Wine unpack is ~1.5–3.5 s per file; original packer via the
-adapter ~1.5 s).  Oracle `--no-oracle` is Wine-free (loly + refdec only).
+adapter ~1.5 s).  `--no-oracle` is Wine-free.
 
 ## Self-testing the harness (before/without `loly a`)
 

@@ -5,7 +5,7 @@ This script defines:
   * deterministic synthetic inputs (contents and sizes),
   * oracle-packed fixtures (original lolz v22c4b packer under Wine),
   * deterministic derived fixtures (trailing bytes, missing terminator,
-    truncations and header/field corruptions following docs/re/stream-format.md),
+    truncations and header/field corruptions following docs/FORMAT.md),
   * manifest.json / manifest.tsv metadata (hashes, options, features).
 
 It never modifies the reference binaries.  Oracle packing is always done with

@@ -1,5 +1,5 @@
 /* lolz_enc_ldmf.c -- encoder-side ldmf blob encoder, long-distance match
- * finder and descriptor planner (port of tools/ref/lolz_refenc_ldmf.py). */
+ * finder and descriptor planner. */
 #include "lolz_enc_ldmf.h"
 #include "lolz_enc_rans.h"
 #include "lolz_ldmf.h"

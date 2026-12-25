@@ -5,7 +5,7 @@ mode used by cls-lolz.dll <-> cls-lolz_x64.exe / cls-lolz_x86.exe.
 
 This is NOT a Windows implementation of named kernel objects and cannot be
 used as a drop-in worker on Windows.  It emulates the exact shared-memory
-wire protocol (docs/re/x86-and-cls.md sections 1.4-1.6, 2.5-2.7):
+wire protocol (see docs/compat.md section 4):
 
   * worker argv emitted by the DLL: "<exe> <e|d> - - -idx=NN"
   * DLL creates session-local IOEvent_<base><NN>, IOCompleteEvent_<base><NN>,
@@ -50,7 +50,7 @@ if _HERE not in sys.path:
 
 import legacy_cli as lc  # noqa: E402  (sibling prototype module)
 
-# CLS callback opcodes / constants (from cls.h and docs/re/x86-and-cls.md)
+# CLS callback opcodes / constants (from cls.h)
 CLS_INIT = 1
 CLS_DONE = 2
 CLS_COMPRESS = 3

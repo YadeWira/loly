@@ -33,8 +33,7 @@ and timing code: POSIX pthreads/`clock_gettime`/`sysconf` on Unix,
   aggregate processed bytes through the shared mutex-serialised callback).
 - Decoder modules (WP13) implement `loly_decode`, `loly_inspect`,
   `loly_codec_version` ("0.9.0") and `loly_codec_capabilities`
-  (`LOLY_CAP_DECODE | LOLY_CAP_ENCODE | LOLY_CAP_INSPECT`), porting
-  `tools/ref/lolz_refdec.py`:
+  (`LOLY_CAP_DECODE | LOLY_CAP_ENCODE | LOLY_CAP_INSPECT`):
   - `lolz_common.c/.h` — decode context, error filling, input loading for all
     four `loly_input_t` kinds, buffered sink with `max_output` cap, progress
     and cancellation, lazy-page dictionary ring, endian/bit helpers.
@@ -55,7 +54,7 @@ and timing code: POSIX pthreads/`clock_gettime`/`sysconf` on Unix,
     digests (from FIPS 180-4, not part of the codec): portable C everywhere,
     x86 SHA instructions on Linux x86-64 when CPUID reports them.  Buffering
     and padding stay in `src/fpc/loly_sha256.pas`.
-- Encoder modules (Wave 6 port of `tools/ref/lolz_refenc.py`; Wave 7 adds
+- Encoder modules (Wave 6; Wave 7 adds
   special models and detection; Wave 8 adds the WP22 price model and
   greedy/lazy/optimal/auto parser; Wave 9 adds the ldmf encoder
   (`lolz_enc_ldmf.c/.h`) and its `mtt0` stream integration):
@@ -138,8 +137,7 @@ and timing code: POSIX pthreads/`clock_gettime`/`sysconf` on Unix,
     dictionary/block fields are re-derived when splitting (per-stream size
     rounded to 16 MiB/2 MiB units, `mtt0` block <= `4*dict_units`), keeping
     single-stream output byte-identical to the previous encoder.
-  - `lolz_enc_ldmf.c/.h` — encoder-side ldmf (Wave 9 port of
-    `tools/ref/lolz_refenc_ldmf.py`): inverse ldmf blob encoder (f1..f4
+  - `lolz_enc_ldmf.c/.h` — encoder-side ldmf (Wave 9): inverse ldmf blob encoder (f1..f4
     fields, model template, value codecs `f_2dc90`/`f_2e160`/`f_2eab0`/
     `f_2e630`, regular/copy-B/run/flush descriptor commands with LD6 state
     simulation, closing entry and backward rANS flush), bounded hash-grid
@@ -336,7 +334,7 @@ Python refdec and original Wine oracle):
 
 ### Wave 9 ldmf encoder results (2026-12-21)
 
-- `lolz_enc_ldmf.c/.h` ported WP25's `tools/ref/lolz_refenc_ldmf.py`:
+- `lolz_enc_ldmf.c/.h` ported WP25's Python prototype:
   no-match blobs are byte-identical to the Python prototype for totals
   0/1/64/1000/65536/17.8M/21M (e.g. 65536 -> `ae0fa1013012e3c1`,
   empty -> `5` bytes `781dd51a20`); active blobs are byte-identical on the
@@ -472,19 +470,19 @@ Each module is plain C99 (C89-friendly where practical), no external
 libraries (the encoder uses the `lolz_port.h` thread layer for its workers),
 and keeps no
 mutable global state so decodes/encodes can run concurrently. Read-only
-lookup tables may be `static const`. Reference docs are under `docs/re/`.
+lookup tables may be `static const`. The format is described in `docs/FORMAT.md`.
 
-| module | responsibility | reference |
-|---|---|---|
-| `loly_common.c/.h` | error filling, struct validation, checked bit/byte reader over `loly_input_t`, buffered sink writer, size arithmetic helpers, shared CRC/checksum if any | — |
-| `lolz_tables.c/.h` | static tables extracted by reverse engineering (entropy/predictors/distributions). **Owned by WP12; do not edit from other WPs.** | `docs/re/entropy.md`, `lz-core.md` |
-| `rans.c/.h` | adaptive byte-renormalised rANS: 14/15/16-bit models, threshold models, model resets, primitives | `docs/re/entropy.md` |
-| `lz.c/.h` | LZ token grammar/state machine, 16 match classes, model buffer layouts, `cm=0` vs `cm=1` | `docs/re/lz-core.md` |
-| `models.c/.h` | detection chunk/type/aux wire mapping and dispatch, DXT/raw special models, flag/width handling | `docs/re/detect-models.md` |
-| `ldmf.c/.h` | long-distance match finder blob format/state machine/VM, block layout, temp spill | `docs/re/ldmf-blocks.md` |
-| `framing.c/.h` | stream header parse/emit, `mtt0`/`mtt1` block framing, round-robin record order, header option bitfields | `docs/re/stream-format.md`, `encoder-options.md` |
-| `loly_dec.c` | `loly_decode` and `loly_inspect`: orchestration over framing/rans/lz/models/ldmf, `max_output` enforcement, verify-only mode, progress/cancel, stats | `docs/re/decoder-map.md` |
-| `loly_enc.c` | `loly_encode`: orchestration, presets/options mapping, header emission, multithread blocks, progress/cancel, stats | `docs/re/encoder-options.md` |
+| module | responsibility |
+|---|---|
+| `loly_common.c/.h` | error filling, struct validation, checked bit/byte reader over `loly_input_t`, buffered sink writer, size arithmetic helpers, shared CRC/checksum if any |
+| `lolz_tables.c/.h` | static tables extracted by reverse engineering (entropy/predictors/distributions). **Owned by WP12; do not edit from other WPs.** |
+| `rans.c/.h` | adaptive byte-renormalised rANS: 14/15/16-bit models, threshold models, model resets, primitives |
+| `lz.c/.h` | LZ token grammar/state machine, 16 match classes, model buffer layouts, `cm=0` vs `cm=1` |
+| `models.c/.h` | detection chunk/type/aux wire mapping and dispatch, DXT/raw special models, flag/width handling |
+| `ldmf.c/.h` | long-distance match finder blob format/state machine/VM, block layout, temp spill |
+| `framing.c/.h` | stream header parse/emit, `mtt0`/`mtt1` block framing, round-robin record order, header option bitfields |
+| `loly_dec.c` | `loly_decode` and `loly_inspect`: orchestration over framing/rans/lz/models/ldmf, `max_output` enforcement, verify-only mode, progress/cancel, stats |
+| `loly_enc.c` | `loly_encode`: orchestration, presets/options mapping, header emission, multithread blocks, progress/cancel, stats |
 
 Suggested layering: `loly_common` → `rans`, `models`, `lz`, `ldmf`, `framing`
 → `loly_dec`/`loly_enc`. Avoid cross-calls from lower layers back into the

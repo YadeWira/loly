@@ -330,13 +330,6 @@ expect_rc 0 "pack --no-sync --quiet"
 expect_out_empty "pack --quiet stdout empty"
 expect_exists "$WORK/p7.lolz" "pack --quiet output exists"
 
-# Optional Python reference decoder check (independent decoder).
-if [ -f "$ROOT/tools/ref/lolz_refdec.py" ]; then
-  run_path python3 -I "$ROOT/tools/ref/lolz_refdec.py" "$WORK/p1.lolz" "$WORK/p1.ref"
-  expect_rc 0 "python refdec compat pack"
-  expect_same "$WORK/in.bin" "$WORK/p1.ref" "refdec byte-exact"
-fi
-
 # --------------------------------------------------------------------------
 # 4. Overwrite, paths, errors, option overrides
 # --------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 /*
  * lolz_enc_ldmf.h -- encoder-side ldmf (long-distance match finder): blob
  * encoder inverse of lolz_ldmf.c, long-distance match finder and descriptor
- * piece/skip planner (port of tools/ref/lolz_refenc_ldmf.py).
+ * piece/skip planner.
  */
 #ifndef LOLZ_ENC_LDMF_H
 #define LOLZ_ENC_LDMF_H

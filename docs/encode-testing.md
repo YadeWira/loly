@@ -10,8 +10,8 @@ therefore:
 1. the encoder exits 0, writes a stream, and leaves the input untouched;
 2. the produced stream decodes **byte-exact to the original input** with the
    modern `loly x` decoder;
-3. it decodes byte-exact with the Python reference decoder
-   (`tools/ref/lolz_refdec.py`);
+3. if an external Python decoder is given (`--refdec` or `$LOLY_REFDEC`; none
+   is shipped), it decodes byte-exact with it too;
 4. it decodes byte-exact with the **original v22c4b decoder oracle**
    (`tools/oracle/oracle.sh unpack`, Wine, flock-serialized, run with
    relative filenames from a case-local cwd because the original decoder

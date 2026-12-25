@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Feature-gap probes for the lolz v22c4b reference decoder.
+"""Feature-gap probes for lolz v22c4b decoders.
 
 Deterministically generates inputs and option combinations not covered by the
 committed fixtures, packs them with the original packer via
-tools/oracle/oracle.sh, decodes the streams with tools/ref/lolz_refdec.py
-(python3 -I), and compares the output byte-for-byte with the input.
+tools/oracle/oracle.sh, decodes the streams with build/loly x (or
+--decoder-cmd), and compares the output byte-for-byte with the input.
 
 Probe groups:
   block_boundary  - 2/4/6 MiB -/+ 1 with -mtb2m/4m/6m
@@ -46,7 +46,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent.parent
 DEFAULT_ORACLE = REPO_ROOT / "tools" / "oracle" / "oracle.sh"
-DEFAULT_REFDEC = REPO_ROOT / "tools" / "ref" / "lolz_refdec.py"
+DEFAULT_LOLY = REPO_ROOT / "build" / "loly"
 DEFAULT_WORK_DIR = Path(
     "/mnt/IA_LAB/agentes/loly/work/wp14"
     if Path("/mnt/IA_LAB/agentes/loly/work").is_dir()
@@ -484,10 +484,9 @@ def summarize_stream(data: bytes):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--oracle", default=str(DEFAULT_ORACLE))
-    ap.add_argument("--refdec", default=str(DEFAULT_REFDEC))
     ap.add_argument("--decoder-cmd", default=None,
                     help="decoder template; tokens <in> and <out> are replaced "
-                         "(default: python3 -I tools/ref/lolz_refdec.py <in> <out>)")
+                         "(default: build/loly x -q -f -o <out> <in>)")
     ap.add_argument("--work-dir", default=str(DEFAULT_WORK_DIR))
     ap.add_argument("--only", default="", help="comma-separated group/id substrings")
     ap.add_argument("--pack-timeout", type=float, default=300.0)
@@ -525,10 +524,8 @@ def main(argv=None):
     for d in (streams_dir, inputs_dir, fails_dir):
         d.mkdir(parents=True, exist_ok=True)
     oracle = Path(args.oracle)
-    refdec = Path(args.refdec)
     if args.decoder_cmd is None:
-        decoder_template = "%s -I %s <in> <out>" % (
-            shlex.quote(sys.executable), shlex.quote(str(refdec)))
+        decoder_template = "%s x -q -f -o <out> <in>" % shlex.quote(str(DEFAULT_LOLY))
     else:
         decoder_template = args.decoder_cmd
     if "<in>" not in decoder_template or "<out>" not in decoder_template:
@@ -654,13 +651,9 @@ def main(argv=None):
                     Path(__file__).resolve(), pid, pid))
                 repro.append("%s pack /tmp/%s.bin /tmp/repro.lolz %s" % (
                     oracle, pid, " ".join(probe["options"])))
-            if args.decoder_cmd is None:
-                repro.append("python3 -I %s %s /tmp/repro.out" % (
-                    refdec, res.get("stream_saved", "stream.lolz")))
-            else:
-                repro.append(" ".join(shlex.quote(t) for t in build_dec_cmd(
-                    Path(res.get("stream_saved", "stream.lolz")),
-                    Path("/tmp/repro.out"))))
+            repro.append(" ".join(shlex.quote(t) for t in build_dec_cmd(
+                Path(res.get("stream_saved", "stream.lolz")),
+                Path("/tmp/repro.out"))))
             res["repro"] = repro
             fdir = fails_dir / pid
             fdir.mkdir(parents=True, exist_ok=True)
@@ -682,7 +675,6 @@ def main(argv=None):
     report = {
         "tool": "tests/extra/feature_probes.py",
         "oracle": str(oracle),
-        "refdec": str(refdec),
         "decoder_template": decoder_template,
         "selected_count": len(selected),
         "passed": passed,

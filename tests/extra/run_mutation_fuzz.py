@@ -11,15 +11,15 @@ Checks:
     rejection (1..123 or 255), with no timeout and no signal;
   * a rejected case does not leave partial output (>0 bytes) behind;
   * output never exceeds --max-output-bytes (enforced with RLIMIT_FSIZE);
-  * the reference decoder prints "decode error: ..." instead of an uncaught
-    Python traceback (tracebacks are always flagged as bugs).
+  * tracebacks are always flagged as bugs; --refdec-check on also requires a
+    Python decoder to print "decode error: ..." and nothing else.
 
 Usage:
   python3 -I tests/extra/run_mutation_fuzz.py
   python3 -I tests/extra/run_mutation_fuzz.py --jobs 8 --max-cases 1500
-  python3 -I tests/extra/run_mutation_fuzz.py --decoder-cmd "build/loly x <in> <out>"
+  python3 -I tests/extra/run_mutation_fuzz.py --decoder-cmd "build/loly d <in> <out>"
 
-Default decoder command: python3 -I tools/ref/lolz_refdec.py <in> <out>
+Default decoder command: build/loly x -q -f -o <out> <in>
 The template is split with shlex and every token containing <in>/<out> has
 the tokens replaced with the actual paths (no shell is invoked).
 """
@@ -44,7 +44,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent.parent
 DEFAULT_FIXTURES = REPO_ROOT / "tests" / "fixtures"
-DEFAULT_REFDEC = REPO_ROOT / "tools" / "ref" / "lolz_refdec.py"
+DEFAULT_LOLY = REPO_ROOT / "build" / "loly"
 DEFAULT_WORK_DIR = Path(
     "/mnt/IA_LAB/agentes/loly/work/wp14"
     if Path("/mnt/IA_LAB/agentes/loly/work").is_dir()
@@ -502,15 +502,9 @@ def run_one(idx, case_id, mut, args, template_tokens, root_tmp, fails_dir):
                 pass
         res["fail_dir"] = str(fdir)
         tmpl = args.decoder_cmd_template
-        if args.refdec_mode and args.decoder_cmd is None:
-            repro_cmd = [sys.executable, "-I", str(DEFAULT_REFDEC),
-                         str(fdir / "input.lolz"), "/tmp/wp14-mut-out.bin"]
-            repro_shell = "python3 -I %s %s /tmp/wp14-mut-out.bin" % (
-                DEFAULT_REFDEC, fdir / "input.lolz")
-        else:
-            repro_cmd = build_command(template_tokens, fdir / "input.lolz",
-                                      Path("/tmp/wp14-mut-out.bin"))
-            repro_shell = " ".join(shlex.quote(t) for t in repro_cmd)
+        repro_cmd = build_command(template_tokens, fdir / "input.lolz",
+                                  Path("/tmp/wp14-mut-out.bin"))
+        repro_shell = " ".join(shlex.quote(t) for t in repro_cmd)
         res["repro_cmd"] = repro_cmd
         res["repro"] = repro_shell
         (fdir / "meta.json").write_text(json.dumps(res, indent=2) + "\n")
@@ -528,7 +522,7 @@ def main(argv=None):
                     help="additional raw stream path(s) to mutate")
     ap.add_argument("--decoder-cmd", default=None,
                     help="decoder template; tokens <in> and <out> are replaced")
-    ap.add_argument("--refdec-check", choices=["auto", "on", "off"], default="auto")
+    ap.add_argument("--refdec-check", choices=["on", "off"], default="off")
     ap.add_argument("--seed", type=int, default=DEFAULT_SEED)
     ap.add_argument("--max-cases", type=int, default=2600)
     ap.add_argument("--timeout", type=float, default=6.0)
@@ -567,22 +561,14 @@ def main(argv=None):
 
     # Decoder command template.
     if args.decoder_cmd is None:
-        decoder_template = "%s -I %s <in> <out>" % (
-            shlex.quote(sys.executable), shlex.quote(str(DEFAULT_REFDEC)))
+        decoder_template = "%s x -q -f -o <out> <in>" % shlex.quote(str(DEFAULT_LOLY))
     else:
         decoder_template = args.decoder_cmd
     if "<in>" not in decoder_template or "<out>" not in decoder_template:
         ap.error("--decoder-cmd template must contain both <in> and <out>")
     template_tokens = shlex.split(decoder_template)
     args.decoder_cmd_template = decoder_template
-    if args.refdec_check == "on":
-        args.refdec_mode = True
-    elif args.refdec_check == "off":
-        args.refdec_mode = False
-    else:
-        args.refdec_mode = (
-            args.decoder_cmd is None or "lolz_refdec.py" in decoder_template
-        )
+    args.refdec_mode = args.refdec_check == "on"
     if args.allow_partial_on_error:
         pass
 

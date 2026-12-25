@@ -14,7 +14,7 @@
 #
 # Malformed fixtures with expect=fail/safe are NOT unpacked here: the original
 # decoder is known to page-fault/hang/return garbage on many of them (see
-# docs/re/stream-format.md §6); the differential harness checks that our clean
+# docs/FORMAT.md); the differential harness checks that our clean
 # decoder fails safely instead.
 #
 # Usage:

@@ -1,5 +1,4 @@
-/* lolz_enc_models.c -- encoder-side detection special models (port of WP20
- * tools/ref/lolz_refenc_models.py special encoders). */
+/* lolz_enc_models.c -- encoder-side detection special models. */
 #include "lolz_enc_models.h"
 #include "lolz_lz.h"
 #include "lolz_tables.h"

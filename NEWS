@@ -1,6 +1,15 @@
 loly NEWS
 =========
 
+Unreleased
+----------
+
+* Removed from the source tree: the reverse-engineering reports (docs/re/), the
+  Python decoder and encoder prototypes (tools/ref/) and the table extractor
+  (tools/tables/).  The generated tables in src/c/ stay.  Test tools that used
+  the Python decoder now use `loly x`; the encoder harnesses take an external
+  one with `--refdec`.
+
 0.9.0 (2026-12-25) — new progress block and summary
 --------------------------------------------------
 
@@ -299,7 +308,7 @@ Defects found in the **original** v22c4b (not reproduced by loly's encoder):
 * `-rt1` (rolz) can write streams that the original unpacker crashes or hangs on,
   so the data cannot be recovered; loly rejects them. The author states that `-rt` and `-lm` do
   not work (<https://krinkels.org/resources/lolz.264/>).
-* `-dt0` with `-mt>1` can store data that is not the input (`docs/re/fuzz-notes.md`).
+* `-dt0` with `-mt>1` can store data that is not the input.
 * `-gm01`, `-gm11` and `-gm21` on 24-bit raw content wrote streams that the
   original unpacker crashes on; loly cannot decode them either.
 
@@ -553,6 +562,6 @@ implemented yet.
 * Verified against the original decoder: 112/112 committed core fixtures,
   17/17 large fixtures, 100/100 random differential fuzz cases, 20/20 DXT
   feature probes, ~5,500 malformed mutations with ASan/UBSan clean runs.
-* Reference material: `tools/ref/lolz_refdec.py` (Python reference decoder),
-  `tools/tables/` table extractor, `tests/` differential harness, and
-  reverse-engineering reports in `docs/re/`.
+* Reference material: a Python reference decoder, a table extractor,
+  reverse-engineering reports (all since removed from the tree) and the
+  `tests/` differential harness.

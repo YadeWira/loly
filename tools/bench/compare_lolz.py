@@ -1068,8 +1068,7 @@ def render_markdown(report: dict) -> str:
     lines.append(
         "- Every loly stream is decoded by `loly x` and compared byte-for-byte "
         "with the input; every original stream is decoded by both `loly x` "
-        "and `oracle.sh unpack` and compared. Python refdec is not used for "
-        "timing."
+        "and `oracle.sh unpack` and compared."
     )
     lines.append("")
     lines.append("loly variants (options passed to `loly a`):")

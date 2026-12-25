@@ -97,8 +97,7 @@ curated oracle subset:
 | `orig_mtt1` | `-mtt1 -mt1 -d16m` | `fix_mixed_64k`, `fix_text_64k` |
 
 Note: the original packer validates/clamps dictionary and block size against
-the input size, and `-mtt1` forces `ldmf=0` (see `docs/re/encoder-options.md`,
-`docs/PROJECT.md`).  The oracle subset covers text, mixed, structured, exe,
+the input size, and `-mtt1` forces `ldmf=0` (see `docs/PROJECT.md`).  The oracle subset covers text, mixed, structured, exe,
 raw32, dxt1, dxt5, random, zero/1 MiB cases and the 4 MiB mixed case.
 
 ## Metrics and timing methodology
@@ -126,8 +125,7 @@ Per stream:
   (`--no-oracle-verify` skips this); original packer streams are decoded by
   both `loly x` and `oracle.sh unpack`.
 
-The Python reference decoder (`tools/ref/lolz_refdec.py`) is **not** used for
-timing.  Oracle pack/unpack calls use relative filenames from a temporary
+Oracle pack/unpack calls use relative filenames from a temporary
 working directory because the original decoder rejects Unix-absolute paths;
 `oracle.sh` serializes Wine calls with `flock`.  Temp decoded outputs and
 Wine temp dirs are removed after each case; streams are saved under

@@ -44,8 +44,7 @@ Scratch/logs: `/mnt/IA_LAB/agentes/loly/work/wp28/` (`test_compat.log` has the f
 Reference package: `/mnt/IA_LAB/agentes/loly/ref` (read-only; only `tools/oracle/oracle.sh`
 was used to run the reference binaries as an oracle).
 
-Sources used: `docs/re/encoder-options.md` (packer CLI parsing/options), `docs/re/x86-and-cls.md`
-(CLS bridge protocol, worker CLI, `CLS.ini`), `docs/re/stream-format.md`, `docs/CLI.md`,
+Sources used: `docs/FORMAT.md`, `docs/CLI.md`,
 `docs/PROJECT.md`, `src/fpc/loly_cli.pas`, `src/fpc/loly_commands.pas`, `src/c/loly_enc.c`.
 
 ---
@@ -209,7 +208,7 @@ compat `--level=N`).
 | `-ldl<N>` | min length 5..12; values <5 wrap to 12 (8) | `--ldmf-min-len=N` | mapped to min long-match length `1<<N` |
 | `-ldc<N>` | memory ratio 0..9; negatives -> 9 (1) | `--ldmf-memory=N` | mapped to hash budget `16 MiB << min(N,4)` (approximation) |
 | `-lde<N>` | parser level 0..2 (0) | `--ldmf-parser=N` | mapped to grid step 16/8/4 (approximation) |
-| `-dt<0/1>`, `-dt` | detection enable (1); `-dt0` off, other char/absent = on | `--detect=on|off` | mapped; the original packer's `-dt0` output can be corrupt with `-mt>1` (`docs/re/fuzz-notes.md`), loly's is not affected |
+| `-dt<0/1>`, `-dt` | detection enable (1); `-dt0` off, other char/absent = on | `--detect=on|off` | mapped; the original packer's `-dt0` output can be corrupt with `-mt>1` (seen in differential tests), loly's is not affected |
 | `-dto/-dta/-dtm/-dtf/-dtd` | detection sub-flags (1/0/1/0/1); if all five 0 battery forces detection off | aggregate `--detect=off/on` | selective sub-detector disabling unsupported; subflags recorded |
 | `-dtw/-dtp/-dtb` | width algorithm / probs / brute knobs (1/1/0) | ignored (accepted) | tolerated like original; modern detector has no switch |
 | `-pc<N>` | position context 0..4 (2) | ignored (accepted) | no modern switch; stream valid |
@@ -220,7 +219,7 @@ compat `--level=N`).
 | `-lm<N>`, `-rt<N>`, `-rd<N>`, `-rmc<N>` | literal-model / rolz options (0/0/64M/256) | ignored (accepted) | `-rt2` original crashes; compat ignores safely |
 | `-trace`, any other `-zzz` | ignored by original (`-trace` fails `arg[2]=='t'` check); token shorter than 3 chars aborts parse | ignored (recorded for `--verbose`); short single-dash token -> usage error 2 | double-dash tokens tolerated; `--` ends options as compat extension |
 | `-mtt0:mt3:d64m` | parsed as `-mtt` with `atoi("0:...")=0`, rest discarded | `--lmode=0` + note | FreeArc normally splits, so only malformed direct calls hit this |
-| `-m=lolz:...` | not a packer option; `arc.exe` owns it | ignored with note; helper expands for tests | verified from `encoder-options.md` |
+| `-m=lolz:...` | not a packer option; `arc.exe` owns it | ignored with note; helper expands for tests | verified from the original packer |
 
 Unmapped-but-recognised tokens are never passed to modern `loly` (which would reject them) and
 never fail the pack; they are listed in `--print-json` / `--verbose`.
@@ -311,7 +310,7 @@ key names case-insensitively as an improvement.
 
 ## 4. CLS transfer mode (v0.10 bridge protocol)
 
-### 4.1 Exact protocol (verified from `docs/re/x86-and-cls.md`)
+### 4.1 Exact protocol (verified)
 
 1. `unarc.exe`/Inno `unarc.dll` loads `cls-lolz.dll` (PE32, export `ClsMain`, internal export
    name `cls-uni.dll`, same hash as v21a7 `cls-lollypop2.dll`; generic, no version string) and

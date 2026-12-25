@@ -20,8 +20,7 @@ streaming, OSREP v6 modes, the SREP shared-library driver, entry-selection
 globs, stale staging cleanup and the public library/API (see
 `docs/CONTAINER.md`, `docs/SREP.md`, `docs/API.md`, split/streaming sections
 below). The **encoder** is a compressing encoder (`loly_encode` in
-`src/c/`, port of `tools/ref/lolz_refenc.py`, the WP20 special-model
-prototype and the WP22 optimal-parser prototype): type-0 o1/context chunks
+`src/c/`): type-0 o1/context chunks
 with literals + LZ tokens (classes 1, 2, 3, 4..10, 12..15), cm context
 mixing, decoder-identical forward model updates with backward rANS event
 encoding, rANS-encoded chunk-header `H` stream, raw type-`0x3f` fallback with
@@ -678,7 +677,7 @@ Parser/option mapping:
   stream; if greedy falls back to raw for every chunk the optimal run is
   skipped for speed.
 - **`--ldmf=on|off` and `--ldmf-*`** control the long-distance match finder
-  (implemented port of `tools/ref/lolz_refenc_ldmf.py`; `mtt0` only):
+  (`mtt0` only):
   `--ldmf-min-len=N` sets the minimum long-match length to `1 << N` bytes
   (default 8 = 256 B), `--ldmf-memory=N` scales the finder hash-table memory
   budget (`16 MiB << min(N,4)`) and `--ldmf-parser=0|1|2` selects the hash

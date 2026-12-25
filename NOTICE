@@ -5,7 +5,7 @@ How it was made
   loly was built by reverse engineering the original programs, including with a
   decompiler, so that lolz files stay readable and writable on current systems.
   It is not a clean-room implementation.  Some data tables were extracted byte for
-  byte from the original unpacker (see tools/tables/), and parts of the model code
+  byte from the original unpacker (see src/c/lolz_tables.c), and parts of the model code
   follow the structure of the decompiled programs.
 
 What is not included

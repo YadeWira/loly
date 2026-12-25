@@ -45,7 +45,7 @@ EXIT_FILE_ERROR = 1
 EXIT_USAGE_ERROR = 2
 EXIT_INTERNAL_ERROR = 3
 
-# CLS.ini defaults/limits (docs/re/x86-and-cls.md section 2.4)
+# CLS.ini defaults/limits
 CLS_DEFAULT_BUFSIZE = "1024k"
 CLS_DEFAULT_READ_BUFSIZE = "512k"
 CLS_DEFAULT_WRITE_BUFSIZE = "1024k"
@@ -847,7 +847,7 @@ def expand_freearc_method_options(method_spec: str) -> List[str]:
     the separate `-<opt>` argv tokens arc.exe passes to an external packer.
 
     This mirrors what arc.exe does before invoking `packcmd`; the original
-    packer itself never sees `-m=lolz:...` (docs/re/encoder-options.md)."""
+    packer itself never sees `-m=lolz:...`."""
     parts = (method_spec or "").split(":")
     out: List[str] = []
     for p in parts[1:]:

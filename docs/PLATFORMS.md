@@ -990,7 +990,7 @@ for this pass; Wine 10 on Linux was the Windows runtime under test.
 - Wine CLI comparisons on 4 fixtures (`info`, `list`, `info --json`,
   `list --json`, `t -q`): stdout/stderr/exit status byte-identical to Linux.
 - Wine encoder matrix (22 streams, all verified byte-exact by **Linux
-  `loly x`**, **`python3 -I tools/ref/lolz_refdec.py`** and **original
+  `loly x`**, the Python reference decoder of that time (no longer in the tree) and **original
   `cls-lolz_x64.exe` via `tools/oracle/oracle.sh unpack`** -> 22/22 each):
   default auto on text/random/DXT1/DDS-DXT1/raw16/raw32/mixed/empty multi-input;
   `--threads=2` and `--threads=4` (`mtt0`, `mt=2/4` in header);

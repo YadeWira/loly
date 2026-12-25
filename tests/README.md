@@ -4,8 +4,7 @@ This directory contains the **differential test corpus** for the lolz v22c4b
 format and a runner that checks any decoder implementation against outputs
 produced by the original v22c4b packer (`tools/oracle/oracle.sh`, Wine).
 It is independent of the encoder/decoder implementations: the same fixtures
-must pass for `tools/ref/lolz_refdec.py`, the FPC+C `loly` binary (`build/loly d`)
-and any other decoder.
+must pass for the FPC+C `loly` binary (`build/loly d`) and any other decoder.
 
 Files:
 
@@ -39,16 +38,13 @@ packed streams and metadata live transiently under
 
 ```sh
 # run all committed core fixtures (valid + edge + malformed)
-tests/run_diff.sh python3 -I tools/ref/lolz_refdec.py
-
-# once the FPC+C binary exists (decoder subcommand d, legacy-compatible args)
-tests/run_diff.sh build/loly d
+tests/run_diff.sh -- tests/decoders/loly.sh
 
 # fast subset (26 representative core fixtures)
-tests/run_diff.sh --quick -- python3 -I tools/ref/lolz_refdec.py
+tests/run_diff.sh --quick -- tests/decoders/loly.sh
 
 # include transient large fixtures (>2 MiB, 6 MiB, >16 MiB, 21 MiB ldmf)
-tests/run_diff.sh --all -- python3 -I tools/ref/lolz_refdec.py
+tests/run_diff.sh --all -- tests/decoders/loly.sh
 
 # options: --fixtures-dir DIR, --manifest FILE, --work-dir DIR, --timeout SEC,
 #          --filter REGEX, --fail-fast, --list, --verbose

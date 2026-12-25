@@ -3,7 +3,7 @@
  *
  * The decoder keeps, for each value of the previous byte, the dictionary
  * positions produced after that byte and lets a token name one by its age
- * (see docs/re/lz-core.md).  Every byte of a stream is recorded except ldmf
+ * (see docs/FORMAT.md).  Every byte of a stream is recorded except ldmf
  * copies and predictor tokens (states 5..8).  The encoder only needs the
  * newest umax+1 entries per byte, so its whole state is a small fixed block
  * that candidate trials save and restore by value.

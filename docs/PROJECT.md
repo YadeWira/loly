@@ -227,33 +227,36 @@ are open (WP3).
 
 ## Reverse-engineering status (2026-12-20; historical wave log — see NEWS/wiki for release state)
 
-- **Wave 1 complete**: `docs/re/decoder-map.md` (decoder structure, header bitfields,
-  routines), `docs/re/x86-and-cls.md` (x86 check + CLS v0.10 protocol), `docs/re/stream-format.md`
-  (empirical framing/header matrix), `docs/re/encoder-options.md` (packer CLI/options,
+The reports, Python prototypes and table extractor named in this log are no longer in the
+repository; the current format description is `docs/FORMAT.md`.
+
+- **Wave 1 complete**: `decoder-map.md` (decoder structure, header bitfields,
+  routines), `x86-and-cls.md` (x86 check + CLS v0.10 protocol), `stream-format.md`
+  (empirical framing/header matrix), `encoder-options.md` (packer CLI/options,
   config struct, header emission, detection).
 - **Wave 2 complete**:
-  - `docs/re/entropy.md` — adaptive byte-renormalised rANS (14/15/16-bit models, threshold
+  - `entropy.md` — adaptive byte-renormalised rANS (14/15/16-bit models, threshold
     models, primitives, resets, extracted tables; Python prototype validated on WP3 samples).
-  - `docs/re/lz-core.md` — core LZ token grammar/state machine, 16 match classes, model
+  - `lz-core.md` — core LZ token grammar/state machine, 16 match classes, model
     buffer layouts, static tables, cm=0 vs cm=1 differences, C-ready pseudocode.
-  - `docs/re/detect-models.md` — detection chunk/type/aux wire mapping, context dispatch,
+  - `detect-models.md` — detection chunk/type/aux wire mapping, context dispatch,
     DXT/raw special models, flags, width hint; Python header parser validated on samples.
-  - `docs/re/ldmf-blocks.md` — exact mtt0/mtt1 framing, round-robin record order, ldmf blob
+  - `ldmf-blocks.md` — exact mtt0/mtt1 framing, round-robin record order, ldmf blob
     format/state machine/VM temp spill, encoder-side layout; bit-exact ldmf emulator.
 - **Shared artifacts** (not committed; under `/mnt/IA_LAB/agentes/loly/work/`): `pseudo_x64/`
   (606 Ghidra pseudocode files of decoder), `pseudo_pack/` (849 of packer), `wp1/` disasm,
   `wp3/samples/`, `wp5/tables/`, `wp6/`, `wp7/tables/`, `wp8/` prototypes.
 - **Wave 3 complete (2026-12-20)**:
-  - `tools/ref/lolz_refdec.py`: complete stdlib-only Python reference decoder, validated
+  - `lolz_refdec.py`: complete stdlib-only Python reference decoder, validated
     byte-exact: 112/112 committed fixtures, 17/17 large fixtures, 23/23 WP3 samples,
     44/44 extra DXT streams, 24/24 raw `gm` matrix streams; clean failures on malformed
-    inputs. Spec corrections in `docs/re/refdec-notes.md`.
+    inputs. Spec corrections in `refdec-notes.md`.
   - `tests/`: 129-fixture corpus (112 committed core + 17 transient large), `run_diff.sh`
     differential harness, `gen_corpus.py`, `oracle_ref.sh`, malformed/edge expectations.
   - `src/fpc/` + `src/c/loly_dec.h` + `Makefile` + `docs/CLI.md`: modern FPC CLI skeleton
     (subcommands, switches, exit codes, atomic writes, signals, JSON/stats) and C ABI stub;
     `make`, `make check` (132 CLI checks), `make debug`.
-  - `tools/tables/extract_tables.py` + `src/c/lolz_tables.{c,h}` + manifest/verify: 77 static
+  - `extract_tables.py` + `src/c/lolz_tables.{c,h}` + manifest/verify: 77 static
     tables (25,898 bytes) generated deterministically and verified byte-for-byte against the
     reference decoder binary.
 - **Wave 4 complete (2026-12-20)**:
@@ -264,10 +267,10 @@ are open (WP3).
     Verified: 112/112 core fixtures, 17/17 large fixtures, 26/26 quick, `make check`
     130/130, ASan+UBSan clean on fixtures, ABI contract and ~5,500 malformed mutations;
     `-dt0` type 0x3e row 0x0f correction included. `loly a`/`bench` still not implemented.
-  - `docs/re/encoder-core.md`: reverse engineering of the packer core (pipeline,
+  - `encoder-core.md`: reverse engineering of the packer core (pipeline,
     matchfinder/parser, rANS encoder, detection classifiers, ldmf encoder, threading) as
     blueprint for the future encoder.
-  - `docs/re/fuzz-notes.md` + `tests/extra/`: differential fuzz tools, mutation fuzz,
+  - `fuzz-notes.md` + `tests/extra/`: differential fuzz tools, mutation fuzz,
     88 feature probes; found and fixed the type-0x3e `pc>=3` row bug in the refdec.
   - `WP14` follow-up and encoder implementation are the next work items; then legacy
     CLI/CLS compatibility (older lolz versions are out of scope, see decisions).
@@ -288,7 +291,7 @@ are open (WP3).
 
 ## Work packages and agents
 
-Repo paths: `docs/re/<wp>.md` deliverables, `tools/oracle/` harness, `src/` implementation,
+Repo paths: `tools/oracle/` harness, `src/` implementation,
 `/mnt/IA_LAB/agentes/loly/work/wp<N>/` scratch per WP.
 
 - **WP1 — decoder map**: static analysis of `cls-lolz_x64.exe` (main, header parser,

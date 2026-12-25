@@ -9,8 +9,8 @@ For each small corpus input this runner:
      exit 0 plus an output stream file;
   2. decodes the produced stream with the modern loly decoder
      (``build/loly x -q -f -o <dec> <stream>``);
-  3. optionally decodes with the Python reference decoder
-     (``python3 -I tools/ref/lolz_refdec.py <stream> <dec>``);
+  3. optionally decodes with a second, external Python decoder given by
+     ``--refdec`` (``python3 -I <decoder> <stream> <dec>``; none is shipped);
   4. optionally decodes with the original v22c4b decoder oracle under Wine
      (``tools/oracle/oracle.sh unpack``, run from a case-local temp cwd with
      relative filenames because the original decoder rejects Unix-absolute
@@ -43,7 +43,7 @@ Options:
   --quick                 only the ~20-case quick subset
   --filter REGEX          only case names matching REGEX (re.search)
   --no-oracle             Wine-free: skip the original decoder oracle
-  --no-refdec             skip the Python reference decoder
+  --no-refdec             skip the external decoder even if one is set
   --timeout SEC           per-external-command timeout (default 60 s)
   --work-dir DIR          scratch base directory
                           (default $LOLY_ENCODE_WORK or
@@ -54,7 +54,7 @@ Options:
   --verbose               show command/error tails for failing cases
   --fail-fast             stop after first FAIL
   --loly PATH             loly binary (default <repo>/build/loly)
-  --refdec PATH           reference decoder (default <repo>/tools/ref/lolz_refdec.py)
+  --refdec PATH           external decoder script (default $LOLY_REFDEC; unset = skip)
   --oracle PATH           oracle wrapper (default <repo>/tools/oracle/oracle.sh)
   --fixtures-dir DIR      committed inputs dir (default <repo>/tests/fixtures/inputs)
   --help
@@ -121,7 +121,7 @@ QUICK_GEN = {
 }
 
 # Original-decoder defects documented in tests/README.md and
-# docs/re/stream-format.md: -dt0 (no detection) packs type-0x3e streams but
+# docs/FORMAT.md: -dt0 (no detection) packs type-0x3e streams but
 # cls-lolz_x64.exe crashes on them.  Such cases are reported as WARN when only
 # the original decoder fails, and never silently mistaken for a loly/refdec
 # failure.
@@ -554,7 +554,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--loly", default=str(REPO_ROOT / "build" / "loly"))
     parser.add_argument(
         "--refdec",
-        default=str(REPO_ROOT / "tools" / "ref" / "lolz_refdec.py"),
+        default=os.environ.get("LOLY_REFDEC") or None,
     )
     parser.add_argument(
         "--oracle", default=str(REPO_ROOT / "tools" / "oracle" / "oracle.sh")
@@ -619,7 +619,9 @@ def main(argv: list[str] | None = None) -> int:
 
     fixtures_dir = resolve_path_arg(args.fixtures_dir, REPO_ROOT)
     loly_path = resolve_path_arg(args.loly, REPO_ROOT)
-    refdec_path = resolve_path_arg(args.refdec, REPO_ROOT)
+    refdec_path = (
+        resolve_path_arg(args.refdec, REPO_ROOT) if args.refdec else None
+    )
     oracle_path = resolve_path_arg(args.oracle, REPO_ROOT)
     work_dir = Path(args.work_dir).expanduser()
     if not work_dir.is_absolute():
@@ -656,7 +658,7 @@ def main(argv: list[str] | None = None) -> int:
     if not loly_path.is_file() or not os.access(loly_path, os.X_OK):
         print(f"ERROR: loly binary not executable: {loly_path}", file=sys.stderr)
         return 2
-    run_refdec = not args.no_refdec
+    run_refdec = refdec_path is not None and not args.no_refdec
     if run_refdec and not refdec_path.is_file():
         print(f"ERROR: reference decoder not found: {refdec_path}", file=sys.stderr)
         return 2
@@ -784,7 +786,7 @@ def main(argv: list[str] | None = None) -> int:
                 run_refdec,
                 "skipped: encoder failed"
                 if run_refdec
-                else "disabled (--no-refdec)",
+                else "disabled",
             ),
             "oracle": skipped_decoder(
                 run_oracle,
@@ -856,7 +858,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
             else:
                 decoders["refdec"] = skipped_decoder(
-                    False, "disabled (--no-refdec)"
+                    False, "disabled"
                 )
 
             # 3) original decoder oracle under Wine (relative paths in cwd)
@@ -1049,9 +1051,9 @@ def main(argv: list[str] | None = None) -> int:
                 "command": "loly x -q -f -o <dec> <stream>",
             },
             "refdec": {
-                "path": str(refdec_path),
+                "path": str(refdec_path) if refdec_path else None,
                 "enabled": run_refdec,
-                "command": "python3 -I tools/ref/lolz_refdec.py <stream> <dec>",
+                "command": "python3 -I <refdec> <stream> <dec>",
             },
             "oracle": {
                 "path": str(oracle_path),
