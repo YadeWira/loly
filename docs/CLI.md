@@ -824,7 +824,7 @@ described under "Output, errors, summary" so scripts can read it.  `-q` and
 While working (stderr is a terminal):
 
 ```
-loly 0.9.0 · compress · level 1 · auto threads · OSREP
+loly 0.9.1 · compress · level 1 · auto threads · OSREP
 NAME                                    1.75 GiB
 Compressing  ━━━━━━━━━━━━━━╸─────────────  54%
 968 MiB of 1.75 GiB · 9.4 MiB/s · output 512 MiB (52.9%)

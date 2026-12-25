@@ -1,8 +1,8 @@
 loly NEWS
 =========
 
-Unreleased
-----------
+0.9.1 (2026-12-25) — folder archiving no longer drops files
+-----------------------------------------------------------
 
 * Fixed: `a` of a folder could leave files out and still report success with
   no warning: the contents of a subdirectory without search permission, names
@@ -20,7 +20,8 @@ Unreleased
   files, deduplicated files) were skipped as symlinks.  Only links (symlinks,
   junctions and other name surrogates) are treated as such now; the rest are
   ordinary files and directories, read through, and one that cannot be read is
-  an error naming it.
+  an error naming it.  Under Wine every reparse point is still treated as a
+  link, because Wine gives directory symlinks no reparse tag.
 * Fixed: with `--solid`, a file that reports size 0 but has content (as in
   /proc) was stored empty; it is now the "file changed while reading" error
   given without `--solid`.
