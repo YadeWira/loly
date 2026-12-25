@@ -78,7 +78,7 @@ page (same sources for all targets):
 Also on the release: `loly-0.9.1-linux.tar.gz`, `loly-0.9.1-windows.zip` (binaries + docs +
 OSREP license) and `SHA256SUMS`. The Windows x86 decoder runs on Windows XP since 0.5.1
 (0.5.0 and earlier do not load there). Decoder-only builds also extract `.llyc` containers
-(v1/v2/v3, and v4 solid since the next release), read split volumes and decode embedded OSREP v7/v6; they cleanly refuse
+(v1/v2/v3, and v4 solid since 0.8.0), read split volumes and decode embedded OSREP v7/v6; they cleanly refuse
 encoding. On Linux, `chmod +x` the binary if needed. Static Linux builds are available
 from source (`make static-linux-x64`, `make static-linux-x64-decoder`,
 `make static-linux-x86`).

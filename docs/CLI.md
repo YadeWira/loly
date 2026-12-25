@@ -471,7 +471,8 @@ decoder-only builds).
   backslash or colon in a name) is an error naming it and no archive is
   written; `--exclude` it to go on without it. A file whose content does not
   match its reported size (as in `/proc`) is such an error. On Windows only
-  name-surrogate reparse points (symlinks, junctions and the like) are links;
+  name-surrogate reparse points (symlinks, junctions and the like) are links
+(under Wine every reparse point is treated as one);
   others (OneDrive and other cloud files, deduplicated files) are ordinary
   files and directories, so reading them may download their content. With the default policy and `basic`, symlinks and special
   files inside a directory are skipped with `WARNING:` and counted in warnings;
