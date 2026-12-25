@@ -170,7 +170,7 @@ int lolz_enc_state_encode_chunk(lolz_enc_state *st, lolz_enc_matcher *m,
 /*
  * ldmf-aware variant: spans (if any) are absolute output skip ranges inside
  * this chunk that must be copied without emitting LZ events, mirroring the
- * decoder's ldmf take_match branch (ring write, lit_state A2B0 transition,
+ * decoder's ldmf take_match branch (ring write, lit_state ldmf transition,
  * last byte update).  Only LZ chunk types are supported with spans.
  */
 int lolz_enc_state_encode_chunk_ldmf(lolz_enc_state *st,

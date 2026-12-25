@@ -49,7 +49,10 @@ and timing code: POSIX pthreads/`clock_gettime`/`sysconf` on Unix,
     in-memory paged VM and match copy.
   - `loly_dec.c` — ABI orchestration: `mtt0`/`mtt1` framing, round-robin record
     order, inspect header fields, `LOLY_DEC_F_TEST_ONLY`, stats and errors.
-  - `lolz_tables.c/.h` — generated static tables (WP12; do not edit).
+  - `lolz_tables.c/.h` — constant tables: computed from their formula where
+    there is one (`lolz_price_table.h` is written by
+    `tools/gen_price_table.py`), format constants of the original otherwise.
+    `tests/tables/tables_check.c` checks their values.
   - `lolz_sha256.c/.h` — SHA-256 compression function for the container
     digests (from FIPS 180-4, not part of the codec): portable C everywhere,
     x86 SHA instructions on Linux x86-64 when CPUID reports them.  Buffering
@@ -138,8 +141,8 @@ and timing code: POSIX pthreads/`clock_gettime`/`sysconf` on Unix,
     rounded to 16 MiB/2 MiB units, `mtt0` block <= `4*dict_units`), keeping
     single-stream output byte-identical to the previous encoder.
   - `lolz_enc_ldmf.c/.h` — encoder-side ldmf (Wave 9): inverse ldmf blob encoder (f1..f4
-    fields, model template, value codecs `f_2dc90`/`f_2e160`/`f_2eab0`/
-    `f_2e630`, regular/copy-B/run/flush descriptor commands with LD6 state
+    fields, model template, value codecs `blob builder`/`match search`/`block encode`/
+    `piece emit`, regular/copy-B/run/flush descriptor commands with LD6 state
     simulation, closing entry and backward rANS flush), bounded hash-grid
     long-distance match finder (16-byte keys, monotonic non-overlapping
     source spans outside the dictionary window, progress/cancel aware,
@@ -166,7 +169,7 @@ decoder order while the model buffer is updated in place exactly as the
 decoder updates it; when a chunk/stream ends, `lolz_enc_rans_flush` encodes
 events last-to-first from `x = 0x800000`, writing the 4-byte state prefix
 followed by renormalisation bytes.  Chunk token decisions carry the chunk
-type's context row/mask (`ROWS_5B40`, `CHUNK_MASK_5A98`, `STATE_LOOKUP_5AC0`):
+type's context row/mask (see `lolz_tables.h`):
 type 0 has `ctx=0`/`state_id=99`; types 12..15 add o1 context bytes but no
 special model; types 1..7 add a second outcome bit and dispatch special states
 0..8 (DXT/raw).  Literal nibble models use the exact `b58` ctx-scaled offsets
@@ -475,7 +478,7 @@ lookup tables may be `static const`. The format is described in `docs/FORMAT.md`
 | module | responsibility |
 |---|---|
 | `loly_common.c/.h` | error filling, struct validation, checked bit/byte reader over `loly_input_t`, buffered sink writer, size arithmetic helpers, shared CRC/checksum if any |
-| `lolz_tables.c/.h` | static tables extracted by reverse engineering (entropy/predictors/distributions). **Owned by WP12; do not edit from other WPs.** |
+| `lolz_tables.c/.h` | constant tables: generated from rules, plus a few format constants taken from the original |
 | `rans.c/.h` | adaptive byte-renormalised rANS: 14/15/16-bit models, threshold models, model resets, primitives |
 | `lz.c/.h` | LZ token grammar/state machine, 16 match classes, model buffer layouts, `cm=0` vs `cm=1` |
 | `models.c/.h` | detection chunk/type/aux wire mapping and dispatch, DXT/raw special models, flag/width handling |

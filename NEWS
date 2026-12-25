@@ -34,9 +34,13 @@ loly NEWS
 
 * Removed from the source tree: the reverse-engineering reports (docs/re/), the
   Python decoder and encoder prototypes (tools/ref/) and the table extractor
-  (tools/tables/).  The generated tables in src/c/ stay.  Test tools that used
-  the Python decoder now use `loly x`; the encoder harnesses take an external
-  one with `--refdec`.
+  (tools/tables/).  Test tools that used the Python decoder now use `loly x`;
+  the encoder harnesses take an external one with `--refdec`.
+* Changed: the constant tables (src/c/lolz_tables.c) are no longer a copy of
+  bytes of the original unpacker.  Tables that follow a formula are computed
+  from it, unused ones are gone, and what is left as literal values is the
+  format parameters with no formula, taken from the original.  Streams and
+  decoding do not change.
 
 0.9.0 (2026-12-25) — new progress block and summary
 --------------------------------------------------

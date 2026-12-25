@@ -354,7 +354,7 @@ static void rolz_free(lolz_rolz *z)
    step until the widest one. */
 void lolz_rolz_codes(int rd, uint32_t code_base[16], uint8_t code_bits[16])
 {
-    uint32_t b = lolz_rolz_slots_a2c0[rd & 0xFF];
+    uint32_t b = lolz_rolz_code_params[rd & 0xFF];
     uint32_t count = b & 0x1Fu;
     uint32_t max_bits = (b >> 5) + 8u;
     uint32_t bits = 1u;
@@ -629,11 +629,11 @@ static void hdr_val(lolz_dec_state *st, uint32_t T, uint32_t *out)
     }
     row = b90_getbyte(st, T + 10u);
     sym = lolz_rans_sym16_fast(&st->hdr_r, st->b90, T + 0x2Cu + row * 0x22u,
-                          &lolz_target16_step2_2980[0][0], 5);
+                          &lolz_targets_sym16_step2[0][0], 5);
     if (sym == 15) {
         int s2 = lolz_rans_sym16_fast(&st->hdr_r, st->b90,
                                  T + 0x46Cu + row * 0x22u,
-                                 &lolz_target16_step2_2980[0][0], 5);
+                                 &lolz_targets_sym16_step2[0][0], 5);
         exp = 15 + s2;
     } else {
         exp = sym;
@@ -663,13 +663,13 @@ static int decode_chunk(lolz_dec_state *st, int *typ_out, uint32_t *A_out,
         int s1;
         st->hdr_flagctx = 0;
         s1 = lolz_rans_sym16_fast(&st->hdr_r, st->b90, 0x10u,
-                             &lolz_target16_step2_2980[0][0], 5);
+                             &lolz_targets_sym16_step2[0][0], 5);
         if (s1 < 15) {
-            typ = (int)lolz_type_map_low_a6a7[s1];
+            typ = (int)lolz_chunk_type_primary[s1];
         } else {
             int s2 = lolz_rans_sym16_fast(&st->hdr_r, st->b90, 0x32u,
-                                     &lolz_target16_step2_2980[0][0], 5);
-            typ = (int)lolz_type_map_esc_a6b7[s2 & 15];
+                                     &lolz_targets_sym16_step2[0][0], 5);
+            typ = (int)lolz_chunk_type_escape[s2 & 15];
         }
     } else {
         st->hdr_flagctx = 1;
@@ -682,7 +682,7 @@ static int decode_chunk(lolz_dec_state *st, int *typ_out, uint32_t *A_out,
         C = 0u;
     } else {
         hdr_val(st, 0x1900u, &B);
-        if (typ < 0x10 && lolz_type_has_c_a6c7[typ] != 0u) {
+        if (typ < 0x10 && lolz_chunk_type_has_aux[typ] != 0u) {
             hdr_val(st, 0x31ACu, &C);
         }
     }
@@ -713,20 +713,20 @@ static const uint64_t dist_code_bases[31] = {
 static uint32_t len_code_base(int slot, uint32_t *bits_out)
 {
     int s = slot & 15;
-    *bits_out = (uint32_t)lolz_code_len_a6d7[s];
+    *bits_out = (uint32_t)lolz_len_code_bits[s];
     return len_code_bases[s];
 }
 
 static uint64_t dist_code_base(int slot, uint32_t *bits_out)
 {
-    *bits_out = (uint32_t)lolz_code_dist_a6e7[slot];
+    *bits_out = (uint32_t)lolz_dist_code_bits[slot];
     return dist_code_bases[slot];
 }
 
 static uint32_t decode_length(lolz_rans *r, uint16_t *m16, uint32_t off4,
                               uint32_t off5)
 {
-    int s1 = lolz_rans_sym16_fast(r, m16, off4, &lolz_target16_step4_1f00[0][0],
+    int s1 = lolz_rans_sym16_fast(r, m16, off4, &lolz_targets_sym16_step4[0][0],
                              6);
     uint32_t res;
     int s2;
@@ -735,7 +735,7 @@ static uint32_t decode_length(lolz_rans *r, uint16_t *m16, uint32_t off4,
     if (s1 < 8) {
         return (uint32_t)s1;
     }
-    s2 = lolz_rans_sym16_fast(r, m16, off5, &lolz_target16_step4_1f00[0][0], 6);
+    s2 = lolz_rans_sym16_fast(r, m16, off5, &lolz_targets_sym16_step4[0][0], 6);
     base = len_code_base(s2, &bits);
     res = (uint32_t)s1 + base;
     if (bits > 3u) {
@@ -758,7 +758,7 @@ static uint64_t decode_dist_tail(lolz_rans *r, uint16_t *m16,
         extra = (uint32_t)lolz_rans_sym16_fast(r, m16,
                                           base_off + 0x4A4u +
                                               (uint32_t)slot * 0x22u,
-                                          &lolz_target16_step4_1f00[0][0],
+                                          &lolz_targets_sym16_step4[0][0],
                                           6);
         sh = (bitlen < 9u) ? 5u : (bitlen - 4u);
         val += (uint64_t)extra << sh;
@@ -770,7 +770,7 @@ static uint64_t decode_dist_tail(lolz_rans *r, uint16_t *m16,
     s3 = lolz_rans_sym16_fast(r, m16,
                          base_off + 0x8E4u + extra * 0x440u +
                              (uint32_t)slot * 0x22u,
-                         &lolz_target16_step8_1c00[0][0], 7);
+                         &lolz_targets_sym16_step8[0][0], 7);
     bit = lolz_rans_bin_fast(r, m16,
                         base_off + 0x4CE4u + extra * 0x40u +
                             (uint32_t)slot * 2u,
@@ -793,16 +793,16 @@ static uint64_t decode_dist_result(lolz_dec_state *st, lolz_rans *r,
         uint16_t w = m16[w_off >> 1];
         uint16_t neww = w;
         slot = lolz_rans_mixed16_fast(r, m16, a_off, m16, b_off, w,
-                                      &lolz_target16_step2_2980[0][0], 5,
+                                      &lolz_targets_sym16_step2[0][0], 5,
                                       &neww);
         m16[w_off >> 1] = neww;
     } else {
         slot = lolz_rans_sym16_fast(r, m16, a_off,
-                               &lolz_target16_step2_2980[0][0], 5);
+                               &lolz_targets_sym16_step2[0][0], 5);
     }
     if (is_dist3 && slot == 15) {
         int s2 = lolz_rans_sym16_fast(r, m16, base_off + 0x22u,
-                                 &lolz_target16_step2_2980[0][0], 5);
+                                 &lolz_targets_sym16_step2[0][0], 5);
         slot = 15 + s2;
     }
     if (slot < 0 || slot >= 31) {
@@ -831,12 +831,12 @@ static int decode_literal(lolz_dec_state *st, lolz_rans *r, uint32_t ctx,
         uint16_t w = m58[w_off >> 1];
         uint16_t neww = w;
         hi = lolz_rans_mixed16_fast(r, m58, a_off, m58, b_off, w,
-                                    &lolz_target16_step4_1f00[0][0], 6,
+                                    &lolz_targets_sym16_step4[0][0], 6,
                                     &neww);
         m58[w_off >> 1] = neww;
     } else {
         hi = lolz_rans_sym16_fast(r, m58, a_off,
-                             &lolz_target16_step4_1f00[0][0], 6);
+                             &lolz_targets_sym16_step4[0][0], 6);
     }
     if (r->error) {
         return 0;
@@ -856,12 +856,12 @@ static int decode_literal(lolz_dec_state *st, lolz_rans *r, uint32_t ctx,
             uint16_t w2 = m58[w2_off >> 1];
             uint16_t neww2 = w2;
             lo = lolz_rans_mixed16_fast(r, m58, a2_off, m58, b2_off, w2,
-                                        &lolz_target16_step8_1c00[0][0], 7,
+                                        &lolz_targets_sym16_step8[0][0], 7,
                                         &neww2);
             m58[w2_off >> 1] = neww2;
         } else {
             lo = lolz_rans_sym16_fast(r, m58, a2_off,
-                                 &lolz_target16_step8_1c00[0][0], 7);
+                                 &lolz_targets_sym16_step8[0][0], 7);
         }
         if (r->error) {
             return 0;
@@ -900,12 +900,12 @@ static int decode_match(lolz_dec_state *st, lolz_rans *r, uint32_t ctx,
         uint16_t w = m16[w_off >> 1];
         uint16_t neww = w;
         k = lolz_rans_mixed16_fast(r, m16, a_off, m16, b_off, w,
-                                   &lolz_target16_step4_1f00[0][0], 6,
+                                   &lolz_targets_sym16_step4[0][0], 6,
                                    &neww);
         m16[w_off >> 1] = neww;
     } else {
         k = lolz_rans_sym16_fast(r, m16, a_off,
-                            &lolz_target16_step4_1f00[0][0], 6);
+                            &lolz_targets_sym16_step4[0][0], 6);
     }
     if (r->error) {
         return 0;
@@ -913,7 +913,7 @@ static int decode_match(lolz_dec_state *st, lolz_rans *r, uint32_t ctx,
     if (k == 0) {
         *length_out = 1u;
         *dm1_out = st->hist[0];
-        *newst_out = (int)lolz_state_rep0_a290[lit_state];
+        *newst_out = (int)lolz_next_state_rep0_byte[lit_state];
         return 1;
     }
     if (k == 1) {
@@ -921,12 +921,12 @@ static int decode_match(lolz_dec_state *st, lolz_rans *r, uint32_t ctx,
         int s2;
         uint64_t dm1;
         s1 = lolz_rans_sym8_fast(r, m16, 0x1C560u + ctx * 0x12u,
-                            &lolz_target8_step8_11a0[0][0], 6);
+                            &lolz_targets_sym8_step8[0][0], 6);
         s2 = lolz_rans_sym8_fast(r, m16,
                             0x1CA82u + ctx * 0x120u +
                                 (lit_state > 9 ? 0x90u : 0u) +
                                 (uint32_t)s1 * 0x12u,
-                            &lolz_target8_step16_2f20[0][0], 7);
+                            &lolz_targets_sym8_step16[0][0], 7);
         if (r->error) {
             return 0;
         }
@@ -938,7 +938,7 @@ static int decode_match(lolz_dec_state *st, lolz_rans *r, uint32_t ctx,
         st->hist[17] = dm1;
         *length_out = 2u;
         *dm1_out = dm1;
-        *newst_out = (int)lolz_state_match_123_11_a270[lit_state];
+        *newst_out = (int)lolz_next_state_new_match[lit_state];
         return 1;
     }
     if (k == 2) {
@@ -957,7 +957,7 @@ static int decode_match(lolz_dec_state *st, lolz_rans *r, uint32_t ctx,
         }
         *length_out = (uint32_t)(3 + bit);
         *dm1_out = dm1;
-        *newst_out = (int)lolz_state_match_123_11_a270[lit_state];
+        *newst_out = (int)lolz_next_state_new_match[lit_state];
         st->hist[21] = st->hist[20];
         st->hist[20] = st->hist[19];
         st->hist[19] = st->hist[18];
@@ -983,7 +983,7 @@ static int decode_match(lolz_dec_state *st, lolz_rans *r, uint32_t ctx,
         }
         *length_out = len;
         *dm1_out = dm1;
-        *newst_out = (int)lolz_state_match_123_11_a270[lit_state];
+        *newst_out = (int)lolz_next_state_new_match[lit_state];
         st->hist[21] = st->hist[20];
         st->hist[20] = st->hist[19];
         st->hist[19] = st->hist[18];
@@ -1001,13 +1001,13 @@ static int decode_match(lolz_dec_state *st, lolz_rans *r, uint32_t ctx,
             int sel = lolz_rans_sym16_fast(r, m16,
                                       0x364CAu + ctx * 0x220u +
                                           (uint32_t)lit_state * 0x22u,
-                                      &lolz_target16_step4_1f00[0][0], 6);
+                                      &lolz_targets_sym16_step4[0][0], 6);
             if (r->error) {
                 return 0;
             }
-            idx = (int)lolz_rep_select_a697[sel & 15];
+            idx = (int)lolz_rep_slot_by_symbol[sel & 15];
         } else {
-            idx = (int)lolz_rep_class_a690[k - 4];
+            idx = (int)lolz_rep_slot_by_class[k - 4];
         }
         flag = (idx != 0) ? 1u : 0u;
         dm1 = st->hist[idx];
@@ -1030,7 +1030,7 @@ static int decode_match(lolz_dec_state *st, lolz_rans *r, uint32_t ctx,
         s = lolz_rans_sym8_fast(r, m16,
                            0x3FFEAu + ctx * 0x240u +
                                (uint32_t)lit_state * 0x24u + flag * 0x12u,
-                           &lolz_target8_step16_2f20[0][0], 7);
+                           &lolz_targets_sym8_step16[0][0], 7);
         if (r->error) {
             return 0;
         }
@@ -1048,7 +1048,7 @@ static int decode_match(lolz_dec_state *st, lolz_rans *r, uint32_t ctx,
         }
         *length_out = length;
         *dm1_out = dm1;
-        *newst_out = (int)lolz_state_match_other_a280[lit_state];
+        *newst_out = (int)lolz_next_state_rep_match[lit_state];
         return 1;
     }
     if (k == 11) {
@@ -1078,7 +1078,7 @@ static int decode_match(lolz_dec_state *st, lolz_rans *r, uint32_t ctx,
             row = 7u;
         }
         slot = lolz_rans_sym16_fast(r, z->model, ROLZ_SLOT + row * 0x22u,
-                                    &lolz_target16_step2_2980[0][0], 5);
+                                    &lolz_targets_sym16_step2[0][0], 5);
         base = z->base[slot & 15];
         nbits = z->bits[slot & 15];
         for (i = 0; i < nbits; i++) {
@@ -1103,7 +1103,7 @@ static int decode_match(lolz_dec_state *st, lolz_rans *r, uint32_t ctx,
         st->hist[17] = dm1;
         *length_out = len + 2u;
         *dm1_out = dm1;
-        *newst_out = (int)lolz_state_match_123_11_a270[lit_state];
+        *newst_out = (int)lolz_next_state_new_match[lit_state];
         return 1;
     }
     {
@@ -1118,7 +1118,7 @@ static int decode_match(lolz_dec_state *st, lolz_rans *r, uint32_t ctx,
         }
         *length_out = 2u;
         *dm1_out = dm1;
-        *newst_out = (int)lolz_state_match_other_a280[lit_state];
+        *newst_out = (int)lolz_next_state_rep_match[lit_state];
         return 1;
     }
 }
@@ -1300,13 +1300,13 @@ static uint64_t decode_chunk_main(lolz_dec_state *st, const uint8_t *payload,
                     last = lastb;
                 }
                 rel += nb;
-                lit_state = (int)lolz_state_ldmf_a2b0[lit_state];
+                lit_state = (int)lolz_next_state_ldmf[lit_state];
                 continue;
             }
         }
         phase = (uint32_t)(rel & (uint64_t)mask);
-        ctx = (uint32_t)(((const uint8_t *)lolz_ctx_rows_5b40)[row_off + phase]);
-        sid = (uint32_t)lolz_ctx_state_5ac0[ctx];
+        ctx = (uint32_t)(((const uint8_t *)lolz_ctx_class_rows)[row_off + phase]);
+        sid = (uint32_t)lolz_ctx_special_model[ctx];
         slot_off = ctx * 0x40u + (uint32_t)lit_state * 4u;
         outcome = 0;
         if (lolz_rans_bin_fast(&r, m16, slot_off, 14, 5) != 0) {
@@ -1348,7 +1348,7 @@ static uint64_t decode_chunk_main(lolz_dec_state *st, const uint8_t *payload,
             rel++;
             abs_pos++;
             last = byte;
-            lit_state = (int)lolz_state_literal_a260[lit_state];
+            lit_state = (int)lolz_next_state_literal[lit_state];
         } else if (outcome == 1) {
             int64_t rep_idx = (int64_t)cur - (int64_t)st->hist[0] - 1;
             uint32_t rep0s = (uint32_t)lolz_ring_read_fast(ring, rep_idx);
@@ -1465,7 +1465,7 @@ static uint64_t decode_chunk_main(lolz_dec_state *st, const uint8_t *payload,
             rel += (uint64_t)nb;
             abs_pos += (uint64_t)nb;
             last = last_new;
-            lit_state = (int)lolz_state_data_a2a0[lit_state];
+            lit_state = (int)lolz_next_state_data[lit_state];
         }
     }
     st->lit_state = lit_state;
@@ -1500,7 +1500,7 @@ static int decode_record(lolz_dec_state *st, const uint8_t *record,
         }
         c50 = -((int64_t)C * (int64_t)unit);
         if (typ < 0x25) {
-            st->ctx_mask = (uint32_t)lolz_chunk_mask_5a98[typ];
+            st->ctx_mask = (uint32_t)lolz_chunk_pos_mask[typ];
         }
         if (typ == 0x3F) {
             uint64_t b64 = (uint64_t)B;

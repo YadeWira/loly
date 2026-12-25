@@ -509,7 +509,16 @@ $(BUILD)/test-mt/mtdec_test: tests/mt/mtdec_test.c $(C_SRC)/loly.h $(C_SRC)/loly
 	$(CC) -std=c99 -O2 -g $(C_WARN) -Isrc/c $< $(LIB_ARCHIVE) -lpthread \
 	  -Wl,--wrap=pthread_create,--wrap=malloc,--wrap=calloc -o $@
 
-check: all examples $(LIB_ARCHIVE) $(LIB_DEC_ARCHIVE) $(SHA_KAT_BIN) $(MT_TEST_BIN)
+# Values of the constant tables, and the generated cost table header.
+TABLES_TEST_BIN := $(BUILD)/test-tables/tables_check
+
+$(TABLES_TEST_BIN): tests/tables/tables_check.c $(C_SRC)/lolz_tables.h $(LIB_ARCHIVE)
+	@test -d "$(@D)" || mkdir -p "$(@D)"
+	$(CC) -std=c99 -O2 -g $(C_WARN) -Isrc/c $< $(LIB_ARCHIVE) -o $@
+
+check: all examples $(LIB_ARCHIVE) $(LIB_DEC_ARCHIVE) $(SHA_KAT_BIN) $(MT_TEST_BIN) $(TABLES_TEST_BIN)
+	python3 -I tools/gen_price_table.py --check
+	$(TABLES_TEST_BIN)
 	tests/sha256/sha256_smoke.sh $(SHA_KAT_BIN)
 	$(MT_TEST_BIN)
 	tests/cli/cli_smoke.sh

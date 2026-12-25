@@ -819,20 +819,20 @@ int lolz_enc_matcher_choose(lolz_enc_matcher *m, size_t rel,
 /* Length / distance / token event encoders                                  */
 /* ------------------------------------------------------------------------- */
 
-#define TGT16_2980 (&lolz_target16_step2_2980[0][0])
-#define TGT16_1F00 (&lolz_target16_step4_1f00[0][0])
-#define TGT16_1C00 (&lolz_target16_step8_1c00[0][0])
-#define TGT8_11A0 (&lolz_target8_step8_11a0[0][0])
-#define TGT8_2F20 (&lolz_target8_step16_2f20[0][0])
+#define TGT_16x2 (&lolz_targets_sym16_step2[0][0])
+#define TGT_16x4 (&lolz_targets_sym16_step4[0][0])
+#define TGT_16x8 (&lolz_targets_sym16_step8[0][0])
+#define TGT_8x8 (&lolz_targets_sym8_step8[0][0])
+#define TGT_8x16 (&lolz_targets_sym8_step16[0][0])
 
 static uint32_t enc_len_max(void)
 {
     uint32_t base = 0u;
     int i;
     for (i = 0; i < 15; i++) {
-        base += 1u << lolz_code_len_a6d7[i];
+        base += 1u << lolz_len_code_bits[i];
     }
-    return base + (1u << lolz_code_len_a6d7[15]) + 7u;
+    return base + (1u << lolz_len_code_bits[15]) + 7u;
 }
 
 static uint64_t enc_dist_base(int slot, uint32_t *bits_out)
@@ -840,9 +840,9 @@ static uint64_t enc_dist_base(int slot, uint32_t *bits_out)
     uint64_t base = 0u;
     int i;
     for (i = 0; i < slot; i++) {
-        base += (uint64_t)1u << lolz_code_dist_a6e7[i];
+        base += (uint64_t)1u << lolz_dist_code_bits[i];
     }
-    *bits_out = (uint32_t)lolz_code_dist_a6e7[slot];
+    *bits_out = (uint32_t)lolz_dist_code_bits[slot];
     return base;
 }
 
@@ -851,7 +851,7 @@ static int dist_slot_value(uint64_t dm1, uint32_t *slot_out)
     int slot;
     uint64_t acc = 0u;
     for (slot = 0; slot < 31; slot++) {
-        uint64_t width = (uint64_t)1u << lolz_code_dist_a6e7[slot];
+        uint64_t width = (uint64_t)1u << lolz_dist_code_bits[slot];
         if (dm1 >= acc && dm1 < acc + width) {
             *slot_out = (uint32_t)slot;
             return slot;
@@ -887,7 +887,7 @@ static void encode_length(lolz_enc_evvec *ev, uint16_t *m16,
         return;
     }
     if (length < 8u) {
-        lolz_enc_ev_sym16(ev, m16, off4, TGT16_1F00, 6u, (int)length);
+        lolz_enc_ev_sym16(ev, m16, off4, TGT_16x4, 6u, (int)length);
         return;
     }
     maxlen = enc_len_max();
@@ -897,11 +897,11 @@ static void encode_length(lolz_enc_evvec *ev, uint16_t *m16,
     }
     s2 = 0;
     base = 0u;
-    bits = (uint32_t)lolz_code_len_a6d7[0];
+    bits = (uint32_t)lolz_len_code_bits[0];
     {
         uint64_t acc = 0u;
         for (i = 0; i < 16; i++) {
-            uint32_t b = (uint32_t)lolz_code_len_a6d7[i];
+            uint32_t b = (uint32_t)lolz_len_code_bits[i];
             if ((uint64_t)length >= acc + 8u) {
                 s2 = i;
                 base = (uint32_t)acc;
@@ -919,8 +919,8 @@ static void encode_length(lolz_enc_evvec *ev, uint16_t *m16,
         ev->failed = 1;
         return;
     }
-    lolz_enc_ev_sym16(ev, m16, off4, TGT16_1F00, 6u, (int)s1);
-    lolz_enc_ev_sym16(ev, m16, off5, TGT16_1F00, 6u, s2);
+    lolz_enc_ev_sym16(ev, m16, off4, TGT_16x4, 6u, (int)s1);
+    lolz_enc_ev_sym16(ev, m16, off5, TGT_16x4, 6u, s2);
     if (bits > 3u) {
         if (low >= (1u << (bits - 3u))) {
             ev->failed = 1;
@@ -973,7 +973,7 @@ static void encode_dist_tail(lolz_enc_evvec *ev, uint16_t *m16,
         }
         lolz_enc_ev_sym16(ev, m16,
                           base_off + 0x4A4u + (uint32_t)slot * 0x22u,
-                          TGT16_1F00, 6u, (int)extra);
+                          TGT_16x4, 6u, (int)extra);
         if (bitlen >= 10u) {
             lolz_enc_ev_low_bits(ev, bitlen - 9u, raw);
         }
@@ -983,7 +983,7 @@ static void encode_dist_tail(lolz_enc_evvec *ev, uint16_t *m16,
     lolz_enc_ev_sym16(ev, m16,
                       base_off + 0x8E4u + extra * 0x440u +
                           (uint32_t)slot * 0x22u,
-                      TGT16_1C00, 7u, (int)s3);
+                      TGT_16x8, 7u, (int)s3);
     lolz_enc_ev_bin(ev, m16,
                     base_off + 0x4CE4u + extra * 0x40u +
                         (uint32_t)slot * 2u,
@@ -1022,7 +1022,7 @@ static void code_literal(const lolz_enc_state *st, lolz_enc_evvec *ev,
     uint32_t b2_off;
     uint32_t w2_off;
 
-    code_sym16(st, ev, m58, a_off, b_off, w_off, TGT16_1F00, 6u, (int)hi);
+    code_sym16(st, ev, m58, a_off, b_off, w_off, TGT_16x4, 6u, (int)hi);
     lowctx = (hi != ((uint32_t)rep0s >> 4)) ? hi
                                             : (0x10u + ((uint32_t)rep0s & 0xFu));
     a2_off = 0xE6680u + ctx * 0x440u + lowctx * 0x22u;
@@ -1031,7 +1031,7 @@ static void code_literal(const lolz_enc_state *st, lolz_enc_evvec *ev,
     w2_off = 0x194EC0u +
              (((uint32_t)last >> st->sh_bc) * 0x920u) +
              ctx * 0x20u + (uint32_t)lit_state * 2u;
-    code_sym16(st, ev, m58, a2_off, b2_off, w2_off, TGT16_1C00, 7u, (int)lo);
+    code_sym16(st, ev, m58, a2_off, b2_off, w2_off, TGT_16x8, 7u, (int)lo);
 }
 
 static void code_match_class(const lolz_enc_state *st, lolz_enc_evvec *ev,
@@ -1047,7 +1047,7 @@ static void code_match_class(const lolz_enc_state *st, lolz_enc_evvec *ev,
     uint32_t w_off = 0x1BD60u +
                      (((uint32_t)last >> st->sh_bc) * 0x20u) +
                      (uint32_t)lit_state * 2u;
-    code_sym16(st, ev, m16, a_off, b_off, w_off, TGT16_1F00, 6u, k);
+    code_sym16(st, ev, m16, a_off, b_off, w_off, TGT_16x4, 6u, k);
 }
 
 static void emit_dist_slot(const lolz_enc_state *st, lolz_enc_evvec *ev,
@@ -1059,7 +1059,7 @@ static void emit_dist_slot(const lolz_enc_state *st, lolz_enc_evvec *ev,
     code_sym16(st, ev, m16, base_off,
                base_off + 0x44u + bl * 0x22u,
                base_off + 0x484u + (uint32_t)lit_state * 2u,
-               TGT16_2980, 5u, slot);
+               TGT_16x2, 5u, slot);
 }
 
 static void hist_insert17(lolz_enc_state *st, uint64_t dm1)
@@ -1090,13 +1090,13 @@ static int emit_new_match(lolz_enc_state *st, lolz_enc_evvec *ev,
         code_match_class(st, ev, ctx, 1, lit_state, last, rep0s, rep0_dist);
         s1 = (uint32_t)(dm1 >> 3);
         s2 = (uint32_t)(dm1 & 7u);
-        lolz_enc_ev_sym8(ev, m16, 0x1C560u + ctx * 0x12u, TGT8_11A0, 6u, (int)s1);
+        lolz_enc_ev_sym8(ev, m16, 0x1C560u + ctx * 0x12u, TGT_8x8, 6u, (int)s1);
         pos_off = 0x1CA82u + (uint64_t)ctx * 0x120u +
                   ((lit_state > 9) ? 0x90u : 0u) +
                   (uint64_t)s1 * 0x12u;
-        lolz_enc_ev_sym8(ev, m16, (uint32_t)pos_off, TGT8_2F20, 7u, (int)s2);
+        lolz_enc_ev_sym8(ev, m16, (uint32_t)pos_off, TGT_8x16, 7u, (int)s2);
         hist_insert17(st, dm1);
-        *newst = (int)lolz_state_match_123_11_a270[lit_state];
+        *newst = (int)lolz_next_state_new_match[lit_state];
         return 1;
     } else {
         uint32_t slot = 0u;
@@ -1120,7 +1120,7 @@ static int emit_new_match(lolz_enc_state *st, lolz_enc_evvec *ev,
             bit = (int)(length - 3u);
             lolz_enc_ev_bin(ev, m16, p_off, 14u, 5u, bit);
             hist_insert17(st, dm1);
-            *newst = (int)lolz_state_match_123_11_a270[lit_state];
+            *newst = (int)lolz_next_state_new_match[lit_state];
             return 1;
         }
         if (length > 4196u) {
@@ -1133,7 +1133,7 @@ static int emit_new_match(lolz_enc_state *st, lolz_enc_evvec *ev,
                            rep0_dist);
         } else {
             emit_dist_slot(st, ev, 0x313E6u, 15, lit_state, rep0_dist);
-            lolz_enc_ev_sym16(ev, m16, 0x313E6u + 0x22u, TGT16_2980, 5u,
+            lolz_enc_ev_sym16(ev, m16, 0x313E6u + 0x22u, TGT_16x2, 5u,
                               (int)(slot - 15u));
         }
         encode_dist_tail(ev, m16, 0x313E6u, (int)slot, dm1);
@@ -1146,7 +1146,7 @@ static int emit_new_match(lolz_enc_state *st, lolz_enc_evvec *ev,
             encode_length(ev, m16, off4, off5, length - 5u);
         }
         hist_insert17(st, dm1);
-        *newst = (int)lolz_state_match_123_11_a270[lit_state];
+        *newst = (int)lolz_next_state_new_match[lit_state];
         return 1;
     }
 }
@@ -1177,7 +1177,7 @@ static int emit_rolz_match(lolz_enc_state *st, lolz_enc_evvec *ev,
         row = 7u;
     }
     slot = lolz_enc_rolz_slot(k, u);
-    lolz_enc_ev_sym16(ev, m68, ROLZ_SLOT + row * 0x22u, TGT16_2980, 5u, slot);
+    lolz_enc_ev_sym16(ev, m68, ROLZ_SLOT + row * 0x22u, TGT_16x2, 5u, slot);
     {
         uint32_t v = u - k->base[slot];
         uint32_t node = 1u;
@@ -1191,7 +1191,7 @@ static int emit_rolz_match(lolz_enc_state *st, lolz_enc_evvec *ev,
         }
     }
     hist_insert17(st, dm1);
-    *newst = (int)lolz_state_match_123_11_a270[lit_state];
+    *newst = (int)lolz_next_state_new_match[lit_state];
     return 1;
 }
 
@@ -1199,7 +1199,7 @@ static int rep_selector_for(uint64_t idx)
 {
     int i;
     for (i = 0; i < 16; i++) {
-        if ((uint64_t)lolz_rep_select_a697[i] == idx) {
+        if ((uint64_t)lolz_rep_slot_by_symbol[i] == idx) {
             return i;
         }
     }
@@ -1221,7 +1221,7 @@ static int emit_rep_match(lolz_enc_state *st, lolz_enc_evvec *ev,
             return 0;
         }
         code_match_class(st, ev, ctx, 0, lit_state, last, rep0s, rep0_dist);
-        *newst = (int)lolz_state_rep0_a290[lit_state];
+        *newst = (int)lolz_next_state_rep0_byte[lit_state];
         return 1;
     }
     if (length == 2u) {
@@ -1239,7 +1239,7 @@ static int emit_rep_match(lolz_enc_state *st, lolz_enc_evvec *ev,
             }
             st->hist[0] = dm1;
         }
-        *newst = (int)lolz_state_match_other_a280[lit_state];
+        *newst = (int)lolz_next_state_rep_match[lit_state];
         return 1;
     }
     {
@@ -1273,13 +1273,13 @@ static int emit_rep_match(lolz_enc_state *st, lolz_enc_evvec *ev,
             lolz_enc_ev_sym16(ev, m16,
                               0x364CAu + ctx * 0x220u +
                                   (uint32_t)lit_state * 0x22u,
-                              TGT16_1F00, 6u, sel);
+                              TGT_16x4, 6u, sel);
         }
         {
             uint32_t base = 0x3FFEAu + ctx * 0x240u +
                             (uint32_t)lit_state * 0x24u + flag * 0x12u;
             if (length <= 9u) {
-                lolz_enc_ev_sym8(ev, m16, base, TGT8_2F20, 7u,
+                lolz_enc_ev_sym8(ev, m16, base, TGT_8x16, 7u,
                                  (int)(length - 3u));
             } else {
                 uint32_t extra = length - 10u;
@@ -1287,7 +1287,7 @@ static int emit_rep_match(lolz_enc_state *st, lolz_enc_evvec *ev,
                                 (uint32_t)lit_state * 0x22u +
                                 flag * 0x220u;
                 uint32_t off5 = 0xE562Au + flag * 0x22u;
-                lolz_enc_ev_sym8(ev, m16, base, TGT8_2F20, 7u, 7);
+                lolz_enc_ev_sym8(ev, m16, base, TGT_8x16, 7u, 7);
                 encode_length(ev, m16, off4, off5, extra);
             }
         }
@@ -1313,7 +1313,7 @@ static int emit_rep_match(lolz_enc_state *st, lolz_enc_evvec *ev,
                                    (uint64_t)st->ctx_mask : 7u;
             }
         }
-        *newst = (int)lolz_state_match_other_a280[lit_state];
+        *newst = (int)lolz_next_state_rep_match[lit_state];
         return 1;
     }
 }
@@ -1339,7 +1339,7 @@ static int chunk_ctx_sid(const lolz_enc_state *st, int typ, size_t rel,
     uint32_t row_off;
     uint32_t phase;
     uint32_t ctx;
-    const uint8_t *rows = (const uint8_t *)lolz_ctx_rows_5b40;
+    const uint8_t *rows = (const uint8_t *)lolz_ctx_class_rows;
     if (typ == 0x3E) {
         row_off = 0x0Fu * 16u;
     } else if (typ < 0x24) {
@@ -1350,7 +1350,7 @@ static int chunk_ctx_sid(const lolz_enc_state *st, int typ, size_t rel,
     phase = (uint32_t)((uint64_t)rel & (uint64_t)st->ctx_mask);
     ctx = (uint32_t)rows[row_off + phase];
     *ctx_out = ctx;
-    *sid_out = (uint32_t)lolz_ctx_state_5ac0[ctx];
+    *sid_out = (uint32_t)lolz_ctx_special_model[ctx];
     return 1;
 }
 
@@ -1402,7 +1402,7 @@ static int encode_chunk_lz(lolz_enc_state *st, lolz_enc_matcher *m,
     (void)match_min;
 
     if (typ < 0x25) {
-        st->ctx_mask = (uint32_t)lolz_chunk_mask_5a98[typ];
+        st->ctx_mask = (uint32_t)lolz_chunk_pos_mask[typ];
     }
     if (block_idx >= st->block_count) {
         block_idx = 0u;
@@ -1449,7 +1449,7 @@ static int encode_chunk_lz(lolz_enc_state *st, lolz_enc_matcher *m,
                 }
                 cur = (cur + (uint64_t)nb) % dict_bytes;
                 last = sdata[rel + nb - 1u];
-                lit_state = (int)lolz_state_ldmf_a2b0[lit_state];
+                lit_state = (int)lolz_next_state_ldmf[lit_state];
                 rel += nb;
                 if (abs_start + (uint64_t)rel >= spans[si].end) {
                     si++;
@@ -1503,7 +1503,7 @@ static int encode_chunk_lz(lolz_enc_state *st, lolz_enc_matcher *m,
                 cur = 0u;
             }
             last = byte;
-            lit_state = (int)lolz_state_literal_a260[stslot];
+            lit_state = (int)lolz_next_state_literal[stslot];
             rel++;
         } else {
             uint32_t length = mlen;
@@ -1580,7 +1580,7 @@ static uint64_t events_price(const lolz_enc_evvec *ev, size_t from)
         } else if (ti > 8191u) {
             ti = 8191u;
         }
-        p += lolz_price_table_5e60[ti];
+        p += lolz_price_bits[ti];
     }
     return p;
 }
@@ -1605,7 +1605,7 @@ static int encode_chunk_special(lolz_enc_state *st, lolz_enc_matcher *m,
     uint64_t byte_price = 0u;
 
     if (typ < 0x25) {
-        st->ctx_mask = (uint32_t)lolz_chunk_mask_5a98[typ];
+        st->ctx_mask = (uint32_t)lolz_chunk_pos_mask[typ];
     }
     if (typ >= 1 && typ <= 4) {
         unit = (uint32_t)typ;
@@ -1668,7 +1668,7 @@ static int encode_chunk_special(lolz_enc_state *st, lolz_enc_matcher *m,
             kind = 0;
         }
         if (kind != 0 && typ >= 1 && typ <= 7) {
-            const uint8_t *rows = (const uint8_t *)lolz_ctx_rows_5b40;
+            const uint8_t *rows = (const uint8_t *)lolz_ctx_class_rows;
             uint32_t row_off = (uint32_t)typ * 16u;
             uint32_t chosen = 0u;
             int found = 0;
@@ -1679,7 +1679,7 @@ static int encode_chunk_special(lolz_enc_state *st, lolz_enc_matcher *m,
                     uint32_t end_phase = (uint32_t)((rel + (size_t)l) &
                                                     (size_t)st->ctx_mask);
                     uint32_t ec = (uint32_t)rows[row_off + end_phase];
-                    if (lolz_ctx_state_5ac0[ec] <= 8u) {
+                    if (lolz_ctx_special_model[ec] <= 8u) {
                         int ok;
                         if (kind == 1) {
                             ok = match_len_valid(1, l, marg);
@@ -1784,7 +1784,7 @@ static int encode_chunk_special(lolz_enc_state *st, lolz_enc_matcher *m,
             cur = (cur + (uint64_t)width) % dict_bytes;
             rel += (size_t)width;
             last = outbytes[width - 1u];
-            lit_state = (int)lolz_state_data_a2a0[stslot];
+            lit_state = (int)lolz_next_state_data[stslot];
         } else {
             uint8_t byte = sdata[rel];
             lolz_enc_ev_bin(ev, st->b50, slot_off, 14u, 5u, 0);
@@ -1798,7 +1798,7 @@ static int encode_chunk_special(lolz_enc_state *st, lolz_enc_matcher *m,
                 cur = 0u;
             }
             last = byte;
-            lit_state = (int)lolz_state_literal_a260[stslot];
+            lit_state = (int)lolz_next_state_literal[stslot];
             rel++;
         }
         if (ev->failed) {

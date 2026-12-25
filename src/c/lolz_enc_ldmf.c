@@ -8,10 +8,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define LDMF_TGT32_2140 (&lolz_target32_step2_2140[0][0])
-#define LDMF_TGT16_2980 (&lolz_target16_step2_2980[0][0])
-#define LDMF_TGT16_1F00 (&lolz_target16_step4_1f00[0][0])
-#define LDMF_TGT16_1C00 (&lolz_target16_step8_1c00[0][0])
+#define LDMF_TGT_32x2 (&lolz_targets_sym32_step2[0][0])
+#define LDMF_TGT_16x2 (&lolz_targets_sym16_step2[0][0])
+#define LDMF_TGT_16x4 (&lolz_targets_sym16_step4[0][0])
+#define LDMF_TGT_16x8 (&lolz_targets_sym16_step8[0][0])
 
 /* ------------------------------------------------------------------------- */
 /* ldmf blob forward encoder (inverse of lolz_ldmf.c blob decoder)           */
@@ -150,7 +150,7 @@ static void ldmb_bit_tree(ldmf_enc_blob *b, uint32_t byte_off,
     }
 }
 
-static void ldmb_f_2dc90(ldmf_enc_blob *b, uint32_t base, uint32_t ctx,
+static void ldmb_blob_build(ldmf_enc_blob *b, uint32_t base, uint32_t ctx,
                          uint64_t value, uint32_t node_mask)
 {
     uint32_t n;
@@ -177,20 +177,20 @@ static void ldmb_f_2dc90(ldmf_enc_blob *b, uint32_t base, uint32_t ctx,
         return;
     }
     if (n <= 30u) {
-        ldmb_sym32(b, base + 0x10u + ctx * 0x42u, LDMF_TGT32_2140, 6u,
+        ldmb_sym32(b, base + 0x10u + ctx * 0x42u, LDMF_TGT_32x2, 6u,
                    (int)n);
     } else {
-        ldmb_sym32(b, base + 0x10u + ctx * 0x42u, LDMF_TGT32_2140, 6u, 31);
-        ldmb_sym16(b, base + 0xC70u + ctx * 0x22u, LDMF_TGT16_2980, 5u,
+        ldmb_sym32(b, base + 0x10u + ctx * 0x42u, LDMF_TGT_32x2, 6u, 31);
+        ldmb_sym16(b, base + 0xC70u + ctx * 0x22u, LDMF_TGT_16x2, 5u,
                    (int)(n - 31u));
     }
     ldmb_bit_tree(b, base + 0x12D0u + n * 0x2000u, n, node_mask, value);
 }
 
-static void ldmb_f_2e160(ldmf_enc_blob *b, uint32_t base, uint32_t ctx,
+static void ldmb_find_match(ldmf_enc_blob *b, uint32_t base, uint32_t ctx,
                          uint64_t value)
 {
-    ldmb_f_2dc90(b, base, ctx, value, 0x3FFu);
+    ldmb_blob_build(b, base, ctx, value, 0x3FFu);
 }
 
 static uint64_t ldmf_map_base(const uint8_t *bits, int idx)
@@ -203,7 +203,7 @@ static uint64_t ldmf_map_base(const uint8_t *bits, int idx)
     return base;
 }
 
-static void ldmb_f_2eab0(ldmf_enc_blob *b, uint32_t thr_off, uint64_t value)
+static void ldmb_put_block(ldmf_enc_blob *b, uint32_t thr_off, uint64_t value)
 {
     int found = 0;
     int s1 = 0;
@@ -217,14 +217,14 @@ static void ldmb_f_2eab0(ldmf_enc_blob *b, uint32_t thr_off, uint64_t value)
         return;
     }
     if (value <= 11u) {
-        ldmb_sym16(b, thr_off, LDMF_TGT16_1F00, 6u, (int)value);
+        ldmb_sym16(b, thr_off, LDMF_TGT_16x4, 6u, (int)value);
         return;
     }
     for (cand_s1 = 12; cand_s1 <= 15 && !found; cand_s1++) {
         for (cand_idx = 0; cand_idx < 15; cand_idx++) {
-            uint32_t bits = (uint32_t)lolz_ldmf_map_a_a716[cand_idx];
+            uint32_t bits = (uint32_t)lolz_ldmf_code_a_bits[cand_idx];
             uint64_t baseval =
-                ldmf_map_base(lolz_ldmf_map_a_a716, cand_idx);
+                ldmf_map_base(lolz_ldmf_code_a_bits, cand_idx);
             uint32_t cand_sh = bits - 2u;
             int64_t rem = (int64_t)value - (int64_t)cand_s1 -
                           (int64_t)baseval;
@@ -244,17 +244,17 @@ static void ldmb_f_2eab0(ldmf_enc_blob *b, uint32_t thr_off, uint64_t value)
         }
     }
     if (!found) {
-        ldmb_fail(b, "ldmf f_2eab0 value out of range");
+        ldmb_fail(b, "ldmf block value out of range");
         return;
     }
-    ldmb_sym16(b, thr_off, LDMF_TGT16_1F00, 6u, s1);
-    ldmb_sym16(b, thr_off + 0x22u, LDMF_TGT16_1F00, 6u, idx);
+    ldmb_sym16(b, thr_off, LDMF_TGT_16x4, 6u, s1);
+    ldmb_sym16(b, thr_off + 0x22u, LDMF_TGT_16x4, 6u, idx);
     if (sh > 0u) {
         ldmb_low_bits(b, sh, raw);
     }
 }
 
-static void ldmb_f_2e630(ldmf_enc_blob *b, uint32_t base, uint32_t ctx,
+static void ldmb_put_piece(ldmf_enc_blob *b, uint32_t base, uint32_t ctx,
                          uint64_t value)
 {
     int s1 = -1;
@@ -267,7 +267,7 @@ static void ldmb_f_2e630(ldmf_enc_blob *b, uint32_t base, uint32_t ctx,
         return;
     }
     if (ctx >= 32u) {
-        ldmb_fail(b, "ldmf f_2e630 ctx out of range");
+        ldmb_fail(b, "ldmf piece ctx out of range");
         return;
     }
     if (value == 0u) {
@@ -275,13 +275,13 @@ static void ldmb_f_2e630(ldmf_enc_blob *b, uint32_t base, uint32_t ctx,
         return;
     }
     if (value > 65568u) {
-        ldmb_fail(b, "ldmf f_2e630 value out of range");
+        ldmb_fail(b, "ldmf piece value out of range");
         return;
     }
     ldmb_bin(b, base + ctx * 2u, 16u, 7u, 1);
     for (i = 0; i < 16; i++) {
-        uint32_t ibits = (uint32_t)lolz_ldmf_map_b_a71e[i];
-        uint64_t ibase = ldmf_map_base(lolz_ldmf_map_b_a71e, i);
+        uint32_t ibits = (uint32_t)lolz_ldmf_code_b_bits[i];
+        uint64_t ibase = ldmf_map_base(lolz_ldmf_code_b_bits, i);
         if (ibase < value && value <= ibase + ((uint64_t)1u << ibits)) {
             s1 = i;
             bits = ibits;
@@ -290,22 +290,22 @@ static void ldmb_f_2e630(ldmf_enc_blob *b, uint32_t base, uint32_t ctx,
         }
     }
     if (s1 < 0) {
-        ldmb_fail(b, "ldmf f_2e630 map entry missing");
+        ldmb_fail(b, "ldmf piece map entry missing");
         return;
     }
     residual = value - baseval - 1u;
-    ldmb_sym16(b, base + ctx * 0x22u + 0x40u, LDMF_TGT16_2980, 5u, s1);
+    ldmb_sym16(b, base + ctx * 0x22u + 0x40u, LDMF_TGT_16x2, 5u, s1);
     if (bits > 4u) {
         uint32_t shift = ((bits > 8u) ? bits : 8u) - 4u;
         uint64_t s2 = residual >> shift;
         uint64_t low = residual & (((uint64_t)1u << shift) - 1u);
         uint64_t s3;
         if (s2 >= 16u) {
-            ldmb_fail(b, "ldmf f_2e630 s2 overflow");
+            ldmb_fail(b, "ldmf piece s2 overflow");
             return;
         }
         ldmb_sym16(b, base + (uint32_t)s1 * 0x22u + 0x480u,
-                   LDMF_TGT16_1F00, 6u, (int)s2);
+                   LDMF_TGT_16x4, 6u, (int)s2);
         if (bits >= 9u) {
             uint32_t sh = bits - 8u;
             uint64_t raw = low >> 4;
@@ -317,15 +317,15 @@ static void ldmb_f_2e630(ldmf_enc_blob *b, uint32_t base, uint32_t ctx,
         ldmb_sym16(b,
                    base + (uint32_t)s1 * 0x22u + (uint32_t)s2 * 0x220u +
                        0x6A0u,
-                   LDMF_TGT16_1C00, 7u, (int)s3);
+                   LDMF_TGT_16x8, 7u, (int)s3);
     } else {
         uint64_t s3 = residual;
         if (s3 >= 16u) {
-            ldmb_fail(b, "ldmf f_2e630 s3 overflow");
+            ldmb_fail(b, "ldmf piece s3 overflow");
             return;
         }
         ldmb_sym16(b, base + (uint32_t)s1 * 0x22u + 0x6A0u,
-                   LDMF_TGT16_1C00, 7u, (int)s3);
+                   LDMF_TGT_16x8, 7u, (int)s3);
     }
 }
 
@@ -340,10 +340,10 @@ static void ldmb_cmd_emit(ldmf_enc_blob *b, ldmf_desc_state *d, int kind,
     switch (kind) {
     case 0: /* regular entry {A,B,C} */
         ldmb_bin(b, d->ld6 * 2u, 14u, 5u, 0);
-        ldmb_f_2e160(b, 0x20u, lolz_bitlen64(d->prev_a), a);
-        ldmb_f_2dc90(b, 0x20u, lolz_bitlen64(d->prev_b), bb, 0xFFFu);
-        ldmb_f_2dc90(b, 0xC25C0u, lolz_bitlen64(d->prev_c), c, 0xFFFu);
-        d->ld6 = (uint32_t)lolz_ldmf_state_a72e[d->ld6];
+        ldmb_find_match(b, 0x20u, lolz_bitlen64(d->prev_a), a);
+        ldmb_blob_build(b, 0x20u, lolz_bitlen64(d->prev_b), bb, 0xFFFu);
+        ldmb_blob_build(b, 0xC25C0u, lolz_bitlen64(d->prev_c), c, 0xFFFu);
+        d->ld6 = (uint32_t)lolz_ldmf_next_state[d->ld6];
         d->prev_a = a;
         d->prev_b = bb;
         d->prev_c = c;
@@ -351,10 +351,10 @@ static void ldmb_cmd_emit(ldmf_enc_blob *b, ldmf_desc_state *d, int kind,
     case 1: /* copy-B: A, C and pivot (B copied from history) */
         ldmb_bin(b, d->ld6 * 2u, 14u, 5u, 1);
         ldmb_bin(b, 0x10u, 14u, 5u, 1);
-        ldmb_f_2e160(b, 0x20u, lolz_bitlen64(d->prev_a), a);
-        ldmb_f_2dc90(b, 0xC25C0u, lolz_bitlen64(d->prev_c), c, 0xFFFu);
-        ldmb_f_2e630(b, 0x126174u, 0u, (uint64_t)arg);
-        d->ld6 = (uint32_t)lolz_ldmf_state_a72e[d->ld6 + 16u];
+        ldmb_find_match(b, 0x20u, lolz_bitlen64(d->prev_a), a);
+        ldmb_blob_build(b, 0xC25C0u, lolz_bitlen64(d->prev_c), c, 0xFFFu);
+        ldmb_put_piece(b, 0x126174u, 0u, (uint64_t)arg);
+        d->ld6 = (uint32_t)lolz_ldmf_next_state[d->ld6 + 16u];
         d->prev_a = a;
         d->prev_b = bb;
         d->prev_c = c;
@@ -363,10 +363,10 @@ static void ldmb_cmd_emit(ldmf_enc_blob *b, ldmf_desc_state *d, int kind,
         ldmb_bin(b, d->ld6 * 2u, 14u, 5u, 1);
         ldmb_bin(b, 0x10u, 14u, 5u, 0);
         ldmb_bin(b, 0x12u, 14u, 2u, 0);
-        ldmb_f_2eab0(b, 0x123890u, (uint64_t)arg);
-        ldmb_f_2e630(b, 0x1238D4u, lolz_bitlen64((uint64_t)arg),
+        ldmb_put_block(b, 0x123890u, (uint64_t)arg);
+        ldmb_put_piece(b, 0x1238D4u, lolz_bitlen64((uint64_t)arg),
                      (uint64_t)arg2);
-        d->ld6 = (uint32_t)lolz_ldmf_state_a72e[d->ld6 + 8u];
+        d->ld6 = (uint32_t)lolz_ldmf_next_state[d->ld6 + 8u];
         d->prev_a = a;
         d->prev_b = bb;
         d->prev_c = c;
@@ -417,7 +417,7 @@ static uint64_t ldmf_event_cost(const lolz_enc_evvec *v, size_t from)
                 idx = 8191u;
             }
             w = ((int64_t)bits - 15) * 4096 +
-                (int64_t)lolz_price_table_5e60[idx];
+                (int64_t)lolz_price_bits[idx];
         }
         if (w < 0) {
             w = 0;
@@ -599,10 +599,10 @@ static int ldmf_encode_entries(uint64_t total_size, const ldmf_ent *ent,
         uint32_t bl = lolz_bitlen64(total_size);
         f4 = (bl > 16u) ? (uint64_t)(bl - 16u) : 0u;
     }
-    ldmb_f_2dc90(&b, 0xC25C0u, 0u, (uint64_t)(hint ? 1u : 0u), 0xFFFu);
-    ldmb_f_2dc90(&b, 0xC25C0u, 0u, (uint64_t)(hint ? 1u : 0u), 0xFFFu);
-    ldmb_f_2dc90(&b, 0xC25C0u, 0u, (uint64_t)(hint ? 1u : 0u), 0xFFFu);
-    ldmb_f_2eab0(&b, 0x123890u, f4);
+    ldmb_blob_build(&b, 0xC25C0u, 0u, (uint64_t)(hint ? 1u : 0u), 0xFFFu);
+    ldmb_blob_build(&b, 0xC25C0u, 0u, (uint64_t)(hint ? 1u : 0u), 0xFFFu);
+    ldmb_blob_build(&b, 0xC25C0u, 0u, (uint64_t)(hint ? 1u : 0u), 0xFFFu);
+    ldmb_put_block(&b, 0x123890u, f4);
     if (b.failed) {
         goto done;
     }
@@ -665,7 +665,7 @@ static int ldmf_encode_entries(uint64_t total_size, const ldmf_ent *ent,
                 have_cb = 1;
             }
             /* Run candidate: longest contiguous repeat of previous entries.
-             * The run count is encoded by f_2eab0 (0..343), so m <= 344. */
+             * The run count is encoded by block encode (0..343), so m <= 344. */
             j = prev_tri[k];
             {
                 int tries = 0;

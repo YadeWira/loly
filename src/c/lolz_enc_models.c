@@ -6,15 +6,15 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define TGT7_10E0 (&lolz_target7_step9_10e0[0][0])
-#define TGT8_11A0 (&lolz_target8_step8_11a0[0][0])
-#define TGT16_1C00 (&lolz_target16_step8_1c00[0][0])
-#define TGT16_1F00 (&lolz_target16_step4_1f00[0][0])
-#define TGT8_1E40 (&lolz_target8_step32_1e40[0][0])
-#define TGT32_1260 (&lolz_target32_step4_1260[0][0])
-#define TGT9_1AA0 (&lolz_target9_step7_1aa0[0][0])
-#define TGT4_2D40 (&lolz_target4_step32_2d40[0][0])
-#define TGT8_2F20 (&lolz_target8_step16_2f20[0][0])
+#define TGT_7x9 (&lolz_targets_sym7_step9[0][0])
+#define TGT_8x8 (&lolz_targets_sym8_step8[0][0])
+#define TGT_16x8 (&lolz_targets_sym16_step8[0][0])
+#define TGT_16x4 (&lolz_targets_sym16_step4[0][0])
+#define TGT_8x32 (&lolz_targets_sym8_step32[0][0])
+#define TGT_32x4 (&lolz_targets_sym32_step4[0][0])
+#define TGT_9x7 (&lolz_targets_sym9_step7[0][0])
+#define TGT_4x32 (&lolz_targets_sym4_step32[0][0])
+#define TGT_8x16 (&lolz_targets_sym8_step16[0][0])
 
 /* ------------------------------------------------------------------------- */
 /* Decoder-identical cost helpers (extracted from lolz_models.c, static)     */
@@ -92,7 +92,7 @@ static uint32_t cdf9_cost_sym(uint16_t *m, uint32_t cell, int sym)
     uint32_t lo = rdw(m, cell + (uint32_t)(2 * sym));
     uint32_t hi = rdw(m, cell + (uint32_t)(2 * (sym + 1)));
     uint32_t price = lolz_price_diff(lo, hi);
-    const uint16_t *row = lolz_target9_step7_1aa0[sym];
+    const uint16_t *row = lolz_targets_sym9_step7[sym];
     int k;
     for (k = 0; k < 16; k++) {
         uint16_t old = rdw(m, cell + (uint32_t)(2 * k));
@@ -236,7 +236,7 @@ static uint32_t rec0_cost(const dxt_color_ctx *ctx, uint16_t *m70)
                       ((code1 >> 16) & 0xFFu));
     base1 = A * 0x80u + B * 0x10u + C * 0x400u;
     total = lolz_price_at(m70, base1, (int)D);
-    lolz_model_update(m70, base1, (int)D, TGT7_10E0, 8, 6);
+    lolz_model_update(m70, base1, (int)D, TGT_7x9, 8, 6);
     if (D != 0u) {
         uint32_t base = 0x1C00u + (D - 1u) * 0x480u;
         uint32_t prev = 0u;
@@ -248,13 +248,13 @@ static uint32_t rec0_cost(const dxt_color_ctx *ctx, uint16_t *m70)
                            ((code0 >> (bitpos + 16u)) & 1u);
             uint32_t off = base + j * 0x90u + prev * 0x12u;
             total += lolz_price_at(m70, off, (int)idx);
-            lolz_model_update(m70, off, (int)idx, TGT8_11A0, 8, 6);
+            lolz_model_update(m70, off, (int)idx, TGT_8x8, 8, 6);
             prev = idx;
         }
     }
     base2 = base1 + D * 0x2000u + 0x3700u;
     total += lolz_price_at(m70, base2, (int)E);
-    lolz_model_update(m70, base2, (int)E, TGT7_10E0, 8, 6);
+    lolz_model_update(m70, base2, (int)E, TGT_7x9, 8, 6);
     if (E != 0u) {
         uint32_t base = 0x11700u + (E - 1u) * 0x480u;
         uint32_t prev = 0u;
@@ -266,7 +266,7 @@ static uint32_t rec0_cost(const dxt_color_ctx *ctx, uint16_t *m70)
                            ((code1 >> (bitpos + 16u)) & 1u);
             uint32_t off = base + j * 0x90u + prev * 0x12u;
             total += lolz_price_at(m70, off, (int)idx);
-            lolz_model_update(m70, off, (int)idx, TGT8_11A0, 8, 6);
+            lolz_model_update(m70, off, (int)idx, TGT_8x8, 8, 6);
             prev = idx;
         }
     }
@@ -293,17 +293,17 @@ static uint32_t rec1_cost(const dxt_color_ctx *ctx, uint16_t *m70)
     base = 0x13200u + A * 0x42u + B * 0x210u;
     blue = out0 & 0xFFu;
     total = lolz_price_at(m70, base, (int)blue);
-    lolz_model_update(m70, base, (int)blue, TGT32_1260, 32, 7);
+    lolz_model_update(m70, base, (int)blue, TGT_32x4, 32, 7);
     off = 0x15480u + blue * 0x12u;
     {
         uint32_t gh = (out0 >> 11) & 7u;
         total += lolz_price_at(m70, off, (int)gh);
-        lolz_model_update(m70, off, (int)gh, TGT8_11A0, 8, 6);
+        lolz_model_update(m70, off, (int)gh, TGT_8x8, 8, 6);
         off2 = 0x14280u + blue * 0x12u + gh * 0x240u;
         {
             uint32_t gl = (out0 >> 8) & 7u;
             total += lolz_price_at(m70, off2, (int)gl);
-            lolz_model_update(m70, off2, (int)gl, TGT8_11A0, 8, 6);
+            lolz_model_update(m70, off2, (int)gl, TGT_8x8, 8, 6);
             green = gl + gh * 8u;
         }
     }
@@ -311,22 +311,22 @@ static uint32_t rec1_cost(const dxt_color_ctx *ctx, uint16_t *m70)
     {
         uint32_t red = (out0 >> 16) & 0xFFu;
         total += lolz_price_at(m70, off, (int)red);
-        lolz_model_update(m70, off, (int)red, TGT32_1260, 32, 7);
+        lolz_model_update(m70, off, (int)red, TGT_32x4, 32, 7);
     }
     base1 = 0x366C0u + (ctx->prev1 & 0xFFu) * 0x42u;
     blue1 = out1 & 0xFFu;
     total += lolz_price_at(m70, base1, (int)blue1);
-    lolz_model_update(m70, base1, (int)blue1, TGT32_1260, 32, 7);
+    lolz_model_update(m70, base1, (int)blue1, TGT_32x4, 32, 7);
     off = 0x38100u + blue1 * 0x12u;
     {
         uint32_t gh1 = (out1 >> 11) & 7u;
         total += lolz_price_at(m70, off, (int)gh1);
-        lolz_model_update(m70, off, (int)gh1, TGT8_11A0, 8, 6);
+        lolz_model_update(m70, off, (int)gh1, TGT_8x8, 8, 6);
         off2 = 0x36F00u + blue1 * 0x12u + gh1 * 0x240u;
         {
             uint32_t gl1 = (out1 >> 8) & 7u;
             total += lolz_price_at(m70, off2, (int)gl1);
-            lolz_model_update(m70, off2, (int)gl1, TGT8_11A0, 8, 6);
+            lolz_model_update(m70, off2, (int)gl1, TGT_8x8, 8, 6);
             green1 = gl1 + gh1 * 8u;
         }
     }
@@ -334,7 +334,7 @@ static uint32_t rec1_cost(const dxt_color_ctx *ctx, uint16_t *m70)
     {
         uint32_t red1 = (out1 >> 16) & 0xFFu;
         total += lolz_price_at(m70, off, (int)red1);
-        lolz_model_update(m70, off, (int)red1, TGT32_1260, 32, 7);
+        lolz_model_update(m70, off, (int)red1, TGT_32x4, 32, 7);
     }
     return total;
 }
@@ -359,17 +359,17 @@ static uint32_t rec2_cost(const dxt_color_ctx *ctx, uint16_t *m70)
     base = 0x59340u + sum_feat * 0x42u + red_feat0 * 0x420u;
     red = (out0 >> 16) & 0xFFu;
     total = lolz_price_at(m70, base, (int)red);
-    lolz_model_update(m70, base, (int)red, TGT32_1260, 32, 7);
+    lolz_model_update(m70, base, (int)red, TGT_32x4, 32, 7);
     off = 0x62940u + red * 0x12u;
     {
         uint32_t gh = (out0 >> 11) & 7u;
         total += lolz_price_at(m70, off, (int)gh);
-        lolz_model_update(m70, off, (int)gh, TGT8_11A0, 8, 6);
+        lolz_model_update(m70, off, (int)gh, TGT_8x8, 8, 6);
         off2 = 0x61740u + red * 0x12u + gh * 0x240u;
         {
             uint32_t gl = (out0 >> 8) & 7u;
             total += lolz_price_at(m70, off2, (int)gl);
-            lolz_model_update(m70, off2, (int)gl, TGT8_11A0, 8, 6);
+            lolz_model_update(m70, off2, (int)gl, TGT_8x8, 8, 6);
             green = gl + gh * 8u;
         }
     }
@@ -377,22 +377,22 @@ static uint32_t rec2_cost(const dxt_color_ctx *ctx, uint16_t *m70)
     {
         uint32_t blue = out0 & 0xFFu;
         total += lolz_price_at(m70, off, (int)blue);
-        lolz_model_update(m70, off, (int)blue, TGT32_1260, 32, 7);
+        lolz_model_update(m70, off, (int)blue, TGT_32x4, 32, 7);
     }
     base1 = 0x83B80u + ((ctx->prev1 >> 16) & 0xFFFFu) * 0x42u;
     red1 = (out1 >> 16) & 0xFFu;
     total += lolz_price_at(m70, base1, (int)red1);
-    lolz_model_update(m70, base1, (int)red1, TGT32_1260, 32, 7);
+    lolz_model_update(m70, base1, (int)red1, TGT_32x4, 32, 7);
     off = 0x855C0u + red1 * 0x12u;
     {
         uint32_t gh1 = (out1 >> 11) & 7u;
         total += lolz_price_at(m70, off, (int)gh1);
-        lolz_model_update(m70, off, (int)gh1, TGT8_11A0, 8, 6);
+        lolz_model_update(m70, off, (int)gh1, TGT_8x8, 8, 6);
         off2 = 0x843C0u + red1 * 0x12u + gh1 * 0x240u;
         {
             uint32_t gl1 = (out1 >> 8) & 7u;
             total += lolz_price_at(m70, off2, (int)gl1);
-            lolz_model_update(m70, off2, (int)gl1, TGT8_11A0, 8, 6);
+            lolz_model_update(m70, off2, (int)gl1, TGT_8x8, 8, 6);
             green1 = gl1 + gh1 * 8u;
         }
     }
@@ -400,7 +400,7 @@ static uint32_t rec2_cost(const dxt_color_ctx *ctx, uint16_t *m70)
     {
         uint32_t blue1 = out1 & 0xFFu;
         total += lolz_price_at(m70, off, (int)blue1);
-        lolz_model_update(m70, off, (int)blue1, TGT32_1260, 32, 7);
+        lolz_model_update(m70, off, (int)blue1, TGT_32x4, 32, 7);
     }
     return total;
 }
@@ -492,9 +492,9 @@ static uint32_t state0_cost(lolz_dec_state *st, int rec, const alpha_ds *DS,
         uint32_t boff;
         uint32_t p;
         price = cdf16_cost_sym(m70, base + 0xDFE20u, (int)symA, 7,
-                               TGT16_1C00);
+                               TGT_16x8);
         price += cdf16_cost_sym(m70, base + symA * 0x2200u + 0xBDE20u,
-                                (int)symB, 7, TGT16_1C00);
+                                (int)symB, 7, TGT_16x8);
         bl = lolz_bitlen32(S >> 2);
         boff = 0xE2020u + bl * 4u + (C <= D ? 2u : 0u);
         p = rdw(m70, boff);
@@ -508,11 +508,11 @@ static uint32_t state0_cost(lolz_dec_state *st, int rec, const alpha_ds *DS,
         wrw(m70, boff, p);
         price += cdf16_cost_sym(m70,
                                 0x126040u + comb * 0x44u + b * 0x22u,
-                                (int)symD, 7, TGT16_1C00);
+                                (int)symD, 7, TGT_16x8);
         price += cdf16_cost_sym(m70,
                                 0xE2040u + comb * 0x44u +
                                     symD * 0x4400u + b * 0x22u,
-                                (int)symE, 7, TGT16_1C00);
+                                (int)symE, 7, TGT_16x8);
         return price;
     }
     if (rec == 2) {
@@ -547,10 +547,10 @@ static uint32_t state0_cost(lolz_dec_state *st, int rec, const alpha_ds *DS,
         sym1 = (uint32_t)(av >> 4);
         sym2 = (uint32_t)(av & 0xF);
         price += cdf16_cost_sym(m70, 0x14C480u + base0, (int)sym1, 7,
-                                TGT16_1C00);
+                                TGT_16x8);
         price += cdf16_cost_sym(m70,
                                 0x12A480u + base0 + sym1 * 0x2200u,
-                                (int)sym2, 7, TGT16_1C00);
+                                (int)sym2, 7, TGT_16x8);
         cap = lolz_bitlen32(sym1);
         if (cap > 7u) {
             cap = 7u;
@@ -559,10 +559,10 @@ static uint32_t state0_cost(lolz_dec_state *st, int rec, const alpha_ds *DS,
         sym3 = (uint32_t)((Bsum >> 5) & 0xF);
         sym4 = (uint32_t)((Bsum >> 1) & 0xF);
         price += cdf16_cost_sym(m70, 0x15F680u + base1, (int)sym3, 7,
-                                TGT16_1C00);
+                                TGT_16x8);
         price += cdf16_cost_sym(m70,
                                 0x14E680u + base1 + sym3 * 0x1100u,
-                                (int)sym4, 7, TGT16_1C00);
+                                (int)sym4, 7, TGT_16x8);
         return price;
     }
     if (rec == 3) {
@@ -582,22 +582,22 @@ static uint32_t state0_cost(lolz_dec_state *st, int rec, const alpha_ds *DS,
         }
         baseE = (E >> 2) * 0x110u;
         price = cdf16_cost_sym(m70, 0x1A4780u + baseE + capF * 0x22u,
-                               (int)sym1, 7, TGT16_1C00);
+                               (int)sym1, 7, TGT_16x8);
         price += cdf16_cost_sym(m70,
                                 0x160780u + baseE + sym1 * 0x4400u +
                                     capF * 0x22u,
-                                (int)sym2, 7, TGT16_1C00);
+                                (int)sym2, 7, TGT_16x8);
         capB1 = lolz_bitlen32(B1);
         if (capB1 > 7u) {
             capB1 = 7u;
         }
         baseF = (F >> 2) * 0x110u;
         price += cdf16_cost_sym(m70, 0x1ECB80u + baseF + capB1 * 0x22u,
-                                (int)sym3, 7, TGT16_1C00);
+                                (int)sym3, 7, TGT_16x8);
         price += cdf16_cost_sym(m70,
                                 0x1A8B80u + baseF + sym3 * 0x4400u +
                                     capB1 * 0x22u,
-                                (int)sym4, 7, TGT16_1C00);
+                                (int)sym4, 7, TGT_16x8);
         return price;
     }
     lolz_fail(st->ctx, LOLY_ERR_FILE, "dxt5 alpha bad record");
@@ -808,7 +808,7 @@ static uint32_t raw8_rec0_cost(lolz_dec_state *st, int64_t stride, int64_t cur)
     code = lolz_zigzag_s8((uint32_t)res);
     sym = lolz_code_to_raw_sym(code);
     price = lolz_model_price(m78, cell, sym, (int)lolz_raw_bits(sym));
-    lolz_model_update(m78, cell, sym, TGT16_1C00, 16, 7);
+    lolz_model_update(m78, cell, sym, TGT_16x8, 16, 7);
     if (res != 0) {
         int rs = (res < 0) ? 1 : 0;
         for (i = 0; i < 2; i++) {
@@ -876,7 +876,7 @@ static uint32_t raw8_rec1_cost(lolz_dec_state *st, int64_t stride, int64_t cur)
     r = lolz_zigzag_s8((uint32_t)((int)(actual - a) & 0xFF));
     sym = (int)lolz_bitlen32(r);
     price = lolz_model_price(m78, cell, sym, 0);
-    lolz_model_update(m78, cell, sym, TGT9_1AA0, 16, 6);
+    lolz_model_update(m78, cell, sym, TGT_9x7, 16, 6);
     if (sym > 0) {
         uint32_t tree_base = model_off + 0x23238u + bsr * 0x100u;
         uint32_t p_off = tree_base + (uint32_t)(sym - 1) * 0x10u + top * 4u;
@@ -972,7 +972,7 @@ static uint32_t raw16_rec0_cost(lolz_dec_state *st, int64_t stride, int64_t cur)
     sym = lolz_code_to_raw_sym(code);
     total_price += lolz_model_price(m78, cell1, sym,
                                     (int)lolz_raw_bits(sym));
-    lolz_model_update(m78, cell1, sym, TGT16_1C00, 16, 7);
+    lolz_model_update(m78, cell1, sym, TGT_16x8, 16, 7);
     if (res != 0) {
         for (i = 0; i < 4; i++) {
             weight_upd(m78, model_off + 8u, i, fc[i], res);
@@ -1002,7 +1002,7 @@ static uint32_t raw16_rec0_cost(lolz_dec_state *st, int64_t stride, int64_t cur)
     sym2 = lolz_code_to_raw_sym(code2);
     total_price += lolz_model_price(m78, cell2, sym2,
                                     (int)lolz_raw_bits(sym2));
-    lolz_model_update(m78, cell2, sym2, TGT16_1C00, 16, 7);
+    lolz_model_update(m78, cell2, sym2, TGT_16x8, 16, 7);
     if (res2 != 0) {
         int feats[5];
         for (i = 0; i < 4; i++) {
@@ -1168,7 +1168,7 @@ static uint32_t raw16_rec1_cost(lolz_dec_state *st, int64_t stride, int64_t cur)
         sym = (int)(b0 > b1 ? b0 : b1);
     }
     total_price = lolz_model_price(m78, cell, sym, 0);
-    lolz_model_update(m78, cell, sym, TGT9_1AA0, 16, 6);
+    lolz_model_update(m78, cell, sym, TGT_9x7, 16, 6);
     total_price += raw16_rec1_tree_cost(m78, model_off, bsr, E, sym, r0, r1);
     return total_price;
 }
@@ -1255,7 +1255,7 @@ static uint32_t raw24_rec0_cost(lolz_dec_state *st, int64_t stride, int64_t cur)
         sym = lolz_code_to_raw_sym(code);
         pr = lolz_model_price(m78, cell, sym, (int)lolz_raw_bits(sym));
         total_price += pr;
-        lolz_model_update(m78, cell, sym, TGT16_1C00, 16, 7);
+        lolz_model_update(m78, cell, sym, TGT_16x8, 16, 7);
         if (res != 0) {
             for (i = 0; i < 8; i++) {
                 weight_upd(m78, bases[stg] + 8u, i, vec[i], res);
@@ -1365,7 +1365,7 @@ static uint32_t raw24_rec1_cost(lolz_dec_state *st, int64_t stride, int64_t cur)
     sym = (int)(bs[0] > bs[1] ? (bs[0] > bs[2] ? bs[0] : bs[2])
                               : (bs[1] > bs[2] ? bs[1] : bs[2]));
     total_price = lolz_model_price(m78, cell, sym, 0);
-    lolz_model_update(m78, cell, sym, TGT9_1AA0, 16, 6);
+    lolz_model_update(m78, cell, sym, TGT_9x7, 16, 6);
     if (sym > 0) {
         uint32_t tb = model_off + 0x6A898u + bsr * 0x2400u;
         uint32_t sg0;
@@ -1378,7 +1378,7 @@ static uint32_t raw24_rec1_cost(lolz_dec_state *st, int64_t stride, int64_t cur)
               ((((uint32_t)rs[1] >> pos) & 1u) << 1) |
               ((((uint32_t)rs[2] >> pos) & 1u) << 2);
         slot = tb + E * 0x12u + (uint32_t)(sym - 1) * 0x90u;
-        total_price += cdf8_cost_sym(m78, slot, (int)sg0, TGT8_1E40, 8);
+        total_price += cdf8_cost_sym(m78, slot, (int)sg0, TGT_8x32, 8);
         ORp = sg0;
         r14 = tb + sg0 * 0x480u + (uint32_t)(sym - 2) * 0x90u;
         for (g = sym - 2; g >= 0; g--) {
@@ -1388,7 +1388,7 @@ static uint32_t raw24_rec1_cost(lolz_dec_state *st, int64_t stride, int64_t cur)
                  ((((uint32_t)rs[1] >> pg) & 1u) << 1) |
                  ((((uint32_t)rs[2] >> pg) & 1u) << 2);
             slot = r14 + ORp * 0x12u;
-            total_price += cdf8_cost_sym(m78, slot, (int)sg, TGT8_1E40, 8);
+            total_price += cdf8_cost_sym(m78, slot, (int)sg, TGT_8x32, 8);
             ORp |= sg;
             r14 -= 0x90u;
         }
@@ -1479,7 +1479,7 @@ static uint32_t raw32_rec0_cost(lolz_dec_state *st, int64_t stride, int64_t cur)
         sym = lolz_code_to_raw_sym(code);
         pr = lolz_model_price(m78, cell, sym, (int)lolz_raw_bits(sym));
         total_price += pr;
-        lolz_model_update(m78, cell, sym, TGT16_1C00, 16, 7);
+        lolz_model_update(m78, cell, sym, TGT_16x8, 16, 7);
         if (res != 0) {
             for (i = 0; i < 8; i++) {
                 weight_upd(m78, bases[stg] + 8u, i, vec[i], res);
@@ -1600,7 +1600,7 @@ static uint32_t raw32_rec1_cost(lolz_dec_state *st, int64_t stride, int64_t cur)
         }
     }
     total_price = lolz_model_price(m78, cell, sym, 0);
-    lolz_model_update(m78, cell, sym, TGT9_1AA0, 16, 6);
+    lolz_model_update(m78, cell, sym, TGT_9x7, 16, 6);
     if (sym > 0) {
         uint32_t tb = model_off + 0x910C8u + bsr * 0x11000u;
         uint32_t sg0;
@@ -1614,7 +1614,7 @@ static uint32_t raw32_rec1_cost(lolz_dec_state *st, int64_t stride, int64_t cur)
               ((((uint32_t)rs[2] >> pos) & 1u) << 2) |
               ((((uint32_t)rs[3] >> pos) & 1u) << 3);
         slot = tb + E * 0x22u + (uint32_t)(sym - 1) * 0x220u;
-        total_price += cdf16_cost_sym_g(m78, slot, (int)sg0, 7, TGT16_1C00);
+        total_price += cdf16_cost_sym_g(m78, slot, (int)sg0, 7, TGT_16x8);
         ORp = sg0;
         r14 = tb + sg0 * 0x1100u + (uint32_t)(sym - 2) * 0x220u;
         for (g = sym - 2; g >= 0; g--) {
@@ -1626,7 +1626,7 @@ static uint32_t raw32_rec1_cost(lolz_dec_state *st, int64_t stride, int64_t cur)
                  ((((uint32_t)rs[3] >> pg) & 1u) << 3);
             slot = r14 + ORp * 0x22u;
             total_price += cdf16_cost_sym_g(m78, slot, (int)sg, 7,
-                                            TGT16_1C00);
+                                            TGT_16x8);
             ORp |= sg;
             r14 -= 0x220u;
         }
@@ -1726,7 +1726,7 @@ static uint32_t em_sym9(lolz_enc_evvec *ev, uint16_t *m, uint32_t off,
                         int sym)
 {
     uint32_t price = em_price(m, off, sym);
-    lolz_enc_ev_sym16(ev, m, off, TGT9_1AA0, 6u, sym);
+    lolz_enc_ev_sym16(ev, m, off, TGT_9x7, 6u, sym);
     return price;
 }
 
@@ -1734,7 +1734,7 @@ static uint32_t em_sym16_c00(lolz_enc_evvec *ev, uint16_t *m, uint32_t off,
                              int sym)
 {
     uint32_t price = em_price(m, off, sym);
-    lolz_enc_ev_sym16(ev, m, off, TGT16_1C00, 7u, sym);
+    lolz_enc_ev_sym16(ev, m, off, TGT_16x8, 7u, sym);
     return price;
 }
 
@@ -1742,23 +1742,23 @@ static uint32_t em_sym16_f00(lolz_enc_evvec *ev, uint16_t *m, uint32_t off,
                              int sym)
 {
     uint32_t price = em_price(m, off, sym);
-    lolz_enc_ev_sym16(ev, m, off, TGT16_1F00, 6u, sym);
+    lolz_enc_ev_sym16(ev, m, off, TGT_16x4, 6u, sym);
     return price;
 }
 
-static uint32_t em_sym8_11a0(lolz_enc_evvec *ev, uint16_t *m, uint32_t off,
+static uint32_t em_sym8_8x8(lolz_enc_evvec *ev, uint16_t *m, uint32_t off,
                              int sym)
 {
     uint32_t price = em_price(m, off, sym);
-    lolz_enc_ev_sym8(ev, m, off, TGT8_11A0, 6u, sym);
+    lolz_enc_ev_sym8(ev, m, off, TGT_8x8, 6u, sym);
     return price;
 }
 
-static uint32_t em_sym8_1e40(lolz_enc_evvec *ev, uint16_t *m, uint32_t off,
+static uint32_t em_sym8_8x32(lolz_enc_evvec *ev, uint16_t *m, uint32_t off,
                              int sym)
 {
     uint32_t price = em_price(m, off, sym);
-    lolz_enc_ev_sym8(ev, m, off, TGT8_1E40, 8u, sym);
+    lolz_enc_ev_sym8(ev, m, off, TGT_8x32, 8u, sym);
     return price;
 }
 
@@ -1770,7 +1770,7 @@ static uint32_t em_sym7(lolz_enc_evvec *ev, uint16_t *m, uint32_t off,
     uint32_t hi = m[wi + (size_t)sym + 1u];
     uint32_t width = (hi - lo) & 0xFFFFu;
     uint32_t price = lolz_price_diff(lo, hi);
-    const uint16_t *row = lolz_target7_step9_10e0[sym];
+    const uint16_t *row = lolz_targets_sym7_step9[sym];
     int k;
     lolz_enc_ev_push(ev, lo, width, 15u);
     for (k = 0; k < 8; k++) {
@@ -1789,7 +1789,7 @@ static uint32_t em_sym32(lolz_enc_evvec *ev, uint16_t *m, uint32_t off,
     uint32_t hi = m[wi + (size_t)sym + 1u];
     uint32_t width = (hi - lo) & 0xFFFFu;
     uint32_t price = lolz_price_diff(lo, hi);
-    const uint16_t *row = lolz_target32_step4_1260[sym];
+    const uint16_t *row = lolz_targets_sym32_step4[sym];
     int k;
     lolz_enc_ev_push(ev, lo, width, 15u);
     for (k = 0; k < 32; k++) {
@@ -1808,7 +1808,7 @@ static uint32_t em_sym4(lolz_enc_evvec *ev, uint16_t *m, uint32_t off,
     uint32_t hi = m[wi + (size_t)sym + 1u];
     uint32_t width = (hi - lo) & 0xFFFFu;
     uint32_t price = lolz_price_diff(lo, hi);
-    const uint16_t *row = lolz_target4_step32_2d40[sym];
+    const uint16_t *row = lolz_targets_sym4_step32[sym];
     int k;
     lolz_enc_ev_push(ev, lo, width, 15u);
     for (k = 0; k < 8; k++) {
@@ -1850,7 +1850,7 @@ static uint32_t em_bin16_raw(lolz_enc_evvec *ev, uint16_t *m, uint32_t off,
     uint32_t p = m[wi];
     uint32_t mscale = 0x10000u;
     uint32_t sel = (bit == 0) ? p : (mscale - p);
-    uint32_t price = (uint32_t)lolz_price_table_5e60[(sel >> 3) & 0x1FFFu];
+    uint32_t price = (uint32_t)lolz_price_bits[(sel >> 3) & 0x1FFFu];
     if (bit == 0) {
         lolz_enc_ev_push(ev, 0u, p, 16u);
         m[wi] = (uint16_t)(p + ((mscale - p) >> 5));
@@ -2188,7 +2188,7 @@ static void em_state1_emit(lolz_enc_evvec *ev, uint16_t *m70,
                            uint32_t addr, uint32_t sym, uint32_t s[17],
                            uint32_t c[17], int idx)
 {
-    lolz_enc_ev_sym8(ev, m70, addr, TGT8_11A0, 6u, (int)sym);
+    lolz_enc_ev_sym8(ev, m70, addr, TGT_8x8, 6u, (int)sym);
     s[idx] = sym;
     c[idx] = sym + 1u;
 }
@@ -2352,7 +2352,7 @@ static uint32_t em_rec0_encode(lolz_enc_evvec *ev, const dxt_color_ctx *ctx,
                            2u * ((code0 >> (bitpos + 8u)) & 1u) +
                            ((code0 >> (bitpos + 16u)) & 1u);
             uint32_t off = base + j * 0x90u + prev * 0x12u;
-            price += em_sym8_11a0(ev, m70, off, (int)idx);
+            price += em_sym8_8x8(ev, m70, off, (int)idx);
             prev = idx;
         }
     }
@@ -2370,7 +2370,7 @@ static uint32_t em_rec0_encode(lolz_enc_evvec *ev, const dxt_color_ctx *ctx,
                            2u * ((code1 >> (bitpos + 8u)) & 1u) +
                            ((code1 >> (bitpos + 16u)) & 1u);
             uint32_t off = base + j * 0x90u + prev * 0x12u;
-            price += em_sym8_11a0(ev, m70, off, (int)idx);
+            price += em_sym8_8x8(ev, m70, off, (int)idx);
             prev = idx;
         }
     }
@@ -2398,9 +2398,9 @@ static uint32_t em_rec1_encode(lolz_enc_evvec *ev, dxt_color_ctx *ctx,
     off = 0x13200u + A * 0x42u + B * 0x210u;
     price += em_sym32(ev, m70, off, (int)blue);
     off = 0x15480u + blue * 0x12u;
-    price += em_sym8_11a0(ev, m70, off, (int)gh);
+    price += em_sym8_8x8(ev, m70, off, (int)gh);
     off = 0x14280u + blue * 0x12u + gh * 0x240u;
-    price += em_sym8_11a0(ev, m70, off, (int)gl);
+    price += em_sym8_8x8(ev, m70, off, (int)gl);
     off = 0x156C0u + blue * 0x1080u + green * 0x42u;
     price += em_sym32(ev, m70, off, (int)red);
     blue1 = out1 & 0xFFu;
@@ -2411,9 +2411,9 @@ static uint32_t em_rec1_encode(lolz_enc_evvec *ev, dxt_color_ctx *ctx,
     gh1 = green1 >> 3;
     gl1 = green1 & 7u;
     off = 0x38100u + blue1 * 0x12u;
-    price += em_sym8_11a0(ev, m70, off, (int)gh1);
+    price += em_sym8_8x8(ev, m70, off, (int)gh1);
     off = 0x36F00u + blue1 * 0x12u + gh1 * 0x240u;
-    price += em_sym8_11a0(ev, m70, off, (int)gl1);
+    price += em_sym8_8x8(ev, m70, off, (int)gl1);
     off = 0x38340u + blue1 * 0x1080u + green1 * 0x42u;
     price += em_sym32(ev, m70, off, (int)red1);
     ctx->out0 = out0;
@@ -2442,9 +2442,9 @@ static uint32_t em_rec2_encode(lolz_enc_evvec *ev, dxt_color_ctx *ctx,
     off = 0x59340u + sum_feat * 0x42u + red_feat0 * 0x420u;
     price += em_sym32(ev, m70, off, (int)red);
     off = 0x62940u + red * 0x12u;
-    price += em_sym8_11a0(ev, m70, off, (int)gh);
+    price += em_sym8_8x8(ev, m70, off, (int)gh);
     off = 0x61740u + red * 0x12u + gh * 0x240u;
-    price += em_sym8_11a0(ev, m70, off, (int)gl);
+    price += em_sym8_8x8(ev, m70, off, (int)gl);
     off = 0x62B80u + red * 0x1080u + green * 0x42u;
     price += em_sym32(ev, m70, off, (int)blue);
     red1 = (out1 >> 16) & 0xFFu;
@@ -2456,9 +2456,9 @@ static uint32_t em_rec2_encode(lolz_enc_evvec *ev, dxt_color_ctx *ctx,
     gh1 = green1 >> 3;
     gl1 = green1 & 7u;
     off = 0x855C0u + red1 * 0x12u;
-    price += em_sym8_11a0(ev, m70, off, (int)gh1);
+    price += em_sym8_8x8(ev, m70, off, (int)gh1);
     off = 0x843C0u + red1 * 0x12u + gh1 * 0x240u;
-    price += em_sym8_11a0(ev, m70, off, (int)gl1);
+    price += em_sym8_8x8(ev, m70, off, (int)gl1);
     off = 0x85800u + red1 * 0x1080u + green1 * 0x42u;
     price += em_sym32(ev, m70, off, (int)blue1);
     ctx->out0 = out0;
@@ -3244,7 +3244,7 @@ static uint32_t em_raw24_rec1(lolz_enc_state *st, lolz_enc_evvec *ev,
               ((((uint32_t)rs[1] >> pos) & 1u) << 1) |
               ((((uint32_t)rs[2] >> pos) & 1u) << 2);
         slot = tb + E * 0x12u + (uint32_t)(sym - 1) * 0x90u;
-        price += em_sym8_1e40(ev, m78, slot, (int)sg0);
+        price += em_sym8_8x32(ev, m78, slot, (int)sg0);
         ORp = sg0;
         r14 = tb + sg0 * 0x480u + (uint32_t)(sym - 2) * 0x90u;
         for (g = sym - 2; g >= 0; g--) {
@@ -3253,7 +3253,7 @@ static uint32_t em_raw24_rec1(lolz_enc_state *st, lolz_enc_evvec *ev,
                           ((((uint32_t)rs[1] >> pg) & 1u) << 1) |
                           ((((uint32_t)rs[2] >> pg) & 1u) << 2);
             slot = r14 + ORp * 0x12u;
-            price += em_sym8_1e40(ev, m78, slot, (int)sg);
+            price += em_sym8_8x32(ev, m78, slot, (int)sg);
             ORp |= sg;
             r14 -= 0x90u;
         }

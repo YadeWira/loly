@@ -357,7 +357,7 @@ static uint64_t blob_bit_tree(lolz_ldmf_blob *d, uint32_t off, uint32_t nbits,
     return val;
 }
 
-static uint64_t blob_f_2dc90(lolz_ldmf_blob *d, uint32_t base, uint32_t ctx,
+static uint64_t blob_read_bounded(lolz_ldmf_blob *d, uint32_t base, uint32_t ctx,
                              uint32_t node_mask)
 {
     int sym;
@@ -372,14 +372,14 @@ static uint64_t blob_f_2dc90(lolz_ldmf_blob *d, uint32_t base, uint32_t ctx,
         return 0;
     }
     sym = blob_sym32(d, base + 0x10u + ctx * 0x42u,
-                     &lolz_target32_step2_2140[0][0], 6, NULL);
+                     &lolz_targets_sym32_step2[0][0], 6, NULL);
     if (d->failed) {
         return 0;
     }
     if (sym == 31) {
         int k2 = 0;
         (void)blob_sym16(d, base + 0xC70u + ctx * 0x22u,
-                         &lolz_target16_step2_2980[0][0], 5, &k2);
+                         &lolz_targets_sym16_step2[0][0], 5, &k2);
         if (d->failed) {
             return 0;
         }
@@ -400,7 +400,7 @@ static uint64_t map_code_base(const uint8_t *bits, int idx)
     return b;
 }
 
-static uint64_t blob_f_2e630(lolz_ldmf_blob *d, uint32_t base, uint32_t ctx)
+static uint64_t blob_read_run(lolz_ldmf_blob *d, uint32_t base, uint32_t ctx)
 {
     int s1;
     int s2;
@@ -420,19 +420,19 @@ static uint64_t blob_f_2e630(lolz_ldmf_blob *d, uint32_t base, uint32_t ctx)
         return 0;
     }
     s1 = blob_sym16(d, base + ctx * 0x22u + 0x40u,
-                    &lolz_target16_step2_2980[0][0], 5, NULL);
+                    &lolz_targets_sym16_step2[0][0], 5, NULL);
     if (d->failed) {
         return 0;
     }
     if (s1 < 0) {
         s1 = 0;
     }
-    bits = lolz_ldmf_map_b_a71e[s1 & 15];
-    baseval = map_code_base(lolz_ldmf_map_b_a71e, s1 & 15);
+    bits = lolz_ldmf_code_b_bits[s1 & 15];
+    baseval = map_code_base(lolz_ldmf_code_b_bits, s1 & 15);
     ivar25 = baseval;
     if (bits > 4u) {
         s2 = blob_sym16(d, base + (uint32_t)(s1 & 15) * 0x22u + 0x480u,
-                        &lolz_target16_step4_1f00[0][0], 6, NULL);
+                        &lolz_targets_sym16_step4[0][0], 6, NULL);
         if (d->failed) {
             return 0;
         }
@@ -462,14 +462,14 @@ static uint64_t blob_f_2e630(lolz_ldmf_blob *d, uint32_t base, uint32_t ctx)
         }
     }
     off = base + (uint32_t)(s1 & 15) * 0x22u + uvar24 * 0x220u + 0x6A0u;
-    (void)blob_sym16(d, off, &lolz_target16_step8_1c00[0][0], 7, &k3);
+    (void)blob_sym16(d, off, &lolz_targets_sym16_step8[0][0], 7, &k3);
     if (d->failed) {
         return 0;
     }
     return ivar25 + (uint64_t)k3;
 }
 
-static uint64_t blob_f_2eab0(lolz_ldmf_blob *d, uint32_t thr_off)
+static uint64_t blob_read_offset(lolz_ldmf_blob *d, uint32_t thr_off)
 {
     int s1;
     int s2;
@@ -481,14 +481,14 @@ static uint64_t blob_f_2eab0(lolz_ldmf_blob *d, uint32_t thr_off)
     if (d->failed) {
         return 0;
     }
-    s1 = blob_sym16(d, thr_off, &lolz_target16_step4_1f00[0][0], 6, NULL);
+    s1 = blob_sym16(d, thr_off, &lolz_targets_sym16_step4[0][0], 6, NULL);
     if (d->failed) {
         return 0;
     }
     x = d->rng;
     idx = (uint32_t)(s1 >= 0 ? s1 : 0);
     if (s1 > 0xB) {
-        s2 = blob_sym16(d, thr_off + 0x22u, &lolz_target16_step4_1f00[0][0], 6,
+        s2 = blob_sym16(d, thr_off + 0x22u, &lolz_targets_sym16_step4[0][0], 6,
                         NULL);
         if (d->failed) {
             return 0;
@@ -503,8 +503,8 @@ static uint64_t blob_f_2eab0(lolz_ldmf_blob *d, uint32_t thr_off)
         blob_fail(d, "ldmf invalid map symbol");
         return 0;
     }
-    bits = lolz_ldmf_map_a_a716[idx];
-    baseval = map_code_base(lolz_ldmf_map_a_a716, (int)idx);
+    bits = lolz_ldmf_code_a_bits[idx];
+    baseval = map_code_base(lolz_ldmf_code_a_bits, (int)idx);
     val = (uint64_t)(s1 >= 0 ? s1 : 0) + baseval;
     if (bits > 2u) {
         uint32_t sh = (bits + 0x1Eu) & 0x1Fu;
@@ -904,17 +904,17 @@ static int ldmf_step(lolz_ldmf_state *s, lolz_ctx *c)
             uint32_t blA = lolz_bitlen64(s->hist[prev * 3u + 0u]);
             uint32_t blB = lolz_bitlen64(s->hist[prev * 3u + 1u]);
             uint32_t blC = lolz_bitlen64(s->hist[prev * 3u + 2u]);
-            uint64_t A = blob_f_2dc90(&s->dec, 0x20u, blA, 0x3FFu);
+            uint64_t A = blob_read_bounded(&s->dec, 0x20u, blA, 0x3FFu);
             uint64_t B;
             uint64_t C;
             if (s->dec.failed) {
                 return 0;
             }
-            B = blob_f_2dc90(&s->dec, 0x20u, blB, 0xFFFu);
+            B = blob_read_bounded(&s->dec, 0x20u, blB, 0xFFFu);
             if (s->dec.failed) {
                 return 0;
             }
-            C = blob_f_2dc90(&s->dec, 0xC25C0u, blC, 0xFFFu);
+            C = blob_read_bounded(&s->dec, 0xC25C0u, blC, 0xFFFu);
             if (s->dec.failed) {
                 return 0;
             }
@@ -935,7 +935,7 @@ static int ldmf_step(lolz_ldmf_state *s, lolz_ctx *c)
                 if (b2 == 1) {
                     flushcmd = 1;
                 } else {
-                    uint64_t run = blob_f_2eab0(&s->dec, 0x123890u);
+                    uint64_t run = blob_read_offset(&s->dec, 0x123890u);
                     uint32_t rbl;
                     uint64_t piv;
                     uint32_t src;
@@ -944,7 +944,7 @@ static int ldmf_step(lolz_ldmf_state *s, lolz_ctx *c)
                     }
                     s->run = run;
                     rbl = lolz_bitlen64(run);
-                    piv = blob_f_2e630(&s->dec, 0x1238D4u, rbl);
+                    piv = blob_read_run(&s->dec, 0x1238D4u, rbl);
                     if (s->dec.failed) {
                         return 0;
                     }
@@ -959,20 +959,20 @@ static int ldmf_step(lolz_ldmf_state *s, lolz_ctx *c)
                 uint32_t prev = (idx_cur - 1u) & 0xFFFFu;
                 uint32_t blA = lolz_bitlen64(s->hist[prev * 3u + 0u]);
                 uint32_t blC = lolz_bitlen64(s->hist[prev * 3u + 2u]);
-                uint64_t A = blob_f_2dc90(&s->dec, 0x20u, blA, 0x3FFu);
+                uint64_t A = blob_read_bounded(&s->dec, 0x20u, blA, 0x3FFu);
                 uint64_t C;
                 uint64_t piv;
                 uint32_t src;
                 if (s->dec.failed) {
                     return 0;
                 }
-                C = blob_f_2dc90(&s->dec, 0xC25C0u, blC, 0xFFFu);
+                C = blob_read_bounded(&s->dec, 0xC25C0u, blC, 0xFFFu);
                 if (s->dec.failed) {
                     return 0;
                 }
                 s->hist[idx_cur * 3u + 0u] = A;
                 s->hist[idx_cur * 3u + 2u] = C;
-                piv = blob_f_2e630(&s->dec, 0x126174u, 0u);
+                piv = blob_read_run(&s->dec, 0x126174u, 0u);
                 if (s->dec.failed) {
                     return 0;
                 }
@@ -1115,7 +1115,7 @@ int lolz_ldmf_state_create(const uint16_t *tpl_model, const uint8_t *blob,
         }
     }
     memset(s->tab, 0, sizeof(s->tab));
-    memcpy(s->tab, lolz_ldmf_state_a72e, 24u);
+    memcpy(s->tab, lolz_ldmf_next_state, 24u);
     s->best = -1;
     s->dict_size = dict_size;
     s->in_call = 0;
@@ -1123,22 +1123,22 @@ int lolz_ldmf_state_create(const uint16_t *tpl_model, const uint8_t *blob,
     s->LD1 = U64MASK;
     /* Worker initial descriptor advance: three 32-symbol decodes and one
        map-A decode before the state machine starts. */
-    (void)blob_f_2dc90(&s->dec, 0xC25C0u, 0u, 0xFFFu);
+    (void)blob_read_bounded(&s->dec, 0xC25C0u, 0u, 0xFFFu);
     if (s->dec.failed) {
         lolz_ldmf_state_free(s);
         return 0;
     }
-    (void)blob_f_2dc90(&s->dec, 0xC25C0u, 0u, 0xFFFu);
+    (void)blob_read_bounded(&s->dec, 0xC25C0u, 0u, 0xFFFu);
     if (s->dec.failed) {
         lolz_ldmf_state_free(s);
         return 0;
     }
-    (void)blob_f_2dc90(&s->dec, 0xC25C0u, 0u, 0xFFFu);
+    (void)blob_read_bounded(&s->dec, 0xC25C0u, 0u, 0xFFFu);
     if (s->dec.failed) {
         lolz_ldmf_state_free(s);
         return 0;
     }
-    f4 = blob_f_2eab0(&s->dec, 0x123890u);
+    f4 = blob_read_offset(&s->dec, 0x123890u);
     if (s->dec.failed) {
         lolz_ldmf_state_free(s);
         return 0;

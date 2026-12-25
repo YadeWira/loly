@@ -25,7 +25,7 @@
 #define ENC_NEW_LEN_MAX   4196u
 #define ENC_REP_LEN_MAX   4201u
 
-/* Length code table derived from lolz_code_len_a6d7 (base cumulative). */
+/* Length code table derived from lolz_len_code_bits (base cumulative). */
 static const uint32_t enc_len_bases[16] = {
     0u, 8u, 16u, 24u, 32u, 40u, 56u, 72u,
     88u, 120u, 152u, 216u, 344u, 600u, 1112u, 2136u
@@ -35,7 +35,7 @@ static const uint8_t enc_len_bits[16] = {
     5u, 5u, 6u, 7u, 8u, 9u, 10u, 11u
 };
 
-/* Distance code table derived from lolz_code_dist_a6e7. */
+/* Distance code table derived from lolz_dist_code_bits. */
 static const uint32_t enc_dist_bases[31] = {
     0u, 32u, 64u, 96u, 160u, 288u, 544u, 1056u,
     2080u, 4128u, 8224u, 16416u, 32800u, 65568u, 131104u, 262176u,
@@ -80,7 +80,7 @@ static uint32_t price_bin(const uint16_t *mv, uint32_t off, unsigned bits,
     } else if (ti > 8191u) {
         ti = 8191u;
     }
-    return (uint32_t)lolz_price_table_5e60[ti];
+    return (uint32_t)lolz_price_bits[ti];
 }
 
 static uint32_t price_width(uint32_t width)
@@ -89,7 +89,7 @@ static uint32_t price_width(uint32_t width)
     if (ti > 8191u) {
         ti = 8191u;
     }
-    return (uint32_t)lolz_price_table_5e60[ti];
+    return (uint32_t)lolz_price_bits[ti];
 }
 
 static uint32_t price_sym_cdf(const uint16_t *mv, uint32_t off, int sym)
@@ -141,7 +141,7 @@ static uint32_t price_code_sym16(const lolz_enc_state *st, const uint16_t *mv,
     if (ti > 8191u) {
         ti = 8191u;
     }
-    return (uint32_t)lolz_price_table_5e60[ti];
+    return (uint32_t)lolz_price_bits[ti];
 }
 
 static uint32_t price_length(const uint16_t *m16, uint32_t off4,
@@ -287,7 +287,7 @@ static int rep_selector_index(int idx)
 {
     int i;
     for (i = 0; i < 16; i++) {
-        if ((int)lolz_rep_select_a697[i] == idx) {
+        if ((int)lolz_rep_slot_by_symbol[i] == idx) {
             return i;
         }
     }
@@ -709,7 +709,7 @@ static inline int opt_rejects(const plan_ctx *pc, uint32_t dest,
 static uint32_t parser_ctx_at(const lolz_enc_state *st, int typ,
                               size_t rel)
 {
-    const uint8_t *rows = (const uint8_t *)lolz_ctx_rows_5b40;
+    const uint8_t *rows = (const uint8_t *)lolz_ctx_class_rows;
     uint32_t row_off;
     uint32_t phase;
 
@@ -1006,7 +1006,7 @@ static int parser_plan(lolz_enc_state *st, lolz_enc_matcher *m, int typ,
                 work++;
                 opt_relax(&pc, p + 1u, nprice, 0u, 1u, (uint32_t)byte,
                           node_id,
-                          (uint8_t)lolz_state_literal_a260[st_i],
+                          (uint8_t)lolz_next_state_literal[st_i],
                           node->hist);
                 if (m->no_lz) {
                     continue;
@@ -1026,7 +1026,7 @@ static int parser_plan(lolz_enc_state *st, lolz_enc_matcher *m, int typ,
                         }
                         work++;
                         opt_relax(&pc, p + 1u, pr, 2u, 1u, 0u, node_id,
-                                  (uint8_t)lolz_state_rep0_a290[st_i],
+                                  (uint8_t)lolz_next_state_rep0_byte[st_i],
                                   node->hist);
                     }
                 }
@@ -1066,7 +1066,7 @@ static int parser_plan(lolz_enc_state *st, lolz_enc_matcher *m, int typ,
                         hist_new_match(node->hist, chist, dm1);
                         did = opt_relax(&pc, p + L, dprice, 1u,
                                         (uint16_t)L, dm1, node_id,
-                                        (uint8_t)lolz_state_match_123_11_a270[st_i],
+                                        (uint8_t)lolz_next_state_new_match[st_i],
                                         chist);
                         if (did && long_skip > 0u && L >= long_skip &&
                             p + L > p + 1u) {
@@ -1119,7 +1119,7 @@ static int parser_plan(lolz_enc_state *st, lolz_enc_matcher *m, int typ,
                                             LOLZ_ENC_TOKEN_ROLZ,
                                             (uint16_t)ll, rcands[ri].u,
                                             node_id,
-                                            (uint8_t)lolz_state_match_123_11_a270[st_i],
+                                            (uint8_t)lolz_next_state_new_match[st_i],
                                             chist);
                             if (did && long_skip > 0u && ll >= long_skip &&
                                 p + ll > p + 1u) {
@@ -1204,7 +1204,7 @@ static int parser_plan(lolz_enc_state *st, lolz_enc_matcher *m, int typ,
                         did = opt_relax(&pc, p + l, rprice, 2u,
                                         (uint16_t)l, (uint32_t)idx,
                                         node_id,
-                                        (uint8_t)lolz_state_match_other_a280[st_i],
+                                        (uint8_t)lolz_next_state_rep_match[st_i],
                                         chist);
                         if (did && long_skip > 0u && l >= long_skip &&
                             p + l > p + 1u) {
@@ -1229,7 +1229,7 @@ static int parser_plan(lolz_enc_state *st, lolz_enc_matcher *m, int typ,
                                     opt_relax(&pc, p + ll, pr2, 2u,
                                               (uint16_t)ll,
                                               (uint32_t)idx, node_id,
-                                              (uint8_t)lolz_state_match_other_a280[st_i],
+                                              (uint8_t)lolz_next_state_rep_match[st_i],
                                               chist);
                                 }
                             }
@@ -1268,7 +1268,7 @@ static int parser_plan(lolz_enc_state *st, lolz_enc_matcher *m, int typ,
                                     opt_relax(&pc, p + ll, pr2, 1u,
                                               (uint16_t)ll, dm1,
                                               node_id,
-                                              (uint8_t)lolz_state_match_123_11_a270[st_i],
+                                              (uint8_t)lolz_next_state_new_match[st_i],
                                               chist);
                                 }
                             }

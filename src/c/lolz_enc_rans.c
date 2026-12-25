@@ -413,11 +413,11 @@ static void enc_bin15(lolz_enc_evvec *v, uint16_t *m16, uint32_t off,
     }
 }
 
-static void adapt16_2980(uint16_t *m16, uint32_t off, int sym,
+static void adapt16_16x2(uint16_t *m16, uint32_t off, int sym,
                          unsigned shift)
 {
     size_t wi = (size_t)(off >> 1);
-    const uint16_t *row = &lolz_target16_step2_2980[sym][0];
+    const uint16_t *row = &lolz_targets_sym16_step2[sym][0];
     int k;
 
     for (k = 0; k < 16; k++) {
@@ -428,7 +428,7 @@ static void adapt16_2980(uint16_t *m16, uint32_t off, int sym,
     }
 }
 
-static void enc_sym16_2980(lolz_enc_evvec *v, uint16_t *m16, uint32_t off,
+static void enc_sym16_16x2(lolz_enc_evvec *v, uint16_t *m16, uint32_t off,
                            int sym, unsigned shift)
 {
     size_t wi = (size_t)(off >> 1);
@@ -448,10 +448,10 @@ static void enc_sym16_2980(lolz_enc_evvec *v, uint16_t *m16, uint32_t off,
         return;
     }
     lolz_enc_ev_push(v, lo, width, 15u);
-    adapt16_2980(m16, off, sym, shift);
+    adapt16_16x2(m16, off, sym, shift);
 }
 
-/* Inverse of decoder value tree 0x14003b430. */
+/* Inverse of the decoder value tree. */
 static void enc_val(lolz_enc_evvec *v, uint16_t *m16, uint32_t T,
                     uint32_t value)
 {
@@ -487,10 +487,10 @@ static void enc_val(lolz_enc_evvec *v, uint16_t *m16, uint32_t T,
         return;
     }
     sym = (exp < 15u) ? exp : 15u;
-    enc_sym16_2980(v, m16, T + 0x2Cu + row * 0x22u, (int)sym, 5u);
+    enc_sym16_16x2(v, m16, T + 0x2Cu + row * 0x22u, (int)sym, 5u);
     if (sym == 15u) {
         uint32_t s2 = exp - 15u;
-        enc_sym16_2980(v, m16, T + 0x46Cu + row * 0x22u, (int)s2, 5u);
+        enc_sym16_16x2(v, m16, T + 0x46Cu + row * 0x22u, (int)s2, 5u);
     }
     node = 1u;
     poff = T + 0x8ACu + exp * 0x80u;
@@ -509,20 +509,21 @@ void lolz_enc_hdr_state_init(lolz_enc_hdr_state *s, uint16_t *m16)
     s->prev_type = 0xFFFFFFFFu;
 }
 
-/* Map a chunk type to its primary/escape symbols (inverse of a6a7/a6b7). */
+/* Map a chunk type to its primary/escape symbols (inverse of the two
+   chunk type tables). */
 static int type_to_symbol(uint8_t type, unsigned *sym1, unsigned *sym2)
 {
     unsigned s;
 
     for (s = 0u; s < 15u; s++) {
-        if (lolz_type_map_low_a6a7[s] == type) {
+        if (lolz_chunk_type_primary[s] == type) {
             *sym1 = s;
             *sym2 = 0u;
             return 1;
         }
     }
     for (s = 0u; s < 16u; s++) {
-        if (lolz_type_map_esc_a6b7[s] == type) {
+        if (lolz_chunk_type_escape[s] == type) {
             *sym1 = 15u;
             *sym2 = s;
             return 1;
@@ -546,17 +547,17 @@ void lolz_enc_hdr_chunk(lolz_enc_evvec *v, lolz_enc_hdr_state *s,
             return;
         }
         if (sym1 < 15u) {
-            enc_sym16_2980(v, s->m16, 0x10u, (int)sym1, 5u);
+            enc_sym16_16x2(v, s->m16, 0x10u, (int)sym1, 5u);
         } else {
-            enc_sym16_2980(v, s->m16, 0x10u, 15, 5u);
-            enc_sym16_2980(v, s->m16, 0x32u, (int)sym2, 5u);
+            enc_sym16_16x2(v, s->m16, 0x10u, 15, 5u);
+            enc_sym16_16x2(v, s->m16, 0x32u, (int)sym2, 5u);
         }
     }
     s->flagctx = (uint32_t)(same ? 1 : 0);
     enc_val(v, s->m16, 0x54u, out_len);
     if (type != 0x3Fu) {
         enc_val(v, s->m16, 0x1900u, payload_len);
-        if (type < 0x10u && lolz_type_has_c_a6c7[type] != 0u) {
+        if (type < 0x10u && lolz_chunk_type_has_aux[type] != 0u) {
             enc_val(v, s->m16, 0x31ACu, aux);
         }
     }

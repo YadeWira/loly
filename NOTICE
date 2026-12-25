@@ -4,9 +4,12 @@ compressor written by ProFrager.  It is not affiliated with, or endorsed by, Pro
 How it was made
   loly was built by reverse engineering the original programs, including with a
   decompiler, so that lolz files stay readable and writable on current systems.
-  It is not a clean-room implementation.  Some data tables were extracted byte for
-  byte from the original unpacker (see src/c/lolz_tables.c), and parts of the model code
-  follow the structure of the decompiled programs.
+  It is not a clean-room implementation.  Parts of the model code follow the structure
+  of the decompiled programs, and a codec for this format has to share a number of
+  constants with them: the tables of src/c/lolz_tables.c with no formula (context
+  and chunk type parameters, code bit lengths, rolz code layouts) were taken from the
+  original programs.  The other tables there are computed by loly's own code from
+  the rule they follow.
 
 What is not included
   No original lolz binaries are distributed.

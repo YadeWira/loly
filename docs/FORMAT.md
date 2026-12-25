@@ -283,7 +283,8 @@ Read the source for these; an independent decoder needs all of them.
 
 - The constant tables: chunk type mapping, context rows and period masks,
   token-history transitions, history slot selection, code ranges, adaptation
-  targets and the cost table.
+  targets and the cost table.  `lolz_tables.c` computes those that follow a
+  formula and lists the rest.
 - How many models of each kind exist, their initial values, adaptation rates,
   precisions and exactly which context selects each one.
 - The internals of every special data model, including prediction, weights, cost

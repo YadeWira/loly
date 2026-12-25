@@ -3,7 +3,7 @@
 #include "lolz_common.h"
 #include "lolz_tables.h"
 
-#define LOLZ_PRICE_TABLE (lolz_price_table_5e60)
+#define LOLZ_PRICE_TABLE (lolz_price_bits)
 
 void lolz_rans_init(lolz_rans *r, const uint8_t *buf, size_t len)
 {
@@ -210,7 +210,7 @@ static int sym7_core(lolz_rans *r, uint16_t *mv, uint32_t off,
     x = (slot - lo) + width * (x >> 15);
     r->x = x;
     lolz_rans_renorm_fast(r);
-    row = lolz_target7_step9_10e0[sym >= 0 ? sym : 7];
+    row = lolz_targets_sym7_step9[sym >= 0 ? sym : 7];
     lolz_thr_update8(mv + wi, row, 6);
     if (lo_out != NULL) {
         *lo_out = lo;
@@ -358,7 +358,7 @@ int lolz_rans_sym16_price(lolz_rans *r, uint16_t *mv, uint32_t off,
         uint32_t idx = width >> 2;
         uint32_t pr = (idx < 8192u) ? LOLZ_PRICE_TABLE[idx] : 0u;
         if (raw_price) {
-            uint32_t bits = lolz_code_residual_a706[sym & 15];
+            uint32_t bits = lolz_residual_code_bits[sym & 15];
             if (bits != 0u) {
                 pr += bits << 12;
             }
@@ -390,7 +390,7 @@ int lolz_rans_sym9_price(lolz_rans *r, uint16_t *mv, uint32_t off,
     x = (slot - lo) + width * (x >> 15);
     r->x = x;
     lolz_rans_renorm_fast(r);
-    row = lolz_target9_step7_1aa0[sym >= 0 ? sym : 8];
+    row = lolz_targets_sym9_step7[sym >= 0 ? sym : 8];
     lolz_thr_update16(mv + wi, row, 6);
     if (ctz_out != NULL) {
         *ctz_out = (int)ctz;
@@ -541,7 +541,7 @@ int lolz_code_to_raw_sym(uint32_t code)
 
 uint32_t lolz_raw_bits(int sym)
 {
-    return (uint32_t)lolz_code_residual_a706[sym & 15];
+    return (uint32_t)lolz_residual_code_bits[sym & 15];
 }
 
 uint32_t lolz_raw_base(int sym)

@@ -11,8 +11,8 @@ a safe legacy-compatibility layer, folders/containers, split volumes, streams, f
 a public C/Pascal library.
 
 > **Unofficial project.** loly is not affiliated with or endorsed by ProFrager. It was built
-> by reverse engineering lolz v22c4b, for interoperability, and some of its data tables were
-> extracted from the original unpacker. No original binaries are distributed. The MIT license
+> by reverse engineering lolz v22c4b, for interoperability, and some of its format constants
+> were taken from the original programs. No original binaries are distributed. The MIT license
 > covers only the contributors' own work. Rights holders: please open an issue. See
 > [`NOTICE`](NOTICE).
 
