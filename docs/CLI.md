@@ -385,6 +385,7 @@ modern CLI (they belong to the legacy compatibility layer).
 | `-q`, `--quiet` | all | suppress non-error human output (per-file lines, stats, progress, summary, selftest notes); errors (`ERROR:` on stderr) are still printed; `--json` still emits JSON |
 | `--progress=MODE` | a, x, t, bench | live progress on stderr: `auto` (default: only when stderr is a TTY), `always`, `never`; strict values, anything else is a usage error (2) |
 | `--no-progress` | a, x, t, bench | alias for `--progress=never` |
+| `--no-color` | all | no color on a terminal; a non-empty `NO_COLOR` environment variable does the same (see Terminal layout) |
 | `--stats` | a, x, t | per-file timing line and `"stats"` object (see JSON) |
 | `--json` | a, x, t, info, list, bench | one JSON object per input file, then one summary object; errors still also go to stderr |
 | `-r N`, `--runs=N` | bench | measured runs per file, 1..1000 (default 3); the best encode and decode times are reported |
@@ -795,12 +796,11 @@ passes are not shown separately.
   - `-q`/`--quiet` suppresses progress even with `--progress=always`.
   - Duplicate progress options use the last value; invalid values or use on
     `info`/`list`/`selftest` are usage errors (exit 2).
-- **Terminal line**: redrawn in place with `\r` (no ANSI escapes), e.g.
+- **On a terminal**: a block redrawn in place (see Terminal layout).  With
+  `TERM=dumb`, a terminal of fewer than 6 rows, or `--json`, it is one line
+  redrawn with `\r` and no ANSI escapes, e.g.
   `[2/5] Compressing name [#########-------]  55%   26.1 KiB/s  0:50 left`.
-  `[i/N]` appears with several files. The line uses at most 78 columns (less on
-  a narrower terminal); long names are shortened in the middle with `..`, and on
-  narrow terminals the speed, then the time left, then the bar are dropped. It
-  is erased before errors, per-file lines and the summary.
+  Either is erased before errors, per-file lines and the summary.
 - **Redirected lines**, e.g.
   `loly: progress [1/2] Compressing data.bin 43% 420.9 KiB/s 0:04 left`.
 - **Estimates**: speed appears after 1 s; time left after 2 s and 3 % done, and
@@ -808,13 +808,81 @@ passes are not shown separately.
   rough: the codec reports by blocks and passes, so the bar can pause or jump.
 - Signals cancel promptly even when progress display is off.
 
+## Terminal layout
+
+For `a`, `x` and `t`.  Redirected output does not change: it keeps the lines
+described under "Output, errors, summary" so scripts can read it.  `-q` and
+`--json` do not change either.
+
+While working (stderr is a terminal):
+
+```
+loly 0.9.0 · compress · level 1 · auto threads · OSREP
+NAME                                    1.75 GiB
+Compressing  ━━━━━━━━━━━━━━╸─────────────  54%
+968 MiB of 1.75 GiB · 9.4 MiB/s · output 512 MiB (52.9%)
+elapsed 1:43 · 1:26 left
+```
+
+When a file is done (stdout is a terminal; stderr with `-o -`):
+
+```
+✔ NAME → NAME.llyc
+  size       1.75 GiB → 698 MiB   (39.0%, saves 1.07 GiB)
+  time       3:41   (OSREP 0:22 · compress 2:51 · verify 0:26 · other 1.8s)
+  speed      8.1 MiB/s
+  memory     2.9 GiB peak
+  verified   SHA-256 ok
+```
+
+- **Header**: once per run.  `auto threads` means `--threads` was not given
+  and the codec chooses.
+- **Name line**: the original size; for `x` and `t` of a raw stream, which
+  does not store it, the size of the compressed input.
+- **Amounts**: `X of Y` follows the bar, so with several encoder passes or a
+  filter it is the share of the work, expressed in bytes.  `output` and its
+  ratio count only what is finished (container entries and solid blocks, or
+  the whole stream once it is being verified), so it can be absent for a long
+  time.
+- **Lines are omitted when there is nothing measured to show**: `verified`
+  appears as `SHA-256 ok` for containers, as `byte-for-byte ok` for a raw
+  stream that `a` decoded and compared, and not at all for `x`/`t` of a raw
+  stream (it stores no checksum), with `--no-verify` or for `a -n`.  `memory`
+  is the peak resident size of the process: Linux and Windows only, and not
+  shown when the external SREP, which runs in its own process, was used.
+- **Time**: the total, then its parts in wall-clock time: the filter,
+  `compress` or `decode`, `verify`, `write` (flushing and renaming the finished
+  output; data written while the codec runs counts as `compress`/`decode`) and
+  `other`, the rest (metadata, links, and in most cases reading and hashing;
+  in solid extraction and test without a filter, hashing counts as `decode`).
+  Parts under 0.1 s are left out, and the list is dropped if
+  only one is left.  Figures are cut, not rounded, so their sum can be slightly
+  below the total.
+- **Paths**: on Windows the summary writes every separator as `\`.
+- **Several inputs**: one line per file, then a `total` block.  When a file
+  fails, the run ends with the usual `N file(s) ...` line instead.
+- **Color**: the done part of the bar and the check mark are green, the phase
+  name cyan.  `--no-color` or a non-empty `NO_COLOR` turns color off.
+- **ASCII**: `[####----]`, `->`, `|` and `OK` replace the Unicode characters
+  when the locale (`LC_ALL`, `LC_CTYPE`, `LANG`) is not UTF-8 or `TERM=linux`,
+  and on Windows except under Windows Terminal (`WT_SESSION`).
+- **Narrow terminals**: lines never wrap; names are shortened in the middle.
+  The name line and bar use at most 46 columns, the lines of figures the width
+  of the terminal (at most 78); figures that do not fit are dropped from the
+  working block (`output` first) and continued on the next line in the
+  summary.  Under 10 columns there is no working block.
+- **Resizing**: after the window is narrowed, tmux, VTE terminals, kitty and
+  Windows Terminal are handled; elsewhere a terminal that rewraps old lines
+  may keep a few lines of the previous block on screen.
+
 ## Output, errors, summary, JSON, stats
 
 - Errors: stderr, one line each, `ERROR: FILE: message` (or `ERROR: message`
   for usage errors, plus `Try 'loly --help' for usage.`). Usage errors exit 2
   immediately. Warnings use `WARNING: FILE: message` on stderr and increment
   the warning counter.
-- Human success lines (unless `-q`): `FILE -> OUTPUT: OK  IN -> OUT (R%)  TIME`
+- Human success lines (unless `-q`, when not on a terminal; see Terminal
+  layout): `FILE -> OUTPUT: OK  IN -> OUT (R%)  TIME`
   for `a`/`x` (`OK (dry run)` for `-n`; `R%` is the compressed size as a share of
   the original), `FILE: OK  N B decoded  TIME` for `t`, formatted header fields
   for `info`/`list`, and best times for `bench`. With more than one successful

@@ -1,6 +1,20 @@
 loly NEWS
 =========
 
+0.9.0 (2026-12-25) — new progress block and summary
+--------------------------------------------------
+
+* Changed: on a terminal, `a`, `x` and `t` show a working block (name, bar,
+  amounts, speed, elapsed and time left) and end with a summary: sizes and
+  ratio, time per stage, speed, peak memory and what was verified.  Several
+  files give one line each and a total.  Redirected output, `-q`, `--json`,
+  messages and exit codes are unchanged.  See "Terminal layout" in
+  docs/CLI.md.
+* Added: `--no-color`, and the `NO_COLOR` environment variable.
+* Fixed (Windows): progress drawn while the codec threads run no longer shows
+  `?` in a console for characters outside its codepage (file names, and the
+  bar of the new layout).
+
 0.8.3 (2026-12-25) — multithreaded decoding
 -------------------------------------------
 

@@ -27,9 +27,9 @@ const
   BuiltOS = {$I %FPCTARGETOS%};
 
 const
-  KnownOptions: array[0..50] of string = (
+  KnownOptions: array[0..51] of string = (
     '--help', '--version', '--force', '--dry-run', '--quiet', '--progress',
-    '--no-progress', '--stats', '--json', '--no-verify', '--no-sync',
+    '--no-progress', '--no-color', '--stats', '--json', '--no-verify', '--no-sync',
     '--clean-temps', '--split', '--include', '--exclude', '--solid', '--metadata',
     '--no-metadata', '--output', '--output-dir', '--threads', '--max-output',
     '--runs', '--level', '--dict', '--block-size', '--lmode',
@@ -145,6 +145,7 @@ begin
   WriteLn('  -q, --quiet            only errors');
   WriteLn('  --progress=MODE        progress on stderr: auto (TTY default), always, never (a, x, t, bench)');
   WriteLn('  --no-progress          same as --progress=never');
+  WriteLn('  --no-color             no color on a terminal (so does a non-empty NO_COLOR)');
   WriteLn('  --stats                per-file timing (a, x, t)');
   WriteLn('  --json                 one JSON object per file, then a summary object');
   WriteLn('  --no-verify            a: skip decoding the encoded stream to verify it');
@@ -494,6 +495,7 @@ begin
         UsageError('--progress: auto, always or never, not "' + v + '"');
       opts.ProgressGiven := True;
     end
+    else if a = '--no-color' then opts.NoColor := True
     else if a = '--stats' then opts.Stats := True
     else if a = '--json' then opts.JsonOut := True
     else if a = '--no-verify' then opts.NoVerify := True

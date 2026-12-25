@@ -70,6 +70,25 @@ var
 { Width of the terminal on stderr, 0 when unknown. }
 function StdErrColumns: Integer;
 
+{ The terminal of stdout (toOut) or stderr. }
+type
+  TTermColor = (tcDefault, tcGreen, tcCyan);
+
+function StreamIsTTY(toOut: Boolean): Boolean;
+function StreamColumns(toOut: Boolean): Integer;   { 0: unknown }
+function StdErrRows: Integer;                      { 0: unknown }
+{ Whether the terminal can be expected to show the line-drawing characters:
+  a UTF-8 locale on Unix; on Windows only Windows Terminal (the classic
+  console has no font fallback). }
+function TermUnicode: Boolean;
+{ Color and cursor control; call only for a stream that is a terminal. }
+procedure TermColor(toOut: Boolean; color: TTermColor);
+procedure TermUp(lines: Integer);       { stderr: up, to column 0 }
+procedure TermClearEOL;                 { stderr: to the end of the line }
+procedure TermClearBelow;               { stderr: to the end of the screen }
+{ Peak resident memory of this process, 0 when it cannot be measured. }
+function PeakMemoryBytes: QWord;
+
 { Signal/console-stop handling: SIGINT, SIGTERM, SIGHUP on Unix; Ctrl-C,
   Ctrl-Break, close and shutdown console events on Windows set a flag; stop
   is checked between files, in the sink callback and via the codec progress
@@ -195,6 +214,11 @@ function EntrySetXattr(const path, name, value: string;
   through WriteConsoleW on a console, and SysArgStr/EnvStr read the wide Win32
   APIs.  On Unix these are ParamCount/ParamStr/GetEnvironmentVariable. }
 procedure InitPlatformText;
+{ Windows: the RTL Text files are per thread, and a thread it did not start
+  (the C codec workers, which run the progress callbacks) gets them back with
+  the console codepage and no WriteConsoleW: call before writing from code
+  that may run there.  Nothing to do on Unix. }
+procedure ThreadTextSetup;
 function SysArgCount: Integer;
 function SysArgStr(i: Integer): string;
 function EnvStr(const name: string): string;
@@ -333,6 +357,10 @@ procedure InitPlatformText;
 begin
 end;
 
+procedure ThreadTextSetup;
+begin
+end;
+
 function SysArgCount: Integer;
 begin
   Result := ParamCount;
@@ -464,14 +492,27 @@ begin
   end;
 end;
 
-procedure InitPlatformText;
+threadvar
+  GThreadTextReady: Boolean;
+
+procedure ThreadTextSetup;
 begin
-  SetMultiByteConversionCodePage(CP_UTF8);
-  SetMultiByteRTLFileSystemCodePage(CP_UTF8);
+  if GThreadTextReady then Exit;
+  GThreadTextReady := True;
   SetupText(Output);
   SetupText(StdOut);
   SetupText(StdErr);
   SetupText(ErrOutput);
+  { LF like the Linux build, so redirected output matches byte for byte }
+  SetTextLineEnding(Output, #10);
+  SetTextLineEnding(StdErr, #10);
+end;
+
+procedure InitPlatformText;
+begin
+  SetMultiByteConversionCodePage(CP_UTF8);
+  SetMultiByteRTLFileSystemCodePage(CP_UTF8);
+  ThreadTextSetup;
   LoadArgs;
 end;
 
@@ -3160,6 +3201,245 @@ begin
 end;
 {$endif}
 {$endif}
+
+{ ---- terminal ------------------------------------------------------------- }
+
+{$ifdef UNIX}
+function StreamWinSize(toOut: Boolean; out ws: TWinSize): Boolean;
+var
+  fd: cint;
+begin
+  if toOut then fd := 1 else fd := 2;
+  FillChar(ws, SizeOf(ws), 0);
+  Result := FpIOCtl(fd, WINSIZE_IOCTL, @ws) >= 0;
+end;
+
+function StreamIsTTY(toOut: Boolean): Boolean;
+begin
+  if toOut then Result := isatty(1) <> 0 else Result := isatty(2) <> 0;
+end;
+
+function StreamColumns(toOut: Boolean): Integer;
+var
+  ws: TWinSize;
+begin
+  Result := 0;
+  if StreamWinSize(toOut, ws) then Result := ws.ws_col;
+end;
+
+function StdErrRows: Integer;
+var
+  ws: TWinSize;
+begin
+  Result := 0;
+  if StreamWinSize(False, ws) then Result := ws.ws_row;
+end;
+
+function TermUnicode: Boolean;
+var
+  v: string;
+begin
+  v := GetEnvironmentVariable('LC_ALL');
+  if v = '' then v := GetEnvironmentVariable('LC_CTYPE');
+  if v = '' then v := GetEnvironmentVariable('LANG');
+  v := LowerCase(v);
+  Result := ((Pos('utf-8', v) > 0) or (Pos('utf8', v) > 0)) and
+    (GetEnvironmentVariable('TERM') <> 'linux');
+end;
+
+procedure TermColor(toOut: Boolean; color: TTermColor);
+const
+  Codes: array[TTermColor] of string = (#27'[0m', #27'[32m', #27'[36m');
+begin
+  if toOut then Write(Output, Codes[color]) else Write(StdErr, Codes[color]);
+end;
+
+procedure TermUp(lines: Integer);
+begin
+  Write(StdErr, #13);
+  if lines > 0 then Write(StdErr, #27'[', lines, 'A');
+end;
+
+procedure TermClearEOL;
+begin
+  Write(StdErr, #27'[K');
+end;
+
+procedure TermClearBelow;
+begin
+  Write(StdErr, #27'[J');
+end;
+
+function PeakMemoryBytes: QWord;
+{$ifdef linux}
+var
+  f: Text;
+  line, digits: string;
+  i: Integer;
+  kib: QWord;
+{$endif}
+begin
+  Result := 0;
+  {$ifdef linux}
+  AssignFile(f, '/proc/self/status');
+  {$push}{$I-}
+  Reset(f);
+  {$pop}
+  if IOResult <> 0 then Exit;
+  while not Eof(f) do
+  begin
+    ReadLn(f, line);
+    if Copy(line, 1, 6) <> 'VmHWM:' then Continue;
+    digits := '';
+    for i := 7 to Length(line) do
+      if line[i] in ['0'..'9'] then digits := digits + line[i];
+    if TryStrToQWord(digits, kib) then Result := kib * 1024;
+    Break;
+  end;
+  CloseFile(f);
+  {$endif}
+end;
+{$endif}
+
+{$ifdef WINDOWS}
+var
+  GTermAttr: array[Boolean] of Word;
+  GTermAttrKnown: array[Boolean] of Boolean;
+
+function StreamHandle(toOut: Boolean): THandle;
+begin
+  if toOut then
+    Result := GetStdHandle(STD_OUTPUT_HANDLE)
+  else
+    Result := GetStdHandle(STD_ERROR_HANDLE);
+end;
+
+function ScreenInfo(toOut: Boolean; out info: TConsoleScreenBufferInfo): Boolean;
+begin
+  FillChar(info, SizeOf(info), 0);
+  Result := GetConsoleScreenBufferInfo(StreamHandle(toOut), info);
+end;
+
+function StreamIsTTY(toOut: Boolean): Boolean;
+var
+  mode: DWORD;
+begin
+  Result := GetConsoleMode(StreamHandle(toOut), @mode);
+end;
+
+function StreamColumns(toOut: Boolean): Integer;
+var
+  info: TConsoleScreenBufferInfo;
+begin
+  Result := 0;
+  if not ScreenInfo(toOut, info) then Exit;
+  Result := info.srWindow.Right - info.srWindow.Left + 1;
+  if (info.dwSize.X > 0) and (info.dwSize.X < Result) then
+    Result := info.dwSize.X;
+end;
+
+function StdErrRows: Integer;
+var
+  info: TConsoleScreenBufferInfo;
+begin
+  Result := 0;
+  if ScreenInfo(False, info) then
+    Result := info.srWindow.Bottom - info.srWindow.Top + 1;
+end;
+
+function TermUnicode: Boolean;
+begin
+  Result := EnvStr('WT_SESSION') <> '';
+end;
+
+procedure TermColor(toOut: Boolean; color: TTermColor);
+var
+  info: TConsoleScreenBufferInfo;
+  attr: Word;
+begin
+  if toOut then Flush(Output) else Flush(StdErr);
+  if not GTermAttrKnown[toOut] then
+  begin
+    if not ScreenInfo(toOut, info) then Exit;
+    GTermAttr[toOut] := info.wAttributes;
+    GTermAttrKnown[toOut] := True;
+  end;
+  attr := GTermAttr[toOut];
+  case color of
+    tcGreen: attr := (attr and $FFF0) or FOREGROUND_GREEN or FOREGROUND_INTENSITY;
+    tcCyan: attr := (attr and $FFF0) or FOREGROUND_GREEN or FOREGROUND_BLUE or
+      FOREGROUND_INTENSITY;
+  end;
+  SetConsoleTextAttribute(StreamHandle(toOut), attr);
+end;
+
+procedure TermUp(lines: Integer);
+var
+  info: TConsoleScreenBufferInfo;
+  pos: TCoord;
+begin
+  Flush(StdErr);
+  if not ScreenInfo(False, info) then Exit;
+  pos.X := 0;
+  pos.Y := info.dwCursorPosition.Y - lines;
+  if pos.Y < 0 then pos.Y := 0;
+  SetConsoleCursorPosition(StreamHandle(False), pos);
+end;
+
+procedure BlankFromCursor(wholeScreen: Boolean);
+var
+  info: TConsoleScreenBufferInfo;
+  n, done: DWORD;
+begin
+  Flush(StdErr);
+  if not ScreenInfo(False, info) then Exit;
+  n := info.dwSize.X - info.dwCursorPosition.X;
+  if wholeScreen and (info.srWindow.Bottom > info.dwCursorPosition.Y) then
+    Inc(n, DWORD(info.srWindow.Bottom - info.dwCursorPosition.Y) *
+      DWORD(info.dwSize.X));
+  done := 0;
+  FillConsoleOutputCharacter(StreamHandle(False), ' ', n,
+    info.dwCursorPosition, done);
+end;
+
+procedure TermClearEOL;
+begin
+  BlankFromCursor(False);
+end;
+
+procedure TermClearBelow;
+begin
+  BlankFromCursor(True);
+end;
+
+type
+  TMemCounters = record
+    cb, PageFaultCount: DWORD;
+    PeakWorkingSetSize, WorkingSetSize, QuotaPeakPagedPoolUsage,
+    QuotaPagedPoolUsage, QuotaPeakNonPagedPoolUsage, QuotaNonPagedPoolUsage,
+    PagefileUsage, PeakPagefileUsage: PtrUInt;
+  end;
+  TGetMemInfo = function(process: THandle; var counters: TMemCounters;
+    cb: DWORD): LongBool; stdcall;
+
+function PeakMemoryBytes: QWord;
+var
+  lib: HMODULE;
+  get: TGetMemInfo;
+  c: TMemCounters;
+begin
+  Result := 0;
+  lib := LoadLibraryA('psapi.dll');
+  if lib = 0 then Exit;
+  Pointer(get) := GetProcAddress(lib, 'GetProcessMemoryInfo');
+  FillChar(c, SizeOf(c), 0);
+  c.cb := SizeOf(c);
+  if Assigned(get) and get(GetCurrentProcess, c, SizeOf(c)) then
+    Result := c.PeakWorkingSetSize;
+  FreeLibrary(lib);
+end;
+{$endif}
+
 
 finalization
   CleanupAllTemps;

@@ -45,6 +45,7 @@ type
     TempsRemoved: Integer;
     StartUs: QWord;
     TotalIn, TotalOut: QWord;   { sizes of the successful files }
+    Fancy: Boolean;             { summary layout for a terminal }
   end;
 
   TFileResult = record
@@ -65,6 +66,8 @@ type
     VerifyUs: QWord;
     WriteUs: QWord;
     TotalUs: QWord;
+    FilterUs: QWord;   { the part of CodecUs spent in OSREP/SREP }
+    FilterKind: LongWord;
     BenchRuns: Integer;
     BestEncUs: QWord;
     BestDecUs: QWord;
@@ -182,6 +185,10 @@ var
   GOutputSpeed: Boolean = False;   { raw x/t: speed counts decoded bytes }
   GBinaryStdout: Boolean = False;
   GStdinSpoolPath: string = '';
+  GFilterUs: QWord = 0;            { OSREP/SREP time of the current file }
+  GCodecWriteUs: QWord = 0;        { write time spent inside the codec calls }
+  GFilterKind: LongWord = FILTER_NONE;
+  GExternalFilter: Boolean = False; { some file of the run used SREP }
 
 function OutputIsStdout(const opts: TOptions): Boolean;
 begin
@@ -242,6 +249,7 @@ begin
   GVerifying := False;
   GOutputSpeed := opts.Command in [cmdExtract, cmdTest];
   ProgressInit(enabled, tty, fileIndex, totalFiles, name, verb);
+  ProgressSetFancy(tty and (not opts.JsonOut) and UiFancy(False));
 end;
 
 procedure StopNow;
@@ -1489,6 +1497,7 @@ begin
     Exit;
   end;
   ProgressRange(0.7, 0.9, UpperCase(FilterName(filter.Kind)));
+  GFilterKind := filter.Kind;
   t0 := MonoUs;
   if not ApplyFilterInverseEx(filter, filtered, srepPath, e.Size,
     @FilterProgressCb, nil, output, filterErr) then
@@ -1499,6 +1508,7 @@ begin
     Exit;
   end;
   Inc(codecUs, MonoUs - t0);
+  Inc(GFilterUs, MonoUs - t0);
   if QWord(Length(output)) <> e.Size then
   begin
     errMsg := 'decoded size mismatch (expected ' + IntToStr(e.Size) +
@@ -1645,7 +1655,7 @@ var
   cerr: TlolyError;
   stC: cint;
   filter: TFilterInfo;
-  raw, cap, outCount, t0, w0, asked: QWord;
+  raw, cap, outCount, t0, w0, asked, f0: QWord;
   any: Boolean;
 
   function SliceKey(const x: TContainerEntry): string;
@@ -1736,6 +1746,7 @@ begin
         t0 := MonoUs;
         stC := loly_decode(@inp, @sink, @decOpts, @stats, @cerr);
         Inc(codecUs, MonoUs - t0);
+        Inc(GCodecWriteUs, split.WriteUs - w0);
         if StopRequested then
         begin
           FreeAndNil(split);   { closes the file being written }
@@ -1772,6 +1783,8 @@ begin
         end;
         data := '';
         ProgressRange(0.7, 0.9, UpperCase(FilterName(filter.Kind)));
+        GFilterKind := filter.Kind;
+        f0 := MonoUs;
         if not ApplyFilterInverseEx(filter, filtered, opts.SrepPath, raw,
           @FilterProgressCb, nil, output, err2) then
         begin
@@ -1780,6 +1793,7 @@ begin
           Exit;
         end;
         Inc(codecUs, MonoUs - t0);
+        Inc(GFilterUs, MonoUs - f0);
         filtered := '';
         if QWord(Length(output)) <> raw then
         begin
@@ -3221,6 +3235,7 @@ var
           Exit;
         end;
         Inc(res.CodecUs, MonoUs - t0);
+        Inc(GFilterUs, MonoUs - t0);
         { the codec only reads the filtered stream }
         origData := '';
       end;
@@ -3280,6 +3295,7 @@ var
       Inc(currentOffset, stored);
       Inc(totalInput, size);
       AddEntry(e);
+      ProgressAddOutput(stored, size);
       ProgressEndUnit;
     finally
       if fd >= 0 then CloseFd(fd);
@@ -3484,6 +3500,7 @@ var
             Exit;
           end;
           Inc(res.CodecUs, MonoUs - t0);
+          Inc(GFilterUs, MonoUs - t0);
           buf := filtered;
           filtered := '';
         end;
@@ -3551,6 +3568,7 @@ var
       blocks[n].StoredSize := stored;
       blocks[n].RawSize := raw;
       Inc(currentOffset, stored);
+      ProgressAddOutput(stored, raw);
       ProgressEndUnit;
     finally
       if fd >= 0 then CloseFd(fd);
@@ -4004,6 +4022,7 @@ begin
   solidIdx := nil;
   solidPath := nil;
   solidCount := 0;
+  GFilterKind := filterInfo.Kind;
   dest := ResolveDest(opts, input);
   splitActive := opts.SplitSize > 0;
   if splitActive then
@@ -4225,6 +4244,8 @@ begin
     end;
     if not opts.NoVerify then
     begin
+      { the check runs the inverse filter too: count it as verification }
+      res.FilterUs := GFilterUs;
       verifyStart := MonoUs;
       ProgressDone;
       ProgressPhase('Verifying', totalInput);
@@ -4256,6 +4277,7 @@ begin
         Exit;
       end;
       Inc(res.VerifyUs, MonoUs - verifyStart);
+      GFilterUs := res.FilterUs;
     end;
     if StopRequested then
     begin
@@ -4601,6 +4623,8 @@ begin
   end;
   res.OriginalSize := totalSize;
   ProgressSetTotal(totalSize);
+  if cont.FilterKind <> FILTER_NONE then
+    UiHeaderTag(UpperCase(FilterName(cont.FilterKind)));
   GOutputSpeed := False;
   if not CheckContainerLimit(cont, totalSize, ExtractLimit(opts, dest),
     errMsg) then
@@ -5055,6 +5079,8 @@ begin
   end;
   res.OriginalSize := totalSize;
   ProgressSetTotal(totalSize);
+  if cont.FilterKind <> FILTER_NONE then
+    UiHeaderTag(UpperCase(FilterName(cont.FilterKind)));
   GOutputSpeed := False;
   if not CheckContainerLimit(cont, totalSize, OptionLimit(opts), errMsg) then
   begin
@@ -5365,6 +5391,7 @@ begin
           StopNow;
         end;
         res.OutBytes := sinkState.OutCount;
+        ProgressAddOutput(res.OutBytes, inSize);
 
         if not opts.NoVerify then
         begin
@@ -5443,6 +5470,7 @@ begin
       StopNow;
     end;
     res.OutBytes := sinkState.OutCount;
+    ProgressAddOutput(res.OutBytes, inSize);
     if splitActive then
     begin
       if not splitW.FinishStaging(errMsg) then
@@ -5555,6 +5583,7 @@ begin
     Exit;
   end;
   res.InBytes := inSize;
+  ProgressSetInputSize(inSize);
   if parts <> nil then
   begin
     res.InputParts := parts.Count;
@@ -5731,6 +5760,7 @@ begin
     Exit;
   end;
   res.InBytes := inSize;
+  ProgressSetInputSize(inSize);
   if parts <> nil then
     res.InputParts := parts.Count;
   try
@@ -6438,6 +6468,373 @@ begin
   end;
 end;
 
+{ ---- summary for a terminal --------------------------------------------- }
+
+{ `text` in at most `width` columns (cut in the middle). }
+function FitName(const text: string; width: Integer): string;
+var
+  used: Integer;
+begin
+  Result := ProgressClipName(text, width,
+    {$ifdef WINDOWS}False{$else}True{$endif}, used);
+end;
+
+function SummaryWidth(toOut: Boolean): Integer;
+begin
+  Result := StreamColumns(toOut);
+  if Result <= 0 then Result := 80;
+  Dec(Result);
+end;
+
+const
+  NOBREAK = #31;
+
+function UiSep: string;
+begin
+  if UiUnicode then Result := ' ' + #$C2#$B7 + ' ' else Result := ' | ';
+end;
+
+function UiArrow: string;
+begin
+  if UiUnicode then Result := #$E2#$86#$92 else Result := '->';
+end;
+
+{ "  label      value"; what does not fit goes on the next line under the
+  value, between items or words, so no line wraps by itself. }
+procedure SummaryRow(toOut: Boolean; const lab: string;
+  const items: array of string; const sep: string);
+{ NOBREAK in an item is a space the line is not cut at. }
+var
+  i, p, width, labelCols: Integer;
+  line, rest, word, gap, indent: string;
+  empty: Boolean;
+
+  function Shown(const text: string): string;
+  begin
+    Result := StringReplace(text, NOBREAK, ' ', [rfReplaceAll]);
+  end;
+
+  { An item as it is cut into words: on very narrow terminals at every
+    space. }
+  function Cuttable(const text: string): string;
+  begin
+    if width - labelCols < 20 then Result := Shown(text) else Result := text;
+  end;
+
+  function LongestWord: Integer;
+  var
+    k, q: Integer;
+    tail: string;
+  begin
+    Result := 0;
+    for k := 0 to High(items) do
+    begin
+      tail := Cuttable(items[k]);
+      while tail <> '' do
+      begin
+        q := Pos(' ', tail);
+        if q = 0 then q := Length(tail) + 1;
+        if UiColumns(Copy(tail, 1, q - 1)) > Result then
+          Result := UiColumns(Copy(tail, 1, q - 1));
+        Delete(tail, 1, q);
+      end;
+    end;
+  end;
+
+  procedure Add;
+  begin
+    if empty then
+      line := line + word
+    else if UiColumns(line + gap + word) <= width then
+      line := line + gap + word
+    else
+    begin
+      OutWriteLn(FitName(Shown(line), width));
+      line := indent + word;
+    end;
+    empty := False;
+  end;
+
+begin
+  width := SummaryWidth(toOut);
+  labelCols := 13;
+  if width < 36 then labelCols := 11;
+  indent := StringOfChar(' ', labelCols);
+  line := '  ' + lab + StringOfChar(' ', labelCols - 2 - Length(lab));
+  if (width < 28) or (LongestWord > width - labelCols) then
+  begin
+    { very narrow: the label alone, the value below it }
+    OutWriteLn(FitName('  ' + lab, width));
+    labelCols := 4;
+    indent := StringOfChar(' ', labelCols);
+    line := indent;
+  end;
+  empty := True;
+  for i := 0 to High(items) do
+  begin
+    if items[i] = '' then Continue;
+    gap := sep;
+    if UiColumns(items[i]) <= width - labelCols then
+    begin
+      word := Cuttable(items[i]);
+      Add;
+      Continue;
+    end;
+    rest := Cuttable(items[i]);
+    while rest <> '' do
+    begin
+      p := Pos(' ', rest);
+      if p = 0 then p := Length(rest) + 1;
+      word := Copy(rest, 1, p - 1);
+      Delete(rest, 1, p);
+      if word = '' then Continue;
+      Add;
+      gap := ' ';
+    end;
+  end;
+  if not empty then OutWriteLn(FitName(Shown(line), width));
+end;
+
+{ A path as the summary shows it: one kind of separator on Windows, where '/'
+  and '\' both work. }
+function ShownPath(const path: string): string;
+begin
+  {$ifdef WINDOWS}
+  Result := StringReplace(path, '/', '\', [rfReplaceAll]);
+  {$else}
+  Result := path;
+  {$endif}
+end;
+
+{ The parts of the total time: wall clock, one after another, so with `other`
+  (reading, hashing and whatever else was not timed) they make up the total.
+  '' when there is nothing to split. }
+function TimeBreakdown(const res: TFileResult; total: QWord): string;
+const
+  MIN_SHOWN_US = 100000;   { less would read 0.0s }
+var
+  parts: array of string;
+  i: Integer;
+  accounted, codec: QWord;
+
+  procedure Part(const lab: string; us: QWord);
+  begin
+    Inc(accounted, us);
+    if us < MIN_SHOWN_US then Exit;
+    SetLength(parts, Length(parts) + 1);
+    parts[High(parts)] := lab + NOBREAK + UiClock(us, True);
+  end;
+
+  procedure FilterPart;
+  begin
+    if GFilterKind <> FILTER_NONE then
+      Part(UpperCase(FilterName(GFilterKind)), GFilterUs);
+  end;
+
+begin
+  parts := nil;
+  accounted := 0;
+  { the codec calls include the filter and the writes made from the sink }
+  codec := res.CodecUs;
+  if codec >= GFilterUs + GCodecWriteUs then
+    Dec(codec, GFilterUs + GCodecWriteUs)
+  else
+    codec := 0;
+  if res.Command = cmdAdd then
+  begin
+    FilterPart;
+    Part('compress', codec);
+  end
+  else
+  begin
+    { decoding runs before the inverse filter }
+    Part('decode', codec);
+    FilterPart;
+  end;
+  Part('verify', res.VerifyUs);
+  Part('write', res.WriteUs);
+  if total > accounted then Part('other', total - accounted);
+  Result := '';
+  if Length(parts) < 2 then Exit;
+  Result := '(' + parts[0];
+  for i := 1 to High(parts) do
+  begin
+    { the dot stays with the part before it }
+    if UiUnicode then Result := Result + NOBREAK + #$C2#$B7 + ' '
+    else Result := Result + NOBREAK + '| ';
+    Result := Result + parts[i];
+  end;
+  Result := Result + ')';
+end;
+
+function Permille(part, whole: QWord): string;
+var
+  p: QWord;
+begin
+  p := QWord(Round((Double(part) * 1000.0) / Double(whole)));
+  Result := IntToStr(p div 10) + '.' + IntToStr(p mod 10) + '%';
+end;
+
+{ The sizes and, when both belong to the same data, the ratio. }
+procedure SummarySizes(toOut: Boolean; cmd: TCommand; inBytes, outBytes: QWord;
+  comparable: Boolean);
+var
+  original, packed_: QWord;
+  value, ratio: string;
+begin
+  if cmd = cmdAdd then
+  begin
+    original := inBytes;
+    packed_ := outBytes;
+  end
+  else
+  begin
+    original := outBytes;
+    packed_ := inBytes;
+  end;
+  value := UiSize(inBytes) + ' ' + UiArrow + ' ' + UiSize(outBytes);
+  if cmd = cmdTest then value := value + ' decoded';
+  ratio := '';
+  if comparable and (original > 0) then
+  begin
+    ratio := Permille(packed_, original);
+    if (cmd = cmdAdd) and (packed_ < original) then
+      ratio := ratio + ', saves ' + UiSize(original - packed_)
+    else if (cmd = cmdAdd) and (packed_ > original) then
+      ratio := ratio + ', adds ' + UiSize(packed_ - original);
+    ratio := '(' + ratio + ')';
+  end;
+  SummaryRow(toOut, 'size', [value, ratio], '   ');
+end;
+
+procedure SummarySpeedMemory(toOut: Boolean; original, us: QWord;
+  memory: Boolean);
+var
+  peak: QWord;
+begin
+  if (original > 0) and (us >= 100000) then
+    SummaryRow(toOut, 'speed',
+      [UiSize(QWord(Round(Double(original) * 1000000.0 / Double(us)))) + '/s'], '');
+  if not memory then Exit;
+  peak := PeakMemoryBytes;
+  if peak > 0 then
+    SummaryRow(toOut, 'memory', [UiSize(peak) + ' peak'], '');
+end;
+
+{ What was really checked, or ''. }
+function VerifiedText(const opts: TOptions; const res: TFileResult): string;
+begin
+  Result := '';
+  if (res.Command = cmdAdd) and (opts.NoVerify or res.DryRun) then Exit;
+  if res.IsContainer then
+  begin
+    if res.FileCount > 0 then Result := 'SHA-256 ok';
+  end
+  else if res.Command = cmdAdd then
+    Result := 'byte-for-byte ok';
+  { a raw stream stores no checksum: x and t only decode it }
+end;
+
+function Plural(n: Integer; const word: string): string;
+begin
+  Result := IntToStr(n) + ' ' + word;
+  if n <> 1 then Result := Result + 's';
+end;
+
+procedure PrintSummary(const opts: TOptions; const res: TFileResult;
+  toOut: Boolean);
+var
+  width: Integer;
+  total, original: QWord;
+  mark, name, dest, extra, verified, line: string;
+  compact, selected: Boolean;
+
+  procedure Title(const text: string);
+  begin
+    UiWrite(toOut, tcGreen, mark);
+    OutWriteLn(' ' + text);
+  end;
+
+begin
+  width := SummaryWidth(toOut);
+  total := MonoUs - res.StartUs;
+  if UiUnicode then mark := #$E2#$9C#$94 else mark := 'OK';
+  compact := opts.InputCount > 1;
+  selected := (opts.IncludeCount > 0) or (opts.ExcludeCount > 0);
+  name := ShownPath(res.FileName);
+  dest := '';
+  if res.Command <> cmdTest then
+  begin
+    dest := ShownPath(res.OutputName);
+    if res.OutputIsFolder and
+       ((dest = '') or (dest[Length(dest)] <> PathDelim)) then
+      dest := dest + PathDelim;
+  end;
+  extra := '';
+  if res.DryRun then extra := ' (dry run)';
+  if res.Command = cmdExtract then original := res.OutBytes
+  else if res.Command = cmdAdd then original := res.InBytes
+  else original := res.OutBytes;
+  verified := VerifiedText(opts, res);
+
+  if compact then
+  begin
+    { one line per file: the figures go first when it does not fit }
+    line := UiSize(res.InBytes) + ' ' + UiArrow + ' ' + UiSize(res.OutBytes) +
+      '  ' + UiClock(total, True);
+    if verified <> '' then line := line + '  verified';
+    if dest <> '' then name := name + ' ' + UiArrow + ' ' + dest;
+    name := name + extra;
+    if UiColumns(mark) + 3 + UiColumns(name) + UiColumns(line) <= width then
+      Title(name + '  ' + line)
+    else
+    begin
+      Title(FitName(name, width - UiColumns(mark) - 1));
+      if 2 + UiColumns(line) > width then
+        line := UiSize(res.InBytes) + ' ' + UiArrow + ' ' + UiSize(res.OutBytes);
+      OutWriteLn(FitName('  ' + line, width));
+    end;
+    Exit;
+  end;
+
+  if dest = '' then
+    Title(FitName(name + extra, width - UiColumns(mark) - 1))
+  else if UiColumns(mark + name + dest + extra) + 4 <= width then
+    Title(name + ' ' + UiArrow + ' ' + dest + extra)
+  else
+  begin
+    Title(FitName(name, width - UiColumns(mark) - 1));
+    OutWriteLn('  ' + UiArrow + ' ' +
+      FitName(dest + extra, width - 3 - UiColumns(UiArrow)));
+  end;
+  SummarySizes(toOut, res.Command, res.InBytes, res.OutBytes,
+    not ((res.Command = cmdExtract) and selected));
+  if res.IsContainer and (res.EntryCount > 1) then
+  begin
+    line := '';
+    if res.DirCount > 0 then line := Plural(res.DirCount, 'folder');
+    extra := '';
+    if res.SymlinkCount + res.HardlinkCount > 0 then
+      extra := Plural(res.SymlinkCount + res.HardlinkCount, 'link');
+    SummaryRow(toOut, 'entries', [Plural(res.FileCount, 'file'), line, extra], ', ');
+  end;
+  if (res.SplitSize > 0) and res.DryRun then
+    SummaryRow(toOut, 'parts', [IntToStr(res.SplitParts)], '')
+  else if res.SplitSize > 0 then
+    SummaryRow(toOut, 'parts', [IntToStr(res.SplitParts) + ' written'], '');
+  if res.InputParts > 0 then
+    SummaryRow(toOut, 'parts', [IntToStr(res.InputParts) + ' read'], '');
+
+  SummaryRow(toOut, 'time',
+    [UiClock(total, True), TimeBreakdown(res, total)], '   ');
+
+  SummarySpeedMemory(toOut, original, total,
+    { an external SREP runs in its own process: its memory is not seen }
+    GFilterKind <> FILTER_SREP);
+  if verified <> '' then
+    SummaryRow(toOut, 'verified', [verified], '');
+end;
+
 procedure EmitResult(const opts: TOptions; const res: TFileResult);
 var
   total: QWord;
@@ -6459,7 +6856,23 @@ begin
     EmitJsonResult(opts, res);
     Exit;
   end;
-  if not opts.Quiet then
+  if (not opts.Quiet) and (res.Command in [cmdAdd, cmdExtract, cmdTest]) and
+     UiFancy(not GBinaryStdout) then
+  begin
+    PrintSummary(opts, res, not GBinaryStdout);
+    if opts.Stats then
+    begin
+      total := res.TotalUs;
+      if total = 0 then total := MonoUs - res.StartUs;
+      SummaryRow(not GBinaryStdout, 'stats',
+        ['codec ' + FormatMsFixed(res.CodecUs),
+         'verify ' + FormatMsFixed(res.VerifyUs),
+         'write ' + FormatMsFixed(res.WriteUs),
+         'total ' + FormatMsFixed(total)], ', ');
+    end;
+    OutFlush;
+  end
+  else if not opts.Quiet then
   begin
     case res.Command of
       cmdAdd, cmdExtract:
@@ -6518,6 +6931,9 @@ var
   res: TFileResult;
 begin
   InitResult(res, opts.Command, input, opts.DryRun);
+  GFilterUs := 0;
+  GCodecWriteUs := 0;
+  GFilterKind := FILTER_NONE;
   InitProgressUI(opts, input, state.Counts.Files + 1, opts.InputCount);
   DiskFullSeen := False;
   try
@@ -6547,6 +6963,7 @@ begin
   ProgressFinish;
   if StopRequested then
     StopNow;
+  if GFilterKind = FILTER_SREP then GExternalFilter := True;
   Inc(state.Counts.Files);
   if res.Ok then
   begin
@@ -6575,6 +6992,8 @@ end;
 procedure EmitSummary(const opts: TOptions; const state: TRunState; exitCode: Integer);
 var
   inner: TJsonObj;
+  toOut: Boolean;
+  us: QWord;
 begin
   if opts.JsonOut then
   begin
@@ -6590,6 +7009,29 @@ begin
     OutWriteLn('{"summary":' + JsonLine(inner) + '}');
     OutFlush;
   end
+  else if (not opts.Quiet) and (opts.Command in [cmdAdd, cmdExtract, cmdTest]) and
+    UiFancy(not GBinaryStdout) and (state.Counts.Errors = 0) and
+    (state.Counts.Ok = state.Counts.Files) then
+  begin
+    toOut := not GBinaryStdout;
+    if state.Counts.Files > 1 then
+    begin
+      SummaryRow(toOut, 'total', [IntToStr(state.Counts.Ok) + ' ok',
+        Plural(state.Counts.Errors, 'error'),
+        Plural(state.Counts.Warnings, 'warning')], UiSep);
+      SummarySizes(toOut, opts.Command, state.TotalIn, state.TotalOut,
+        (opts.IncludeCount = 0) and (opts.ExcludeCount = 0));
+      us := MonoUs - state.StartUs;
+      SummaryRow(toOut, 'time', [UiClock(us, True)], '');
+      if opts.Command = cmdAdd then
+        SummarySpeedMemory(toOut, state.TotalIn, us, not GExternalFilter)
+      else
+        SummarySpeedMemory(toOut, state.TotalOut, us, not GExternalFilter);
+    end
+    else if state.Counts.Warnings > 0 then
+      SummaryRow(toOut, 'warnings', [IntToStr(state.Counts.Warnings)], '');
+    OutFlush;
+  end
   else if not opts.Quiet then
   begin
     if (state.Counts.Ok > 1) and (opts.Command in [cmdAdd, cmdExtract]) then
@@ -6603,6 +7045,36 @@ begin
       ' error(s)  ' + IntToStr(state.Counts.Warnings) + ' warning(s)');
     OutFlush;
   end;
+end;
+
+{ The header of the working block. }
+procedure InitUi(const opts: TOptions);
+var
+  cmd, level, threads, filter, solid: string;
+begin
+  cmd := CommandName(opts.Command);
+  case opts.Command of
+    cmdAdd: cmd := 'compress';
+    cmdExtract: cmd := 'extract';
+    cmdTest: cmd := 'test';
+  end;
+  level := '';
+  if opts.Command in [cmdAdd, cmdBench] then
+  begin
+    if opts.Codec.Level > 0 then level := 'level ' + IntToStr(opts.Codec.Level)
+    else level := 'level 3';
+  end;
+  { the codec chooses its own count when -th is not given }
+  if opts.ThreadsGiven and (opts.Threads = 1) then threads := '1 thread'
+  else if opts.ThreadsGiven and (opts.Threads > 1) then
+    threads := IntToStr(opts.Threads) + ' threads'
+  else threads := 'auto threads';
+  filter := '';
+  if opts.Filter.Kind <> FILTER_NONE then
+    filter := UpperCase(FilterName(opts.Filter.Kind));
+  solid := '';
+  if opts.Solid then solid := 'solid';
+  UiInit(opts.NoColor, ['loly ' + LOLY_VERSION, cmd, level, threads, filter, solid]);
 end;
 
 function RunFiles(const opts: TOptions): Integer;
@@ -6657,6 +7129,7 @@ begin
       Result := EXIT_USAGE_ERROR;
       Exit;
     end;
+    InitUi(opts);
     if opts.CleanTemps then
       PerformCleanTemps(opts, state);
     for i := 0 to opts.InputCount - 1 do

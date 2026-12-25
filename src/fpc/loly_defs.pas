@@ -13,7 +13,7 @@ uses
 
 const
   LOLY_NAME = 'loly';
-  LOLY_VERSION = '0.8.3';
+  LOLY_VERSION = '0.9.0';
   LOLY_FORMAT_NAME = 'lolz';
   LOLY_FORMAT_TAG = 'v22c4b';
   LOLY_FORMAT_NOTE = 'lolz v22c4b stream format';
@@ -135,6 +135,7 @@ type
     ProgressGiven: Boolean;
     NoVerify: Boolean;
     NoSync: Boolean;
+    NoColor: Boolean;
     CleanTemps: Boolean;
 
     OutputArg: string;       { -o PATH }

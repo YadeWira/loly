@@ -246,6 +246,13 @@ SX86_FPCFLAGS := -n -Tlinux -Pi386 -Mobjfpc -Sh -O2 -Cr -Co -Ct -Ci -Sa -Xs \
                  -dLOLY_DECODER_ONLY -dOSREP_NO_THREADS -Fu$(X86_LINUX_RTL) -Fu$(FPC_SRC) -Fu$(OSREP_DIR) \
                  -FU$(SX86_UNIT_DIR) -FE$(SX86_BUILD)
 
+# Plain `make` builds the release, whatever targets come first below.
+.DEFAULT_GOAL := all
+
+.PHONY: check-win-console
+check-win-console: windows-x64
+	python3 tests/cli/win_console.py $(WIN_BUILD)/loly.exe
+
 .PHONY: all release debug windows-x64 linux-x86 windows-x86 \
         linux-x64-decoder windows-x64-decoder \
         static-linux-x64 static-linux-x64-decoder static-linux-x86 \

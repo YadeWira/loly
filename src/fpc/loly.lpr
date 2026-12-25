@@ -26,13 +26,6 @@ var
   argv0: string;
 begin
   InitPlatformText;
-  {$ifdef WINDOWS}
-  { Use LF line endings for stdout/stderr so redirected output/JSON matches
-    the Linux build byte-for-byte (the decoded streams are binary-exact
-    either way). }
-  SetTextLineEnding(Output, #10);
-  SetTextLineEnding(StdErr, #10);
-  {$endif}
   code := EXIT_OK;
   try
     argv0 := RawArgv0;

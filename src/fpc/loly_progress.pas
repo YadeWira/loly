@@ -17,11 +17,37 @@ unit loly_progress;
 
 interface
 
+uses
+  loly_sys;
+
 { Set up for one input.  `name` is the file name to show, `verb` the first
   phase. }
 procedure ProgressInit(enabled, isTTY: Boolean; fileIndex, totalFiles: Integer;
   const name, verb: string);
 function ProgressEnabled: Boolean;
+
+{ Once per run.  The header is printed above the first working block. }
+procedure UiInit(noColor: Boolean; const header: array of string);
+{ One more item for the header, if it is not printed yet. }
+procedure UiHeaderTag(const tag: string);
+{ Whether the stream is a terminal that gets the block and summary layout
+  (not TERM=dumb). }
+function UiFancy(toOut: Boolean): Boolean;
+function UiUnicode: Boolean;
+{ Text in a color (plain with --no-color / NO_COLOR); only if UiFancy. }
+procedure UiWrite(toOut: Boolean; color: TTermColor; const text: string);
+function UiColumns(const text: string): Integer;
+{ "698 MiB", "1.75 GiB": three figures. }
+function UiSize(bytes: QWord): string;
+{ "4.2s" (short and below 10 s), "3:41", "1:02:03". }
+function UiClock(us: QWord; short: Boolean): string;
+
+{ Draw the multi-line block (after ProgressInit; terminals only). }
+procedure ProgressSetFancy(fancy: Boolean);
+{ The size shown next to the name when the phase total is not the original. }
+procedure ProgressSetInputSize(size: QWord);
+{ `stored` bytes of output are finished for `raw` bytes of input. }
+procedure ProgressAddOutput(stored, raw: QWord);
 
 { Start a new phase of `total` bytes (0: unknown). }
 procedure ProgressPhase(const verb: string; total: QWord);
@@ -57,7 +83,7 @@ function ProgressEstimate(elapsedUs: QWord; frac: Double): string;
 implementation
 
 uses
-  SysUtils, loly_util, loly_sys;
+  SysUtils, loly_util;
 
 const
   TTY_INTERVAL_US = 100000;
@@ -74,6 +100,11 @@ const
   PCT_COLS = 5;      { " 100%" }
   SPEED_COLS = 13;   { " 1023.9 KiB/s" }
   LEFT_COLS = 15;    { "  99:59:59 left" }
+  BLOCK_WIDTH = 46;  { name line and bar; the figures may run past them }
+  BLOCK_MIN_COLS = 10;
+  BLOCK_MIN_ROWS = 6;
+  VERB_COLS = 13;    { "Compressing  " }
+  MAX_BLOCK = 4;
 
 type
   TState = record
@@ -88,10 +119,18 @@ type
     Drawn: Boolean;
     Hold: Boolean;
     LineCols: Integer;   { columns in use by the terminal line, 0: none }
+    Fancy: Boolean;      { the multi-line block instead of the one line }
+    FileStartUs: QWord;
+    ShownSize, OutStored, OutRaw: QWord;
+    BlockCols: array[0..MAX_BLOCK - 1] of Integer;
+    BlockCount: Integer; { lines of the block on screen, 0: none }
   end;
 
 var
   S: TState;
+  GColor: Boolean = True;
+  GHeader: array of string;
+  GHeaderDone: Boolean = False;
 
 { ---- display width ------------------------------------------------------- }
 
@@ -328,12 +367,325 @@ begin
   SplitGlyphs(line, {$ifdef WINDOWS}False{$else}True{$endif}, Result);
 end;
 
+{ ---- style --------------------------------------------------------------- }
+
+procedure UiInit(noColor: Boolean; const header: array of string);
+var
+  i: Integer;
+begin
+  GColor := (not noColor) and (EnvStr('NO_COLOR') = '');
+  SetLength(GHeader, Length(header));
+  for i := 0 to High(header) do
+    GHeader[i] := header[i];
+  GHeaderDone := False;
+end;
+
+procedure UiHeaderTag(const tag: string);
+var
+  i: Integer;
+begin
+  if GHeaderDone or (tag = '') then Exit;
+  for i := 0 to High(GHeader) do
+    if GHeader[i] = tag then Exit;
+  SetLength(GHeader, Length(GHeader) + 1);
+  GHeader[High(GHeader)] := tag;
+end;
+
+function UiFancy(toOut: Boolean): Boolean;
+begin
+  Result := StreamIsTTY(toOut) and (EnvStr('TERM') <> 'dumb');
+end;
+
+function UiUnicode: Boolean;
+begin
+  Result := TermUnicode;
+end;
+
+procedure UiWrite(toOut: Boolean; color: TTermColor; const text: string);
+var
+  paint: Boolean;
+begin
+  paint := GColor and (color <> tcDefault);
+  if paint then TermColor(toOut, color);
+  if toOut then Write(Output, text) else Write(StdErr, text);
+  if paint then TermColor(toOut, tcDefault);
+end;
+
+function UiColumns(const text: string): Integer;
+begin
+  SplitGlyphs(text, {$ifdef WINDOWS}False{$else}True{$endif}, Result);
+end;
+
+function UiSize(bytes: QWord): string;
+const
+  Units: array[1..4] of string = ('KiB', 'MiB', 'GiB', 'TiB');
+var
+  v: Double;
+  u, decimals: Integer;
+  scaled, scale: Int64;
+  frac: string;
+begin
+  if bytes < 1024 then
+    Exit(IntToStr(bytes) + ' B');
+  v := Double(bytes) / 1024.0;
+  u := 1;
+  while (v >= 1023.5) and (u < 4) do
+  begin
+    v := v / 1024.0;
+    Inc(u);
+  end;
+  if v < 9.995 then begin decimals := 2; scale := 100; end
+  else if v < 99.95 then begin decimals := 1; scale := 10; end
+  else begin decimals := 0; scale := 1; end;
+  scaled := Round(v * scale);
+  Result := IntToStr(scaled div scale);
+  if decimals > 0 then
+  begin
+    frac := IntToStr(scaled mod scale);
+    while Length(frac) < decimals do frac := '0' + frac;
+    Result := Result + '.' + frac;
+  end;
+  Result := Result + ' ' + Units[u];
+end;
+
+function Two(v: QWord): string;
+begin
+  Result := IntToStr(v);
+  if v < 10 then Result := '0' + Result;
+end;
+
+function UiClock(us: QWord; short: Boolean): string;
+var
+  secs, tenths: QWord;
+begin
+  secs := us div 1000000;
+  if short and (secs < 10) then
+  begin
+    tenths := us div 100000;
+    Exit(IntToStr(tenths div 10) + '.' + IntToStr(tenths mod 10) + 's');
+  end;
+  if secs >= 3600 then
+    Result := IntToStr(secs div 3600) + ':' + Two((secs mod 3600) div 60) +
+      ':' + Two(secs mod 60)
+  else
+    Result := IntToStr(secs div 60) + ':' + Two(secs mod 60);
+end;
+
+{ ---- the working block --------------------------------------------------- }
+
+function Separator: string;
+begin
+  if TermUnicode then Result := ' ' + #$C2#$B7 + ' ' else Result := ' | ';
+end;
+
+{ The items that fit in `width` columns, joined; the last ones go first. }
+function JoinFit(const items: array of string; width: Integer): string;
+var
+  i: Integer;
+  next: string;
+begin
+  Result := '';
+  for i := 0 to High(items) do
+  begin
+    if items[i] = '' then Continue;
+    if Result = '' then next := items[i]
+    else next := Result + Separator + items[i];
+    if UiColumns(next) > width then
+    begin
+      { a first item too long on its own is ASCII: cut it }
+      if Result = '' then Result := Copy(items[i], 1, width);
+      Exit;
+    end;
+    Result := next;
+  end;
+end;
+
+{ Whether narrowing the window rewraps lines already written.  Terminals
+  differ (xterm, the Linux and old Windows consoles do not), and going up too
+  far erases the user's earlier output, so only known ones count. }
+function TermRewraps: Boolean;
+begin
+  Result := (EnvStr('XTERM_VERSION') = '') and (EnvStr('TERM') <> 'linux') and
+    ((EnvStr('TMUX') <> '') or (EnvStr('VTE_VERSION') <> '') or
+     (EnvStr('KITTY_WINDOW_ID') <> '') or (EnvStr('WT_SESSION') <> ''));
+end;
+
+{ Screen rows the block takes. }
+function BlockRows(cols: Integer): Integer;
+var
+  i: Integer;
+begin
+  if not TermRewraps then Exit(S.BlockCount);
+  Result := 0;
+  for i := 0 to S.BlockCount - 1 do
+    if (cols > 0) and (S.BlockCols[i] > cols) then
+      Inc(Result, (S.BlockCols[i] + cols - 1) div cols)
+    else
+      Inc(Result);
+end;
+
+procedure BlockClear;
+begin
+  if S.BlockCount = 0 then Exit;
+  TermUp(BlockRows(StdErrColumns) - 1);
+  TermClearBelow;
+  Flush(StdErr);
+  S.BlockCount := 0;
+end;
+
+procedure DrawBlock(pct: Integer; bytes, elapsed: QWord;
+  const speed, left: string);
+var
+  cols, width, barCols, halves, full, half, verbCols, nameCols, n, i: Integer;
+  nowUs: QWord;
+  verb, size, prefix, name, detail, times, amount, output, fill, rest: string;
+  lines: array[0..MAX_BLOCK - 1] of string;
+  uni: Boolean;
+
+  procedure EndLine(index, used: Integer);
+  begin
+    S.BlockCols[index] := used;
+    TermClearEOL;
+  end;
+
+  function Repeated(const glyph: string; count: Integer): string;
+  var
+    k: Integer;
+  begin
+    Result := '';
+    for k := 1 to count do
+      Result := Result + glyph;
+  end;
+
+begin
+  cols := StdErrColumns;
+  if (cols <= 0) or (cols > 80) then cols := 80;
+  width := cols - 2;
+  if width > BLOCK_WIDTH then width := BLOCK_WIDTH;
+  uni := TermUnicode;
+  nowUs := MonoUs;
+
+  { name ......... size }
+  prefix := '';
+  if S.TotalFiles > 1 then
+    prefix := '[' + IntToStr(S.FileIndex) + '/' + IntToStr(S.TotalFiles) + '] ';
+  size := '';
+  if S.ShownSize > 0 then size := UiSize(S.ShownSize);
+  if Length(prefix) + Length(size) + 10 > width then size := '';
+  n := width - Length(prefix);
+  if size <> '' then Dec(n, Length(size) + 2);
+  if n < 0 then n := 0;
+  name := ProgressClipName(S.Name, n,
+    {$ifdef WINDOWS}False{$else}True{$endif}, nameCols);
+  lines[0] := Copy(prefix, 1, width) + name;
+  if size <> '' then
+    lines[0] := lines[0] +
+      StringOfChar(' ', width - Length(prefix) - nameCols - Length(size)) + size;
+
+  { verb  bar  pct }
+  verb := S.Verb;
+  if S.Stage <> '' then verb := verb + ' (' + S.Stage + ')';
+  verbCols := Length(verb) + 2;
+  if verbCols < VERB_COLS then verbCols := VERB_COLS;
+  barCols := width - verbCols - PCT_COLS;
+  if not uni then Dec(barCols, 2);
+  if barCols < 8 then
+  begin
+    barCols := 0;
+    verbCols := Length(verb);
+  end;
+
+  if S.Total > 0 then
+  begin
+    amount := UiSize(bytes) + ' of ' + UiSize(S.Total);
+  end
+  else if S.Bytes > 0 then
+  begin
+    if S.Verb = 'Testing' then amount := UiSize(S.Bytes) + ' decoded'
+    else amount := UiSize(S.Bytes) + ' written';
+  end
+  else
+    amount := '';
+  { very narrow: the amount alone rather than cut in two }
+  if UiColumns(amount) > cols - 2 then amount := UiSize(bytes);
+  output := '';
+  if (S.OutRaw > 0) and (S.OutStored > 0) then
+    output := 'output ' + UiSize(S.OutStored) + ' (' +
+      Format('%d.%d', [Round(S.OutStored * 1000.0 / S.OutRaw) div 10,
+        Round(S.OutStored * 1000.0 / S.OutRaw) mod 10]) + '%)';
+  detail := JoinFit([amount, speed, output], cols - 2);
+  times := '';
+  if nowUs > S.FileStartUs then
+    times := 'elapsed ' + UiClock(nowUs - S.FileStartUs, False);
+  times := JoinFit([times, left], width);
+
+  if not GHeaderDone then
+  begin
+    GHeaderDone := True;
+    if Length(GHeader) > 0 then
+      WriteLn(StdErr, JoinFit(GHeader, cols - 2));
+  end;
+  if S.BlockCount > 0 then TermUp(BlockRows(StdErrColumns) - 1);
+
+  Write(StdErr, lines[0]);
+  EndLine(0, UiColumns(lines[0]));
+  Write(StdErr, #10);
+
+  if verbCols + PCT_COLS > width then verb := Copy(verb, 1, width - PCT_COLS);
+  UiWrite(False, tcCyan, verb);
+  n := Length(verb);
+  if barCols > 0 then
+  begin
+    Write(StdErr, StringOfChar(' ', verbCols - n));
+    if uni then
+    begin
+      halves := pct * barCols * 2 div 100;
+      full := halves div 2;
+      half := halves mod 2;
+      fill := Repeated(#$E2#$94#$81, full);            { heavy line }
+      if half = 1 then fill := fill + #$E2#$95#$B8;    { heavy left half }
+      rest := Repeated(#$E2#$94#$80, barCols - full - half);
+      UiWrite(False, tcGreen, fill);
+      Write(StdErr, rest);
+      n := verbCols + barCols;
+    end
+    else
+    begin
+      full := pct * barCols div 100;
+      Write(StdErr, '[');
+      UiWrite(False, tcGreen, StringOfChar('#', full));
+      Write(StdErr, StringOfChar('-', barCols - full), ']');
+      n := verbCols + barCols + 2;
+    end;
+  end;
+  Write(StdErr, Format('%*s', [PCT_COLS, IntToStr(pct) + '%']));
+  EndLine(1, n + PCT_COLS);
+  i := 2;
+
+  if detail <> '' then
+  begin
+    Write(StdErr, #10, detail);
+    EndLine(i, UiColumns(detail));
+    Inc(i);
+  end;
+  if times <> '' then
+  begin
+    Write(StdErr, #10, times);
+    EndLine(i, UiColumns(times));
+    Inc(i);
+  end;
+  S.BlockCount := i;
+  TermClearBelow;
+end;
+
 { ---- drawing ------------------------------------------------------------- }
 
 procedure ProgressClear;
 var
   n, width: Integer;
 begin
+  ThreadTextSetup;
+  BlockClear;
   if S.LineCols = 0 then Exit;
   { two more: a terminal echoes ^C after the line.  Unix terminals do not
     wrap on writing the last column, Windows consoles do (and echo nothing) }
@@ -356,6 +708,7 @@ var
   prefix, line, speed, left, verb: string;
   interval: QWord;
 begin
+  ThreadTextSetup;   { called from the codec's worker threads too }
   nowUs := MonoUs;
   if S.IsTTY then interval := TTY_INTERVAL_US else interval := LINE_INTERVAL_US;
   if (not force) and S.Drawn and (nowUs >= S.LastUs) and
@@ -381,8 +734,17 @@ begin
     prefix := '[' + IntToStr(S.FileIndex) + '/' + IntToStr(S.TotalFiles) + '] ';
   verb := S.Verb;
   if S.Stage <> '' then verb := verb + ' (' + S.Stage + ')';
-  if S.IsTTY then
+  cols := StdErrColumns;
+  if S.IsTTY and S.Fancy and (cols > 0) and (cols < BLOCK_MIN_COLS) then
+    BlockClear   { too narrow to show anything without wrapping }
+  else if S.IsTTY and S.Fancy and
+     ((StdErrRows = 0) or (StdErrRows >= BLOCK_MIN_ROWS)) then
   begin
+    DrawBlock(pct, bytes, elapsed, speed, left);
+  end
+  else if S.IsTTY then
+  begin
+    BlockClear;
     line := ProgressLine(prefix, verb, S.Name, StdErrColumns, pct, speed, left);
     cols := LineColumns(line);
     Write(StdErr, #13, line);
@@ -415,6 +777,7 @@ begin
   S.FileIndex := fileIndex;
   S.TotalFiles := totalFiles;
   S.Name := name;
+  S.FileStartUs := MonoUs;
   ProgressPhase(verb, 0);
 end;
 
@@ -442,6 +805,23 @@ end;
 procedure ProgressSetTotal(total: QWord);
 begin
   S.Total := total;
+  if total > 0 then S.ShownSize := total;
+end;
+
+procedure ProgressSetInputSize(size: QWord);
+begin
+  if S.ShownSize = 0 then S.ShownSize := size;
+end;
+
+procedure ProgressSetFancy(fancy: Boolean);
+begin
+  S.Fancy := fancy;
+end;
+
+procedure ProgressAddOutput(stored, raw: QWord);
+begin
+  Inc(S.OutStored, stored);
+  Inc(S.OutRaw, raw);
 end;
 
 procedure ProgressBeginUnit(size: QWord);

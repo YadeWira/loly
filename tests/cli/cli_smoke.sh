@@ -166,12 +166,12 @@ expect_stdout_has "usage: loly a" "-h"
 
 run --version
 expect_rc 0 "--version"
-expect_stdout_has "loly 0.8.3" "--version"
+expect_stdout_has "loly 0.9.0" "--version"
 expect_stdout_has "lolz v22c4b" "--version"
 
 run -V
 expect_rc 0 "-V"
-expect_stdout_has "loly 0.8.3" "-V"
+expect_stdout_has "loly 0.9.0" "-V"
 
 # --- no args / usage errors ----------------------------------------------
 run
@@ -554,7 +554,7 @@ expect_stdout_has '"original_size":0' "info json keeps original_size"
 if command -v python3 >/dev/null 2>&1; then
   for cols in 80 200 50 30; do
     if python3 -I - "$BIN" "$WORK" "$cols" <<'PY'
-import fcntl, os, pty, struct, subprocess, sys, termios, unicodedata
+import fcntl, os, pty, re, struct, subprocess, sys, termios, unicodedata
 binp, work, cols = sys.argv[1], sys.argv[2], int(sys.argv[3])
 name = os.path.join(work, 'donn\u00e9es-\u65e5\u672c\u8a9e' * 3 + '.bin')
 with open(name, 'wb') as f:
@@ -575,7 +575,8 @@ while True:
     data += chunk
 assert proc.wait() == 0
 limit = min(cols, 80) - 2
-parts = data.decode('utf-8').replace('\n', '\r').split('\r')
+text = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', data.decode('utf-8'))
+parts = text.replace('\n', '\r').split('\r')
 for part in parts:
     w = sum(2 if unicodedata.east_asian_width(c) in 'WF' else
             0 if unicodedata.combining(c) else 1 for c in part)
@@ -587,6 +588,20 @@ PY
   done
 else
   ok; ok; ok; ok
+fi
+
+# --- terminal layout: working block and summary (stdout/stderr on a pty) ----
+run a --no-color --level=1 -f -o "$WORK/ui.lly" "$WORK/prog.bin"
+expect_rc 0 "no-color accepted"
+expect_stdout_has "$WORK/prog.bin -> $WORK/ui.lly: OK" "piped result line unchanged"
+for args in "x --no-color --no-sync -f -o $WORK/ui.out" "t --no-color"; do
+  run ${args} "$WORK/ui.lly"
+  expect_rc 0 "no-color on ${args%% *}"
+done
+if command -v python3 >/dev/null 2>&1; then
+  if python3 -I "$SCRIPT_DIR/ui_pty.py" "$BIN" "$WORK"; then ok; else fail "terminal layout"; fi
+else
+  ok
 fi
 
 # -q suppresses progress even with --progress=always.
@@ -626,7 +641,8 @@ expect_stderr_has "[2/2] Compressing prog2.bin" "multi-file second name"
 expect_stdout_has "total: 80.00 KiB -> " "multi-file totals line"
 expect_stderr_no_cr_ansi "multi-file progress plain"
 
-# Interactive TTY rendering (ASCII bar + carriage returns, no ANSI) using a pty.
+# The one-line display of a terminal that cannot move the cursor (TERM=dumb;
+# ASCII bar + carriage returns, no ANSI) using a pty.
 if command -v python3 >/dev/null 2>&1; then
   if python3 - "$BIN" "$WORK/prog.bin" "$WORK/prog.lly" "$WORK/pty_out" "$WORK/pty_err" <<'PY'
 import os, pty, select, subprocess, sys
@@ -635,7 +651,7 @@ master, slave = pty.openpty()
 with open(outpath, 'wb') as outfd:
     proc = subprocess.Popen(
         [binp, 'a', '--progress=auto', '--level=1', '-f', '-o', outp, inp],
-        stdout=outfd, stderr=slave)
+        stdout=outfd, stderr=slave, env=dict(os.environ, TERM='dumb'))
     os.close(slave)
     data = b''
     try:
