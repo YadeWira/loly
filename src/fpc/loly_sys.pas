@@ -610,6 +610,17 @@ begin
     Result := (v - EPOCH100NS) div 10000000;
 end;
 
+{ Wine marks Unix directory links as reparse points without a usable tag, so
+  there every reparse point has to be taken for a link. }
+function TagIsLink(tag: DWORD): Boolean;
+var
+  ntdll: HMODULE;
+begin
+  if (tag and REPARSE_NAME_SURROGATE_) <> 0 then Exit(True);
+  ntdll := GetModuleHandle('ntdll.dll');
+  Result := (ntdll <> 0) and (GetProcAddress(ntdll, 'wine_get_version') <> nil);
+end;
+
 function GetReparseTag(const path: string; out tag: DWORD): Boolean;
 var
   w: UnicodeString;
@@ -1808,7 +1819,7 @@ begin
         attrs := wfd.dwFileAttributes;
         e.Name := name;
         e.IsSymlink := ((attrs and FILE_ATTRIBUTE_REPARSE_POINT) <> 0) and
-          ((wfd.dwReserved0 and REPARSE_NAME_SURROGATE_) <> 0);
+          TagIsLink(wfd.dwReserved0);
         e.IsDir := ((attrs and FILE_ATTRIBUTE_DIRECTORY) <> 0) and not e.IsSymlink;
         e.IsRegular := (not e.IsSymlink) and (not e.IsDir) and
           ((attrs and FILE_ATTRIBUTE_DEVICE) = 0);
@@ -2913,7 +2924,7 @@ begin
   if not GetReparseTag(path, tag) then
     Result := True
   else
-    Result := (tag and REPARSE_NAME_SURROGATE_) <> 0;
+    Result := TagIsLink(tag);
 end;
 {$endif}
 
