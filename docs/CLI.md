@@ -465,7 +465,11 @@ decoder-only builds).
 - Safe paths on creation and extraction reject absolute paths, `..`, backslash
   and colon separators/names, control/NUL characters, empty components,
   duplicate or case-colliding paths, file/directory ancestor conflicts and
-  overlapping streams. With the default policy and `basic`, symlinks and special
+  overlapping streams. On creation nothing is left out without a message: a
+  file or directory inside the input that cannot be examined, read or stored
+  under its name (permissions, a path longer than the system allows, a
+  backslash or colon in a name) is an error naming it and no archive is
+  written; `--exclude` it to go on without it. With the default policy and `basic`, symlinks and special
   files inside a directory are skipped with `WARNING:` and counted in warnings;
   special files are always skipped. Version 3 `full` stores safe relative
   symlinks (targets lexically resolving inside the root) and cannot be used to

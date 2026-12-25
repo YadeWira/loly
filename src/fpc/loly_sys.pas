@@ -35,6 +35,10 @@ type
     IsDir: Boolean;
     IsRegular: Boolean;
     IsSymlink: Boolean;
+    { Why the entry cannot be examined or archived ('' when it can).  Such an
+      entry is listed anyway, with every flag False: a caller that archives
+      must fail on it, never skip it. }
+    Error: string;
   end;
   TDirEntries = array of TDirEntry;
 
@@ -219,6 +223,11 @@ procedure InitPlatformText;
   the console codepage and no WriteConsoleW: call before writing from code
   that may run there.  Nothing to do on Unix. }
 procedure ThreadTextSetup;
+{ Call once, after InitPlatformText: a standard output that is full or closed
+  becomes an error line and exit code 1 instead of an EInOutError, and on Unix
+  a closed standard descriptor is kept from being reused by a file the
+  program opens. }
+procedure GuardStdStreams;
 function SysArgCount: Integer;
 function SysArgStr(i: Integer): string;
 function EnvStr(const name: string): string;
@@ -258,6 +267,13 @@ function setxattr(path, name: PChar; value: Pointer; size: csize_t;
 
 const
   TEMP_MAX_AGE_SECONDS = 3600;
+  {$ifdef linux}
+  ESysENOTSUP_ = 95;
+  {$else}
+  {$ifdef UNIX}
+  ESysENOTSUP_ = 45;
+  {$endif}
+  {$endif}
   {$ifdef linux}
   O_CLOEXEC_ = $80000;
   {$else}
@@ -1461,14 +1477,14 @@ begin
   Result := False;
   errMsg := '';
   p := path;
-  while (Length(p) > 1) and (p[Length(p)] in ['/', '\']) do
+  while (Length(p) > 1) and (p[Length(p)] in PathSeparators) do
     Delete(p, Length(p), 1);
   if (p = '') or (p = '.') then
   begin
     Result := True;
     Exit;
   end;
-  if (p = '/') or (p = '\') then
+  if (Length(p) = 1) and (p[1] in PathSeparators) then
   begin
     if EntryIsDirectory(p) then
     begin
@@ -1666,14 +1682,18 @@ begin
 end;
 
 {$ifdef UNIX}
+{ readdir rather than FindFirst: names are taken as the bytes the filesystem
+  holds, and both a failed read and a failed stat are reported. }
 function ListDirectory(const dir: string; out entries: TDirEntries;
   out errMsg: string): Boolean;
 var
-  sr: TSearchRec;
-  mask, full, name: string;
+  d: pDir;
+  ent: pDirent;
+  full, name: string;
   st: Stat;
   e: TDirEntry;
-  cnt, probe: Integer;
+  cnt: Integer;
+  err: cint;
 begin
   Result := False;
   entries := nil;
@@ -1683,41 +1703,52 @@ begin
     errMsg := 'empty directory name';
     Exit;
   end;
-  mask := JoinPath(dir, '*');
-  { 0x400 is faSymLink: it makes FPC use lstat so dangling symlinks are
-    enumerated instead of being silently dropped by the follow-link probe. }
-  if FindFirst(mask, faAnyFile or $400, sr) <> 0 then
+  d := fpOpenDir(PChar(dir));
+  if d = nil then
   begin
-    { An empty directory makes FindFirst report no match; distinguish it
-      from a directory we cannot open. }
-    probe := fpOpen(PChar(dir), O_RDONLY or O_CLOEXEC_, 0);
-    if probe >= 0 then
-    begin
-      fpClose(probe);
-      Result := True;
-      Exit;
-    end;
-    errMsg := 'cannot open directory: ' + dir;
+    errMsg := 'cannot open directory: ' + SysErrorMessage(fpgeterrno);
     Exit;
   end;
   cnt := 0;
+  err := 0;
   try
     repeat
-      name := sr.Name;
+      fpseterrno(0);
+      ent := fpReadDir(d^);
+      if ent = nil then
+      begin
+        err := fpgeterrno;
+        Break;
+      end;
+      name := StrPas(PChar(@ent^.d_name[0]));
       if (name = '.') or (name = '..') then Continue;
       full := JoinPath(dir, name);
-      if fpLStat(PChar(full), st) <> 0 then Continue;
       e.Name := name;
-      e.IsSymlink := fpS_ISLNK(st.st_mode);
-      e.IsDir := (not e.IsSymlink) and fpS_ISDIR(st.st_mode);
-      e.IsRegular := (not e.IsSymlink) and fpS_ISREG(st.st_mode);
+      e.IsSymlink := False;
+      e.IsDir := False;
+      e.IsRegular := False;
+      e.Error := '';
+      if fpLStat(PChar(full), st) <> 0 then
+        e.Error := SysErrorMessage(fpgeterrno)
+      else
+      begin
+        e.IsSymlink := fpS_ISLNK(st.st_mode);
+        e.IsDir := (not e.IsSymlink) and fpS_ISDIR(st.st_mode);
+        e.IsRegular := (not e.IsSymlink) and fpS_ISREG(st.st_mode);
+      end;
       if cnt >= Length(entries) then
-        SetLength(entries, cnt + 16);
+        SetLength(entries, cnt * 2 + 16);
       entries[cnt] := e;
       Inc(cnt);
-    until FindNext(sr) <> 0;
+    until False;
   finally
-    FindClose(sr);
+    fpCloseDir(d^);
+  end;
+  if err <> 0 then
+  begin
+    entries := nil;
+    errMsg := 'cannot read directory: ' + SysErrorMessage(err);
+    Exit;
   end;
   SetLength(entries, cnt);
   Result := True;
@@ -1735,6 +1766,7 @@ var
   e: TDirEntry;
   cnt: Integer;
   attrs: DWORD;
+  code: DWORD;
 begin
   Result := False;
   entries := nil;
@@ -1748,32 +1780,61 @@ begin
   hFind := FindFirstFileW(PWideChar(mask), wfd);
   if hFind = INVALID_HANDLE_VALUE then
   begin
-    if EntryIsDirectory(dir) then
+    { only "no match" means an empty directory (the root of an empty drive);
+      access denied and the rest are errors }
+    code := GetLastError;
+    if (code = ERROR_FILE_NOT_FOUND) and EntryIsDirectory(dir) then
     begin
       Result := True;
       Exit;
     end;
-    errMsg := 'cannot open directory: ' + dir;
+    errMsg := 'cannot open directory: ' + SysErrorMessage(code);
     Exit;
   end;
   cnt := 0;
+  code := ERROR_SUCCESS;
   try
     repeat
       name := WideZToUtf8(PWideChar(@wfd.cFileName[0]));
-      if (name = '.') or (name = '..') then Continue;
-      attrs := wfd.dwFileAttributes;
-      e.Name := name;
-      e.IsSymlink := (attrs and FILE_ATTRIBUTE_REPARSE_POINT) <> 0;
-      e.IsDir := ((attrs and FILE_ATTRIBUTE_DIRECTORY) <> 0) and not e.IsSymlink;
-      e.IsRegular := (not e.IsSymlink) and (not e.IsDir) and
-        ((attrs and (FILE_ATTRIBUTE_DEVICE or FILE_ATTRIBUTE_REPARSE_POINT)) = 0);
-      if cnt >= Length(entries) then
-        SetLength(entries, cnt + 16);
-      entries[cnt] := e;
-      Inc(cnt);
-    until not FindNextFileW(hFind, wfd);
+      if (name <> '.') and (name <> '..') then
+      begin
+        attrs := wfd.dwFileAttributes;
+        e.Name := name;
+        e.IsSymlink := (attrs and FILE_ATTRIBUTE_REPARSE_POINT) <> 0;
+        e.IsDir := ((attrs and FILE_ATTRIBUTE_DIRECTORY) <> 0) and not e.IsSymlink;
+        e.IsRegular := (not e.IsSymlink) and (not e.IsDir) and
+          ((attrs and (FILE_ATTRIBUTE_DEVICE or FILE_ATTRIBUTE_REPARSE_POINT)) = 0);
+        e.Error := '';
+        { a reparse point that is no link (cloud placeholder, deduplicated
+          file, ...) holds data this program cannot archive }
+        if e.IsSymlink and (wfd.dwReserved0 <> IO_REPARSE_TAG_SYMLINK) and
+           (wfd.dwReserved0 <> IO_REPARSE_TAG_MOUNT_POINT_) then
+          e.Error := 'unsupported reparse point';
+        { Win32 drops a trailing dot or space, so the path would open another file }
+        if (name <> '') and (name[Length(name)] in ['.', ' ']) then
+          e.Error := 'name ends with a dot or a space';
+        if e.Error <> '' then
+        begin
+          e.IsSymlink := False;
+          e.IsDir := False;
+          e.IsRegular := False;
+        end;
+        if cnt >= Length(entries) then
+          SetLength(entries, cnt * 2 + 16);
+        entries[cnt] := e;
+        Inc(cnt);
+      end;
+      code := ERROR_SUCCESS;
+      if not FindNextFileW(hFind, wfd) then code := GetLastError;
+    until code <> ERROR_SUCCESS;
   finally
     Windows.FindClose(hFind);
+  end;
+  if code <> ERROR_NO_MORE_FILES then
+  begin
+    entries := nil;
+    errMsg := 'cannot read directory: ' + SysErrorMessage(code);
+    Exit;
   end;
   SetLength(entries, cnt);
   Result := True;
@@ -1983,6 +2044,7 @@ var
   listPos, start, len, idx: SizeInt;
   name: string;
   vlen, r: PtrInt;
+  err: cint;
 begin
   Result := False;
   attrs := nil;
@@ -1993,9 +2055,18 @@ begin
     Exit;
   end;
   sz := listxattr(PChar(path), nil, 0);
-  if sz <= 0 then
+  if sz < 0 then
   begin
-    Result := True; { no attributes or unsupported filesystem }
+    err := fpgetCerrno;
+    if (err = ESysENOTSUP_) or (err = ESysENOSYS) then
+      Result := True { the filesystem has no attributes }
+    else
+      errMsg := 'cannot list them: ' + SysErrorMessage(err);
+    Exit;
+  end;
+  if sz = 0 then
+  begin
+    Result := True;
     Exit;
   end;
   if sz > 1048576 then
@@ -2007,7 +2078,7 @@ begin
   got := listxattr(PChar(path), PChar(listBuf), csize_t(sz));
   if got < 0 then
   begin
-    Result := True; { unsupported / permission denied: store nothing }
+    errMsg := 'cannot list them: ' + SysErrorMessage(fpgetCerrno);
     Exit;
   end;
   if got > sz then got := sz;
@@ -2032,7 +2103,11 @@ begin
       Exit;
     end;
     vlen := getxattr(PChar(path), PChar(name), nil, 0);
-    if vlen < 0 then Continue;
+    if vlen < 0 then
+    begin
+      errMsg := 'cannot read ' + name + ': ' + SysErrorMessage(fpgetCerrno);
+      Exit;
+    end;
     if QWord(vlen) > QWord(METADATA_MAX_XATTR_VALUE) then
     begin
       errMsg := 'extended attribute value is too large';
@@ -2049,8 +2124,8 @@ begin
         @attrs[idx].Value[1], csize_t(vlen));
       if r < 0 then
       begin
-        SetLength(attrs, idx);
-        Continue;
+        errMsg := 'cannot read ' + name + ': ' + SysErrorMessage(fpgetCerrno);
+        Exit;
       end;
       if r > vlen then r := vlen;
       if r <> vlen then SetLength(attrs[idx].Value, SizeInt(r));
@@ -3441,6 +3516,90 @@ end;
 {$endif}
 
 
+type
+  TTextFunc = procedure(var t: TextRec);
+
+var
+  GOutWrite, GOutFlush, GErrWrite, GErrFlush: CodePointer;
+  GOutFailed: Boolean = False;
+  GErrFailed: Boolean = False;
+
+{ Runs the RTL's own write and, if it failed, drops the text and remembers
+  it: InOutRes must not stay set, or the statement would raise. }
+procedure Guarded(func: CodePointer; var t: TextRec; var failed: Boolean);
+begin
+  {$push}{$I-}
+  TTextFunc(func)(t);
+  if IOResult <> 0 then
+  begin
+    failed := True;
+    t.BufPos := 0;
+  end;
+  {$pop}
+end;
+
+procedure OutWriteGuard(var t: TextRec);
+begin
+  Guarded(GOutWrite, t, GOutFailed);
+end;
+
+procedure OutFlushGuard(var t: TextRec);
+begin
+  Guarded(GOutFlush, t, GOutFailed);
+end;
+
+procedure ErrWriteGuard(var t: TextRec);
+begin
+  Guarded(GErrWrite, t, GErrFailed);
+end;
+
+procedure ErrFlushGuard(var t: TextRec);
+begin
+  Guarded(GErrFlush, t, GErrFailed);
+end;
+
+procedure ReportStdStreams;
+begin
+  { a redirected stream may still hold its text }
+  if TextRec(Output).BufPos > 0 then
+    TTextFunc(TextRec(Output).InOutFunc)(TextRec(Output));
+  if GOutFailed then
+  begin
+    WriteLn(StdErr, 'ERROR: cannot write to standard output');
+    Flush(StdErr);
+  end;
+  if (GOutFailed or GErrFailed) and (ExitCode = 0) then
+    ExitCode := EXIT_FILE_ERROR;
+end;
+
+procedure GuardStdStreams;
+{$ifdef UNIX}
+var
+  fd: cint;
+{$endif}
+begin
+  {$ifdef UNIX}
+  { open takes the lowest free number, which is the missing one; the wrong
+    access mode makes every later use fail as it would have }
+  for fd := 0 to 2 do
+    if fpFcntl(fd, F_GETFD) < 0 then
+      if fd = 0 then
+        fpOpen('/dev/null', O_WRONLY)
+      else
+        fpOpen('/dev/null', O_RDONLY);
+  {$endif}
+  GOutWrite := TextRec(Output).InOutFunc;
+  GOutFlush := TextRec(Output).FlushFunc;
+  GErrWrite := TextRec(StdErr).InOutFunc;
+  GErrFlush := TextRec(StdErr).FlushFunc;
+  if GOutWrite <> nil then TextRec(Output).InOutFunc := @OutWriteGuard;
+  if GOutFlush <> nil then TextRec(Output).FlushFunc := @OutFlushGuard;
+  if GErrWrite <> nil then TextRec(StdErr).InOutFunc := @ErrWriteGuard;
+  if GErrFlush <> nil then TextRec(StdErr).FlushFunc := @ErrFlushGuard;
+  AddExitProc(@ReportStdStreams);
+end;
+
 finalization
   CleanupAllTemps;
+
 end.

@@ -20,12 +20,39 @@ uses
   {$ifdef UNIX} cthreads, {$endif}
   SysUtils, loly_defs, loly_util, loly_cli, loly_commands, loly_sys, loly_compat;
 
+{$ifdef LINUX}
+{ glibc hands a freed block of a few MiB straight back to the kernel, so each
+  stream of a folder would fault its whole codec state (tens of MiB) in again.
+  Serving those blocks from the heap and keeping that much slack at its top
+  lets the next stream reuse the pages. }
+function mallopt(param, value: LongInt): LongInt; cdecl; external 'c';
+
+procedure KeepCodecMemory;
+const
+  M_TOP_PAD = -2;
+  M_MMAP_THRESHOLD = -3;
+begin
+  mallopt(M_TOP_PAD, 32 * 1024 * 1024);
+  { the per-stream blocks are a few MiB; dictionaries stay mapped apart }
+  mallopt(M_MMAP_THRESHOLD, 8 * 1024 * 1024);
+end;
+{$endif}
+
 var
   opts: TOptions;
   code: Integer;
   argv0: string;
 begin
+  {$ifdef LINUX}
+  KeepCodecMemory;
+  {$endif}
+  {$ifdef UNIX}
+  { the RTL takes '\' for a separator on Unix too, which cuts a name such as
+    "a\b" in ExtractFileDir, DirectoryExists, ExpandFileName and friends }
+  AllowDirectorySeparators := ['/'];
+  {$endif}
   InitPlatformText;
+  GuardStdStreams;
   code := EXIT_OK;
   try
     argv0 := RawArgv0;

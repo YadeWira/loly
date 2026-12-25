@@ -67,8 +67,11 @@ function AOutputName(const filename: string): string;
 function ContainerOutputName(const input: string): string;
 function TrimTrailingSeparators(const s: string): string;
 
-{ Path helpers (byte semantics on Unix; '/' and '\' both accepted as
-  separators for portability with names coming from other tools). }
+{ Path helpers.  The separators are '/' and, on Windows, '\': on Unix a
+  backslash is an ordinary byte of a name. }
+const
+  PathSeparators = [{$ifdef WINDOWS}'\', {$endif}'/'];
+
 function EndsWithSeparator(const s: string): Boolean;
 function JoinPath(const dir, name: string): string;
 function BaseNameOf(const path: string): string;
@@ -316,7 +319,7 @@ end;
 function TrimTrailingSeparators(const s: string): string;
 begin
   Result := s;
-  while (Length(Result) > 1) and (Result[Length(Result)] in ['/', '\']) do
+  while (Length(Result) > 1) and (Result[Length(Result)] in PathSeparators) do
     Delete(Result, Length(Result), 1);
 end;
 
@@ -332,10 +335,10 @@ begin
   s := TrimTrailingSeparators(input);
   base := BaseNameOf(s);
   if (base = '') or (base = '.') or (base = '..') or
-     ((Length(s) = 1) and (s[1] in ['/', '\'])) then
+     ((Length(s) = 1) and (s[1] in PathSeparators)) then
   begin
     expanded := ExpandFileName(input);
-    while (Length(expanded) > 1) and (expanded[Length(expanded)] in ['/', '\']) do
+    while (Length(expanded) > 1) and (expanded[Length(expanded)] in PathSeparators) do
       Delete(expanded, Length(expanded), 1);
     base := BaseNameOf(expanded);
     if (base = '') or (base = '.') or (base = '..') then
@@ -346,7 +349,7 @@ end;
 
 function EndsWithSeparator(const s: string): Boolean;
 begin
-  Result := (s <> '') and (s[Length(s)] in ['/', '\']);
+  Result := (s <> '') and (s[Length(s)] in PathSeparators);
 end;
 
 function JoinPath(const dir, name: string): string;
@@ -368,7 +371,7 @@ var
 begin
   Result := path;
   for i := Length(path) downto 1 do
-    if path[i] in ['/', '\'] then
+    if path[i] in PathSeparators then
     begin
       Result := Copy(path, i + 1, MaxInt);
       Exit;

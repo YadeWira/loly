@@ -3751,6 +3751,11 @@ var
       else
         rel := relDir + '/' + de.Name;
       if IsExcluded(rel) then Continue;
+      if de.Error <> '' then
+      begin
+        failMsg := 'cannot archive "' + JoinPath(input, rel) + '": ' + de.Error;
+        Exit;
+      end;
       if de.IsSymlink then
       begin
         if metadataActive and
@@ -3761,9 +3766,8 @@ var
           target := '';
           if not EntryReadLink(fullPath, target, err2) then
           begin
-            WarnFile(input, 'skipping symlink "' + rel + '": ' + err2);
-            Inc(state.Counts.Warnings);
-            Continue;
+            failMsg := 'cannot archive "' + fullPath + '": ' + err2;
+            Exit;
           end;
           if not ValidateSymlinkTarget(rel, target, err2) then
           begin

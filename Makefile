@@ -516,6 +516,7 @@ check: all examples $(LIB_ARCHIVE) $(LIB_DEC_ARCHIVE) $(SHA_KAT_BIN) $(MT_TEST_B
 	tests/cli/container_smoke.sh
 	tests/cli/solid_smoke.sh
 	tests/cli/srep_smoke.sh
+	tests/cli/input_smoke.sh
 	tests/api_smoke.sh
 	tests/regress/run.sh $(BUILD)/loly
 
