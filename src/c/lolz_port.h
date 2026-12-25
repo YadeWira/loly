@@ -55,6 +55,10 @@ typedef struct lolz_thread_start {
     void *arg;
 } lolz_thread_start;
 
+/* On i386 the host may call us with a 4-byte aligned stack only. */
+#if defined(__GNUC__) && defined(__i386__)
+__attribute__((force_align_arg_pointer))
+#endif
 static inline unsigned __stdcall lolz_thread_entry(void *p)
 {
     lolz_thread_start *s = (lolz_thread_start *)p;
@@ -65,8 +69,9 @@ static inline unsigned __stdcall lolz_thread_entry(void *p)
     return 0u;
 }
 
-static inline int lolz_thread_create(lolz_thread *t, void *(*fn)(void *),
-                                     void *arg)
+static inline int lolz_thread_create_sized(lolz_thread *t,
+                                           void *(*fn)(void *), void *arg,
+                                           unsigned stack)
 {
     lolz_thread_start *s;
     uintptr_t h;
@@ -76,10 +81,8 @@ static inline int lolz_thread_create(lolz_thread *t, void *(*fn)(void *),
     }
     s->fn = fn;
     s->arg = arg;
-    /* 8 MiB reserved whatever the host's default is: the encoder has frames
-     * above 1 MiB.  0x10000: STACK_SIZE_PARAM_IS_A_RESERVATION (XP). */
-    h = _beginthreadex(NULL, 8u * 1024u * 1024u, lolz_thread_entry, s,
-                       0x00010000u, NULL);
+    /* 0x10000: STACK_SIZE_PARAM_IS_A_RESERVATION (XP). */
+    h = _beginthreadex(NULL, stack, lolz_thread_entry, s, 0x00010000u, NULL);
     if (h == 0u) {
         free(s);
         return 0;
@@ -110,6 +113,32 @@ static inline uint64_t lolz_mono_us(void)
     f = (uint64_t)freq.QuadPart;
     c = (uint64_t)cnt.QuadPart;
     return (c / f) * 1000000u + ((c % f) * 1000000u) / f;
+}
+
+/* Auto-reset event for a single waiting thread: a set that comes before the
+   wait is kept, so no wakeup is lost. */
+typedef HANDLE lolz_event;
+
+static inline int lolz_event_init(lolz_event *e)
+{
+    *e = CreateEventA(NULL, FALSE, FALSE, NULL);
+    return *e != NULL;
+}
+
+static inline void lolz_event_destroy(lolz_event *e)
+{
+    (void)CloseHandle(*e);
+}
+
+static inline void lolz_event_set(lolz_event *e)
+{
+    (void)SetEvent(*e);
+}
+
+/* Wait for a set, at most ms milliseconds (0: no limit). */
+static inline void lolz_event_wait(lolz_event *e, uint32_t ms)
+{
+    (void)WaitForSingleObject(*e, ms != 0u ? (DWORD)ms : INFINITE);
 }
 
 /* Wait up to ms milliseconds, returning early when the thread ends. */
@@ -175,11 +204,11 @@ static inline void lolz_mutex_unlock(lolz_mutex *m)
     (void)pthread_mutex_unlock(m);
 }
 
-/* Workers get an 8 MiB stack (the macOS default for secondary threads is
- * 512 KiB) and start with every signal blocked, so the host program's signal
+/* Workers start with every signal blocked, so the host program's signal
  * handlers only ever run on its own threads. */
-static inline int lolz_thread_create(lolz_thread *t, void *(*fn)(void *),
-                                     void *arg)
+static inline int lolz_thread_create_sized(lolz_thread *t,
+                                           void *(*fn)(void *), void *arg,
+                                           unsigned stack)
 {
     pthread_attr_t attr;
     sigset_t all;
@@ -189,7 +218,7 @@ static inline int lolz_thread_create(lolz_thread *t, void *(*fn)(void *),
     int rc;
     have_attr = pthread_attr_init(&attr) == 0;
     if (have_attr) {
-        (void)pthread_attr_setstacksize(&attr, (size_t)8u * 1024u * 1024u);
+        (void)pthread_attr_setstacksize(&attr, (size_t)stack);
     }
     (void)sigfillset(&all);
     masked = pthread_sigmask(SIG_SETMASK, &all, &old) == 0;
@@ -206,6 +235,95 @@ static inline int lolz_thread_create(lolz_thread *t, void *(*fn)(void *),
 static inline int lolz_thread_join(lolz_thread t)
 {
     return pthread_join(t, NULL) == 0;
+}
+
+/* Auto-reset event for a single waiting thread: a set that comes before the
+   wait is kept, so no wakeup is lost. */
+typedef struct lolz_event {
+    pthread_mutex_t m;
+    pthread_cond_t c;
+    int set;
+} lolz_event;
+
+static inline int lolz_event_init(lolz_event *e)
+{
+    int rc;
+    e->set = 0;
+    if (pthread_mutex_init(&e->m, NULL) != 0) {
+        return 0;
+    }
+#if defined(__APPLE__)
+    rc = pthread_cond_init(&e->c, NULL);
+#else
+    {
+        /* timed waits must not follow changes of the wall clock */
+        pthread_condattr_t a;
+        rc = pthread_condattr_init(&a);
+        if (rc == 0) {
+            rc = pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+            if (rc == 0) {
+                rc = pthread_cond_init(&e->c, &a);
+            }
+            (void)pthread_condattr_destroy(&a);
+        }
+    }
+#endif
+    if (rc != 0) {
+        (void)pthread_mutex_destroy(&e->m);
+        return 0;
+    }
+    return 1;
+}
+
+static inline void lolz_event_destroy(lolz_event *e)
+{
+    (void)pthread_cond_destroy(&e->c);
+    (void)pthread_mutex_destroy(&e->m);
+}
+
+static inline void lolz_event_set(lolz_event *e)
+{
+    (void)pthread_mutex_lock(&e->m);
+    e->set = 1;
+    (void)pthread_cond_signal(&e->c);
+    (void)pthread_mutex_unlock(&e->m);
+}
+
+/* Wait for a set, at most ms milliseconds (0: no limit). */
+static inline void lolz_event_wait(lolz_event *e, uint32_t ms)
+{
+    struct timespec ts;
+    int rc = 0;
+    ts.tv_sec = 0;
+    ts.tv_nsec = 0;
+    if (ms != 0u) {
+#if defined(__APPLE__)
+        ts.tv_sec = (time_t)(ms / 1000u);
+        ts.tv_nsec = (long)(ms % 1000u) * 1000000L;
+#else
+        (void)clock_gettime(CLOCK_MONOTONIC, &ts);
+        ts.tv_sec += (time_t)(ms / 1000u);
+        ts.tv_nsec += (long)(ms % 1000u) * 1000000L;
+        if (ts.tv_nsec >= 1000000000L) {
+            ts.tv_sec++;
+            ts.tv_nsec -= 1000000000L;
+        }
+#endif
+    }
+    (void)pthread_mutex_lock(&e->m);
+    while (!e->set && rc == 0) {
+        if (ms == 0u) {
+            rc = pthread_cond_wait(&e->c, &e->m);
+        } else {
+#if defined(__APPLE__)
+            rc = pthread_cond_timedwait_relative_np(&e->c, &e->m, &ts);
+#else
+            rc = pthread_cond_timedwait(&e->c, &e->m, &ts);
+#endif
+        }
+    }
+    e->set = 0;
+    (void)pthread_mutex_unlock(&e->m);
 }
 
 static inline void lolz_thread_pause(lolz_thread t, uint32_t us)
@@ -268,5 +386,13 @@ static inline int lolz_num_cpus(void)
 }
 
 #endif /* _WIN32 */
+
+/* 8 MiB reserved whatever the host's default is (the macOS default for
+ * secondary threads is 512 KiB): the encoder has frames above 1 MiB. */
+static inline int lolz_thread_create(lolz_thread *t, void *(*fn)(void *),
+                                     void *arg)
+{
+    return lolz_thread_create_sized(t, fn, arg, 8u * 1024u * 1024u);
+}
 
 #endif /* LOLZ_PORT_H */

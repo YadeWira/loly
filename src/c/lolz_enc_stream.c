@@ -923,6 +923,9 @@ static int encode_one_chunk(enc_buf *rec, lolz_enc_state *st,
             return fail_buf(c, rec, "record allocation failed");
         }
         (void)enc_write_ring_bytes(st, sdata, clen);
+        if (st->ring.oom) {
+            return lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+        }
         /* raw bytes are all recorded, whatever the trials skipped */
         lolz_enc_msnap_restore_rolz(m, msnap);
         if (rs != NULL) {

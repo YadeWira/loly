@@ -51,6 +51,7 @@ Decisions (Wira, 2026-12-20):
   with `--threads=1`), parallel candidate passes; stream formats unchanged.
 - 0.8.0 (2026-12-24): encoder ratio tuning (raw/image/audio), opt-in solid containers (`a --solid`, container version 4) and
   `x --include/--exclude`; raw streams and default containers unchanged.
+- 0.8.3 (2026-12-25): multithreaded decoding of multi-stream files (`x`, `t`, verification).
 - Future ideas/backlog (after 0.8.0): see `docs/ROADMAP.md` (encoder/decoder tuning, CLS Windows/VM matrix, verification follow-ups, optional
   non-v22c4b extensions).
 - File extension policy (Wira, 2026-12-21): loly's default compressed-output extension

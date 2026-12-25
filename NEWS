@@ -1,6 +1,24 @@
 loly NEWS
 =========
 
+0.8.3 (2026-12-25) — multithreaded decoding
+-------------------------------------------
+
+* Changed: `x`, `t`, the verification of `a` and `compat unpack` decode the
+  streams of a multi-stream file on several threads, several times faster on
+  large files made at levels 1-3 or with `-th`.  `--threads=N` limits them;
+  without it, one per CPU (it was 1 for x and t).  `--threads=1` decodes as
+  before.  Files with one stream are not affected, and `a` itself gets little
+  faster, because verification is a small part of it.  Output, messages and
+  exit codes are unchanged; more memory is used (see docs/CLI.md).  Under a
+  tight memory limit (`ulimit -v` or `-d`) decoding stays on one thread.
+* Changed: in the library, `loly_dec_options_t.threads` is honoured; 0 (the
+  value the header already described as auto) now starts worker threads.
+  Callbacks stay on the calling thread.
+* Fixed: when a dictionary page could not be allocated, the codec carried on
+  and could produce wrong output without an error (raw streams carry no
+  checksum).  It now fails with "out of memory".
+
 0.8.2 (2026-12-24) — much faster filtered containers, OSREP 0.1.3
 -----------------------------------------------------------------
 

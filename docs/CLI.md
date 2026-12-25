@@ -375,7 +375,7 @@ modern CLI (they belong to the legacy compatibility layer).
 | `-D DIR`, `--output-dir=DIR` | a, x | output directory (not `-`) |
 | `-` | a, x, t, info, list, bench | input path meaning stdin (spooled; no mixing with files; single occurrence) |
 | `-f`, `--force` | a, x | replace an existing output (see rules above) |
-| `-th N`, `--threads=N` | a, x, t, bench | worker threads: 0 (auto) or 1..256. Default for `a`: **auto** at levels 1-3, **one stream** at levels 4-5 (it was 1 at every level in 0.5.x); default for `x`/`t`: 1 |
+| `-th N`, `--threads=N` | a, x, t, bench | worker threads: 0 (auto) or 1..256. Default for `a`: **auto** at levels 1-3, **one stream** at levels 4-5 (it was 1 at every level in 0.5.x); default for decoding (`x`, `t`, the verification of `a`, `bench`): **auto** (it was 1 up to 0.8.2). See [Threads when decoding](#threads-when-decoding) |
 | `--max-output=SIZE` | x, t | cap decoded output; binary K/M/G suffix (`0` = no limit); checked by the decoder both against declared sizes and bytes emitted. Without it, `x` is limited by the destination's free space and `t`/stdout are unlimited (see Decoder options) |
 | `--no-verify` | a | skip decoding the encoded temp stream and byte-comparing it with the input before publishing |
 | `--no-sync` | a, x | skip `fsync` of the temporary and the destination directory before/after publishing (faster, less durable) |
@@ -612,6 +612,35 @@ of the `auto` parser run on separate CPUs; the output is the same as with
 keeps its default of 1. With `--osrep` the same switch sets the OSREP
 encoder's threads (without it: one per CPU up to 8, at any level; the output
 does not depend on it; see [SREP.md](SREP.md)).
+
+### Threads when decoding
+
+A stream made with several threads holds that many independent streams
+(`info` shows `threads`), and `x`, `t`, the verification of `a`, `bench` and
+`compat unpack` decode them on one thread each.
+
+- `--threads=N` lets at most `N` of them decode at the same time, never more
+  than one per CPU; the calling thread also works (it reads, writes and hashes).
+  Without `--threads`, or with 0: one per CPU.
+- `--threads=1` decodes on the calling thread alone, as 0.8.2 and older did.
+- Only files with two or more streams gain (at most 16). One-stream files do
+  not: levels 4-5 without `-th`, most `--solid` blocks, inputs under 16 MiB,
+  `compat pack` without `-mt`, `--lmode=1` streams, and containers of many
+  small files (each entry is decoded by itself, one after the other).
+- The slowest stream sets the time, so 8 streams give less than 8 times the
+  speed. A container's SHA-256 check still runs on one thread.
+- The verification is a small part of the time of `a`, so it gains little.
+- Output, error messages and exit codes are those of `--threads=1`. After an
+  error, what `-o -` had already written to stdout may differ in length.
+- Memory on top of what one thread uses: output buffers of up to one block per
+  stream, never more in total than RAM/8 or 512 MiB (256 MiB on 32-bit builds,
+  32 MiB there when the streams already need much address space), and for split
+  volumes up to 1/8 of that in copies of records read ahead, plus one record.
+  Smaller buffers only mean less speed. If memory runs out, try `--threads=1`.
+- Under a memory limit (`ulimit -v` or `-d`, not Windows) the calling thread
+  decodes alone, also with `--threads=N`, unless the limit leaves room for the
+  worst case: per stream its dictionary plus 192 MiB, and the buffers. So a
+  limit that is enough for `--threads=1` stays enough.
 
 Since 0.5.0 the optimal parser emits class 0 (one-byte rep0) tokens. With
 detection on, levels 4 and 5 also try class 0 whole chunks and a segmented
@@ -970,9 +999,10 @@ naming convention.
   `-Bufsize=1m`, `-transfer_WriteBufSize=256k` or `-Bufsize512k` override
   the INI and are accepted case-insensitively (an improvement over the
   original's case-sensitive CLI key match; capital `S` spelling works).
-  File-mode decoding currently has no ldmf temp spill or explicit decoder
-  thread-count mapping in the codec, so the runtime-only keys are validated
-  and reported but do not alter codec behaviour; `--max-output` defaults to
+  File-mode decoding has no ldmf temp spill and takes its thread count from
+  `--threads` (see [Threads when decoding](#threads-when-decoding)), not from
+  the legacy runtime-only keys, which are validated and reported but do not
+  alter codec behaviour; `--max-output` defaults to
   `0` (no 256 MiB cap, matching the original decoder).
 - **Compat extension options** (before/among legacy tokens, before `--`):
   `--mode=pack|unpack|cls` (or subcommand `pack`/`unpack`/`cls`),

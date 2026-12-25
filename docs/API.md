@@ -29,7 +29,7 @@ build matrix in `docs/PLATFORMS.md`.
   `loly_dec.h`). The FreePascal mirror is `LOLY_ABI_VERSION = 2` in
   `src/fpc/loly_capi.pas`.
 - **Codec version string**: `loly_codec_version()` returns a static string
-  (`"0.8.2"` for this tree); `loly_codec_capabilities()` returns a bitmask of
+  (`"0.8.3"` for this tree); `loly_codec_capabilities()` returns a bitmask of
   `LOLY_CAP_DECODE | LOLY_CAP_ENCODE | LOLY_CAP_INSPECT` (`7` in the full
   library, `5` in decoder-only builds). Stream format version is 22 (lolz
   v22c4b). The C API covers raw v22c4b streams only; `.llyc` containers
@@ -228,9 +228,22 @@ loly_status_t loly_decode(const loly_input_t *input,
 Options (`loly_dec_options_t`): `struct_size`, `flags` (`LOLY_DEC_F_NONE` or
 `LOLY_DEC_F_TEST_ONLY`), `max_output` (hard cap in bytes, 0 = unlimited),
 `block_size_hint` (0 = take from stream header; currently reserved/ignored by
-the decoder), `progress`/`progress_user`, `threads` (0 = auto; accepted for
-forward compatibility; the current decoder decodes on the calling thread),
-`reserved[3]` (must be 0).
+the decoder), `progress`/`progress_user`, `threads` (0 = auto: one per CPU;
+1 = decode on the calling thread alone; see below), `reserved[3]` (must be 0).
+
+A file with several streams (`mtt0`, `info.threads` of 2 or more) is decoded on
+one worker thread per stream, at most `threads` of them (and at most one per
+CPU) running at a time. `sink->write`, `progress` and `read_fn` still run only
+on the calling thread, output order is unchanged, and status and message are
+those of `threads = 1`; after a failure the amount already delivered to the
+sink (and `stats.output_bytes`) may differ. The serial path is used for one
+stream, `mtt1`, one CPU, when the workers cannot be set up, or (POSIX) under a
+finite `RLIMIT_AS` or `RLIMIT_DATA` with less room left than the worst case:
+per stream its dictionary plus 192 MiB, and the buffers. Extra memory:
+output buffers of at most one block per stream and RAM/8 or 512 MiB in total
+(256 or 32 MiB on 32-bit), and with `loly_decode_stream` up to 1/8 of that in
+records read ahead, plus one record. Workers use 1 MiB stacks and block all
+signals. Build with `-DLOLY_NO_THREADS` (on `lolz_dec_mt.c`) to remove them.
 
 Contract: validates arguments (`LOLY_ERR_USAGE`); checks `max_output` both
 against stream-declared sizes and cumulatively against bytes actually
@@ -412,11 +425,11 @@ honours cancellation.
 - Do not share the same mutable sink state, error/stats struct, or callback
   user data across concurrent calls without your own locking (the library
   does not lock caller structs).
-- Internally the encoder can spawn worker threads according to
+- Internally the encoder and the decoder can spawn worker threads according to
   `options->threads`/effective stream count (capped at 16 by the header `mt`
-  field); `lolz_port.h` maps this to POSIX pthreads or Win32 threads. The
-  decoder currently runs on the calling thread even if `options->threads` is
-  nonzero.
+  field); `lolz_port.h` maps this to POSIX pthreads or Win32 threads. Pass
+  `threads = 1` to keep a call on the calling thread. On a libc older than
+  glibc 2.34 link with `-lpthread`, for the decoder-only archive too.
 - Callbacks may be invoked from those encoder workers (serialized through an
   internal mutex) as described above.
 
@@ -461,7 +474,7 @@ Decoder-only builds compile only the decoder modules plus `loly_dec_only.c`:
   `LOLY_ERR_NOT_IMPLEMENTED` (`4`) with message
   `encoder is not available in this decoder-only build`; it never emits bytes.
 - Build the decoder-only library with `make lib-linux-x64-decoder`
-  (`build/lib-linux-x64-decoder/libloly.a`, PIC, no encoder/thread code); the
+  (`build/lib-linux-x64-decoder/libloly.a`, PIC, no encoder code); the
   CLI decoder-only targets (`linux-x64-decoder`, `windows-x64-decoder`,
   `linux-x86`, `windows-x86`) use the same define `-DLOLY_DECODER_ONLY` / FPC
   `-dLOLY_DECODER_ONLY` and are documented in `docs/PLATFORMS.md`. Consumers
@@ -563,8 +576,7 @@ end;
   `docs/SREP.md`) and are not exposed as library entry points.
 - No shared library/versioned `.so`/`.dll` build or package/install rules are
   provided; build the static archive with `make lib` and link it directly.
-- `loly_decode` accepts `threads` for forward compatibility but currently
-  decodes single-threaded; `block_size_hint` is reserved; `stats.blocks` for
+- `block_size_hint` is reserved; `stats.blocks` for
   decode and `stats.peak_memory_bytes` are currently 0; `error->code` is 0.
 - Progress callback cadence is implementation-defined and may be called from
   encoder worker threads (serialized); it is not a real-time guarantee.

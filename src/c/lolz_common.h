@@ -138,6 +138,10 @@ typedef struct lolz_ring {
     uint64_t size;
     uint8_t **pages;
     size_t npages;
+    /* A page could not be allocated, so bytes written to it are lost and
+       anything decoded from the ring since may be wrong: the codec must
+       stop with an error. */
+    int oom;
 } lolz_ring;
 
 int lolz_ring_init(lolz_ring *r, uint64_t size, lolz_ctx *c);

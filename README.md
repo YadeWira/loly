@@ -13,7 +13,7 @@ a public C/Pascal library.
 📖 **[Documentation is in the wiki](https://github.com/YadeWira/loly/wiki)** — status,
 format notes, benchmarks, compatibility and roadmap.
 
-> **Status: 0.8.2 — work in progress, not finished or guaranteed stable.**
+> **Status: 0.8.3 — work in progress, not finished or guaranteed stable.**
 > Raw `.lly`/`.loly`/`.lolz` v22c4b streams stay unchanged; loly writes `.lly` by default
 > (`.loly` alias) and still reads original `.lolz` streams. Use at your own risk;
 > keep backups and test on copies.
@@ -45,7 +45,8 @@ compresses images, PCM audio, music and executables smaller (same stream format,
 differs from 0.7.0 but older loly and the original unpacker read it). 0.8.1 extracts
 one-file containers as a file and stops `x -f` from replacing a file with a folder. 0.8.2 makes `t`, `x`
 and `a --verify` of --osrep/--srep containers many times faster on large files, encodes
-OSREP on several threads (OSREP 0.1.3) and names the filter on the progress line.
+OSREP on several threads (OSREP 0.1.3) and names the filter on the progress line. 0.8.3 decodes
+multi-stream files on several threads, so `x` and `t` are several times faster on large files.
 
 > **0.6.0: with very repetitive data the output of levels 1-3 can be several times
 > larger** than before, because `loly a` now uses several streams for inputs of 16 MiB or
@@ -55,17 +56,17 @@ Details: [`NEWS`](NEWS).
 
 ## Download
 
-Prebuilt binaries are on the [Releases](https://github.com/YadeWira/loly/releases/tag/v0.8.2)
+Prebuilt binaries are on the [Releases](https://github.com/YadeWira/loly/releases/tag/v0.8.3)
 page (same sources for all targets):
 
 | Platform | Full (encode + decode) | Decoder only (decode + inspect) |
 |---|---|---|
-| Linux x86_64 | `loly-0.8.2-linux-x86_64` | `loly-0.8.2-linux-x86_64-decoder` |
-| Windows x86_64 | `loly-0.8.2-windows-x86_64.exe` | `loly-0.8.2-windows-x86_64-decoder.exe` |
-| Linux x86 (32-bit) | — | `loly-0.8.2-linux-x86-decoder` |
-| Windows x86 (32-bit) | — | `loly-0.8.2-windows-x86-decoder.exe` |
+| Linux x86_64 | `loly-0.8.3-linux-x86_64` | `loly-0.8.3-linux-x86_64-decoder` |
+| Windows x86_64 | `loly-0.8.3-windows-x86_64.exe` | `loly-0.8.3-windows-x86_64-decoder.exe` |
+| Linux x86 (32-bit) | — | `loly-0.8.3-linux-x86-decoder` |
+| Windows x86 (32-bit) | — | `loly-0.8.3-windows-x86-decoder.exe` |
 
-Also on the release: `loly-0.8.2-linux.tar.gz`, `loly-0.8.2-windows.zip` (binaries + docs +
+Also on the release: `loly-0.8.3-linux.tar.gz`, `loly-0.8.3-windows.zip` (binaries + docs +
 OSREP license) and `SHA256SUMS`. The Windows x86 decoder runs on Windows XP since 0.5.1
 (0.5.0 and earlier do not load there). Decoder-only builds also extract `.llyc` containers
 (v1/v2/v3, and v4 solid since the next release), read split volumes and decode embedded OSREP v7/v6; they cleanly refuse
@@ -201,8 +202,10 @@ more are split into independent streams, which costs ratio, much of it on very r
 data (up to 8 times larger output in our tests; `--threads=1` avoids it); levels 1-3 output then depends on the CPU count; more
 memory is used to compress and to decompress such files.
 
-Known 0.5.2 limits (still apply): the decoder is
-still single-threaded; the Windows console may show
+Unreleased: `x`, `t` and the verification of `a` decode the streams of multi-stream
+files on several threads (`--threads=1` as before).
+
+Known 0.5.2 limits (still apply): the Windows console may show
 `?` for characters its code page or font lacks; the automated test suites run on Linux and
 Wine, the real-Windows checks were separate manual runs; real
 `libsrep.so`/`srep.dll` API not runtime-verified (test-only fake libraries loaded; real

@@ -137,6 +137,8 @@ begin
   WriteLn('                         a: default is auto at levels 1-3, one stream at 4-5;');
   WriteLn('                         auto gives each stream at least 8 MiB of input;');
   WriteLn('                         --threads=1 keeps everything on one CPU');
+  WriteLn('                         x, t and verification: one thread per stream of the');
+  WriteLn('                         file, at most N at a time (default one per CPU)');
   WriteLn('                         (--osrep encoder: same N, at most 64; without -th or with 0,');
   WriteLn('                         one per CPU up to 8; its output does not depend on it)');
   WriteLn('  -n, --dry-run          do everything except write or publish (a, x)');

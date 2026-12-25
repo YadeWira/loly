@@ -63,6 +63,7 @@ int lolz_ring_init(lolz_ring *r, uint64_t size, lolz_ctx *c)
     r->size = size;
     r->pages = NULL;
     r->npages = 0;
+    r->oom = 0;
     if (size == 0u || (size & (uint64_t)RING_PAGE_MASK) != 0u) {
         return lolz_fail(c, LOLY_ERR_FILE, "invalid dictionary size");
     }
@@ -112,6 +113,7 @@ static uint8_t *ring_page_get(lolz_ring *r, uint64_t page, int create)
     if (pg == NULL && create) {
         pg = (uint8_t *)calloc(1u, RING_PAGE_SIZE);
         if (pg == NULL) {
+            r->oom = 1;
             return NULL;
         }
         r->pages[page] = pg;
@@ -129,6 +131,7 @@ uint8_t *lolz_ring_page_ensure(lolz_ring *r, uint64_t page)
     if (pg == NULL) {
         pg = (uint8_t *)calloc(1u, RING_PAGE_SIZE);
         if (pg == NULL) {
+            r->oom = 1;
             return NULL;
         }
         r->pages[page] = pg;

@@ -1826,6 +1826,7 @@ int lolz_enc_state_encode_chunk_ldmf(lolz_enc_state *st,
                                      const lolz_enc_ldmf_span *spans,
                                      size_t nspans, lolz_ctx *c)
 {
+    int ok;
     if (m != NULL) {
         lolz_enc_parser_reset(m);
     }
@@ -1834,11 +1835,18 @@ int lolz_enc_state_encode_chunk_ldmf(lolz_enc_state *st,
             return lolz_fail(c, LOLY_ERR_INTERNAL,
                              "ldmf spans require a type-0 chunk");
         }
-        return encode_chunk_special(st, m, ev, sdata, total, typ, aux,
-                                    match_min, c);
+        ok = encode_chunk_special(st, m, ev, sdata, total, typ, aux,
+                                  match_min, c);
+    } else {
+        ok = encode_chunk_lz(st, m, ev, sdata, total, typ, match_min,
+                             spans, nspans, c);
     }
-    return encode_chunk_lz(st, m, ev, sdata, total, typ, match_min,
-                           spans, nspans, c);
+    /* a dictionary page that could not be allocated: the models no longer
+       follow what a decoder would see */
+    if (ok && st->ring.oom) {
+        return lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+    }
+    return ok;
 }
 
 int lolz_enc_state_encode_chunk(lolz_enc_state *st, lolz_enc_matcher *m,

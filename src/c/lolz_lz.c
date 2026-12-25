@@ -1475,8 +1475,8 @@ static uint64_t decode_chunk_main(lolz_dec_state *st, const uint8_t *payload,
     return rel;
 }
 
-int lolz_decode_block(lolz_dec_state *st, const uint8_t *record,
-                      size_t record_len, uint64_t block_size, lolz_ctx *c)
+static int decode_record(lolz_dec_state *st, const uint8_t *record,
+                         size_t record_len, uint64_t block_size, lolz_ctx *c)
 {
     size_t rec_pos = 0;
     uint64_t produced_total = 0u;
@@ -1555,7 +1555,23 @@ int lolz_decode_block(lolz_dec_state *st, const uint8_t *record,
                 produced_total += produced;
             }
         }
+        if (st->ring.oom) {
+            return 0;
+        }
     }
     c->blocks++;
     return 1;
+}
+
+int lolz_decode_block(lolz_dec_state *st, const uint8_t *record,
+                      size_t record_len, uint64_t block_size, lolz_ctx *c)
+{
+    int ok = decode_record(st, record, record_len, block_size, c);
+    /* A dictionary page that could not be allocated lost bytes.  Whatever
+       happened after that, a data error included, comes from it. */
+    if (st->ring.oom && !(c->failed && c->status == LOLY_ERR_CANCELLED)) {
+        c->failed = 0;
+        return lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+    }
+    return ok;
 }

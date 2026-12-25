@@ -230,7 +230,9 @@ typedef struct loly_dec_options {
     loly_u64 block_size_hint;  /* 0 = take from stream header / codec default  */
     loly_progress_fn progress; /* NULL = no progress/cancel callback           */
     void *progress_user;       /* passed to progress unchanged                 */
-    loly_u32 threads;          /* worker threads; 0 = auto                     */
+    loly_u32 threads;          /* decoding threads; 0 = auto (one per CPU), 1 =
+                                  calling thread only.  Callbacks always run
+                                  on the calling thread                        */
     loly_u32 reserved[3];      /* must be 0                                    */
 } loly_dec_options_t;
 

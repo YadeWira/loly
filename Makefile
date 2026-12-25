@@ -78,7 +78,7 @@ FPC_UNITS := $(wildcard $(FPC_SRC)/*.pas)
 C_FILES   := $(filter-out $(C_SRC)/loly_dec_only.c,$(wildcard $(C_SRC)/*.c))
 # Decoder-only build: decoder modules + the tiny loly_encode stub.
 C_DEC_ONLY_FILES := $(addprefix $(C_SRC)/, \
-  loly_dec.c loly_dec_only.c lolz_sha256.c \
+  loly_dec.c loly_dec_only.c lolz_dec_mt.c lolz_sha256.c \
   lolz_common.c lolz_framing.c lolz_ldmf.c lolz_lz.c lolz_models.c \
   lolz_rans.c lolz_tables.c)
 C_HEADERS := $(wildcard $(C_SRC)/*.h)
@@ -491,8 +491,20 @@ $(SHA_KAT_BIN): tests/sha256/sha256_kat.lpr $(FPC_SRC)/loly_sha256.pas $(LIB_OBJ
 	$(FPC) $(FPCFLAGS) -Fu$(FPC_SRC) -FU$(SHA_KAT_DIR) -FE$(SHA_KAT_DIR) \
 	  -o$@ -k$(LIB_OBJ_DIR)/lolz_sha256.o tests/sha256/sha256_kat.lpr
 
-check: all examples $(LIB_ARCHIVE) $(LIB_DEC_ARCHIVE) $(SHA_KAT_BIN)
+# Threaded decoder against the serial one.  It watches and fails thread
+# creation and allocations with GNU ld's --wrap, so it is not built on macOS.
+ifneq ($(HOST_OS),Darwin)
+MT_TEST_BIN := $(BUILD)/test-mt/mtdec_test
+endif
+
+$(BUILD)/test-mt/mtdec_test: tests/mt/mtdec_test.c $(C_SRC)/loly.h $(C_SRC)/loly_dec.h $(LIB_ARCHIVE)
+	@test -d "$(@D)" || mkdir -p "$(@D)"
+	$(CC) -std=c99 -O2 -g $(C_WARN) -Isrc/c $< $(LIB_ARCHIVE) -lpthread \
+	  -Wl,--wrap=pthread_create,--wrap=malloc,--wrap=calloc -o $@
+
+check: all examples $(LIB_ARCHIVE) $(LIB_DEC_ARCHIVE) $(SHA_KAT_BIN) $(MT_TEST_BIN)
 	tests/sha256/sha256_smoke.sh $(SHA_KAT_BIN)
+	$(MT_TEST_BIN)
 	tests/cli/cli_smoke.sh
 	tests/cli/container_smoke.sh
 	tests/cli/solid_smoke.sh
