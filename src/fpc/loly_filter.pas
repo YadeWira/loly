@@ -1812,13 +1812,6 @@ begin
     'embedded ' + OsrepVersionString + ' (use a newer loly)';
 end;
 
-type
-  TBytesReadStream = class(TCustomMemoryStream)
-  public
-    constructor CreateFromBytes(const b: TBytes);
-    function Write(const Buffer; Count: LongInt): LongInt; override;
-  end;
-
 constructor TStringReadStream.CreateFromString(const s: string);
 var
   p: Pointer;
@@ -1830,22 +1823,6 @@ begin
 end;
 
 function TStringReadStream.Write(const Buffer; Count: LongInt): LongInt;
-begin
-  raise EStreamError.Create('read-only stream');
-  Result := 0;
-end;
-
-constructor TBytesReadStream.CreateFromBytes(const b: TBytes);
-var
-  p: Pointer;
-begin
-  inherited Create;
-  p := nil;
-  if Length(b) > 0 then p := @b[0];
-  SetPointer(p, Length(b));
-end;
-
-function TBytesReadStream.Write(const Buffer; Count: LongInt): LongInt;
 begin
   raise EStreamError.Create('read-only stream');
   Result := 0;
