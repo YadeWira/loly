@@ -31,7 +31,8 @@
  *     --ldmf-parser selects finder grid density (clamped by memory).
  *   - Internal env hooks (LOLY_ENC_FORCE_TYPE/FORCE_AUX/GM/DMX/DMY/
  *     BM/BC/BLL/BLR/BLO/MATCH_MIN/NO_LZ/NO_RAW_FALLBACK/CHUNK_MAX/PARSER/
- *     CHAIN/MATCH_LENS) exist only for verification.
+ *     CHAIN/MATCH_LENS) exist only for verification; library builds
+ *     (-DLOLY_NO_ENV_HOOKS) do not have them.
  * cm defaults to 1 for the CLI; the internal stream encoder also supports
  * cm=0 (exercised by the codec test harness).
  */
@@ -431,7 +432,10 @@ static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
     cfg->parallel = (options->threads != 1) ? 1 : 0;
     cfg->rolz_rd = ((options->flags & LOLY_ENC_F_ROLZ) != 0u)
                        ? LOLZ_ENC_ROLZ_RD : -1;
-    /* Internal verification hooks (not part of the public CLI/ABI). */
+    /* Internal verification hooks (not part of the public CLI/ABI).  The
+       libraries are built without them: a caller's environment must not
+       change what they write. */
+#ifndef LOLY_NO_ENV_HOOKS
     {
         const char *v;
         v = getenv("LOLY_ENC_FORCE_TYPE");
@@ -524,6 +528,7 @@ static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
             cfg->parser_short_lens = (strcmp(v, "short") == 0) ? 1 : 0;
         }
     }
+#endif
     return 1;
 }
 

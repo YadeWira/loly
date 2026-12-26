@@ -1,0 +1,9 @@
+LIBRARY loly.dll
+EXPORTS
+    loly_codec_capabilities
+    loly_codec_version
+    loly_decode
+    loly_decode_stream
+    loly_encode
+    loly_inspect
+    loly_inspect_stream

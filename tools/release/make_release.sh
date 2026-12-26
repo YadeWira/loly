@@ -10,8 +10,11 @@
 #   loly-<ver>-windows-x86_64-decoder.exe        Windows x64 decoder-only binary
 #   loly-<ver>-linux-x86-decoder                 Linux x86 (32-bit) decoder-only binary
 #   loly-<ver>-windows-x86-decoder.exe           Windows x86 (32-bit) decoder-only binary
-#   loly-<ver>-linux.tar.gz                      Linux binaries + docs
-#   loly-<ver>-windows.zip                       Windows binaries + docs
+#   loly-<ver>-linux.tar.gz                      Linux binaries + libraries + docs
+#   loly-<ver>-windows.zip                       Windows binaries + libraries + docs
+# The archives hold the shared libraries in lib/x86_64 (full codec) and
+# lib/x86 (decoder-only), with their checksums in lib/SHA256SUMS, and the C
+# headers in include/.
 #   SHA256SUMS                                   checksums of every artifact above
 #
 # The version defaults to LOLY_VERSION in src/fpc/loly_defs.pas.  The script
@@ -77,6 +80,7 @@ if [ "$DO_BUILD" -eq 1 ]; then
   make windows-x64-decoder
   make linux-x86
   make windows-x86
+  make lib-shared
 fi
 
 # Expected source binaries -> release asset names (without .exe where applicable).
@@ -88,7 +92,9 @@ LINUX_X86_DEC="build/linux-x86/loly"
 WIN_X86_DEC="build/windows-x86/loly.exe"
 
 for f in "$LINUX_FULL" "$WIN_FULL" "$LINUX_X64_DEC" "$WIN_X64_DEC" \
-         "$LINUX_X86_DEC" "$WIN_X86_DEC"; do
+         "$LINUX_X86_DEC" "$WIN_X86_DEC" \
+         build/shared-linux-x64/libloly.so build/shared-linux-x86/libloly.so \
+         build/shared-windows-x64/loly.dll build/shared-windows-x86/loly.dll; do
   [ -f "$f" ] || { echo "ERROR: missing build artifact: $f" >&2; exit 1; }
 done
 
@@ -122,11 +128,28 @@ cp "$DIST/loly-$VERSION-windows-x86_64.exe"           "$stage_w/"
 cp "$DIST/loly-$VERSION-windows-x86_64-decoder.exe"   "$stage_w/"
 cp "$DIST/loly-$VERSION-windows-x86-decoder.exe"      "$stage_w/"
 
+# Shared libraries and headers.
+for stage in "$stage_l" "$stage_w"; do
+  mkdir -p "$stage/include" "$stage/lib/x86_64" "$stage/lib/x86"
+  cp src/c/loly.h src/c/loly_dec.h "$stage/include/"
+done
+cp tools/release/MINGW-W64-RUNTIME.txt "$stage_w/licenses/"
+for arch in x86_64:x64 x86:x86; do
+  dir=$stage_l/lib/${arch%:*}
+  cp "build/shared-linux-${arch#*:}/libloly.so" "$dir/"
+  ln -s libloly.so "$dir/libloly.so.2"
+  src=build/shared-windows-${arch#*:}
+  cp "$src/loly.dll" "$src/libloly.dll.a" "$src/loly.def" "$stage_w/lib/${arch%:*}/"
+done
+( cd "$stage_l/lib" && sha256sum x86_64/libloly.so x86/libloly.so > SHA256SUMS )
+( cd "$stage_w/lib" && sha256sum x86_64/loly.dll x86_64/libloly.dll.a \
+    x86/loly.dll x86/libloly.dll.a > SHA256SUMS )
+
 # Normalize timestamps and permissions across both staged trees.
 find "$DIST/stage" -type d -exec chmod 755 {} +
 find "$DIST/stage" -type f -exec chmod 644 {} +
 find "$DIST/stage" -type f -name 'loly-*' -exec chmod 755 {} +
-find "$DIST/stage" -exec touch -d "@$EPOCH" {} +
+find "$DIST/stage" -exec touch -h -d "@$EPOCH" {} +
 
 # Sorted GNU tar stream + gzip -n (no gzip timestamp/name header).
 tar --sort=name --format=gnu --mtime="@$EPOCH" --owner=0 --group=0 \

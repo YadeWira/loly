@@ -4,6 +4,11 @@ loly NEWS
 Unreleased
 ----------
 
+* New: shared libraries, `libloly.so` and `loly.dll` (`make lib-shared`):
+  x86_64 with the full codec, x86 decoder-only.  They export the public API
+  only.  The release archives include them and the C headers.
+* Changed: the libraries, `libloly.a` too, no longer read the `LOLY_ENC_*`
+  verification variables from the environment.  The `loly` program still does.
 * Changed: less memory while compressing with several streams: the input is
   held once, not once whole and once split by stream.  A regular file is read
   straight into the stream buffers; a pipe is loaded first and released after

@@ -1,7 +1,7 @@
 # loly public library / API
 
-`loly` exposes its codec as a small C library (static archive, no external
-dependencies) and a matching FreePascal facade unit. This document is the
+`loly` exposes its codec as a small C library (static archive or shared
+library, no external dependencies) and a matching FreePascal facade unit. This document is the
 stable public contract; the CLI and its internal modules are documented in
 `docs/CLI.md`, the container layer in `docs/CONTAINER.md`, and the platform
 build matrix in `docs/PLATFORMS.md`.
@@ -10,6 +10,7 @@ build matrix in `docs/PLATFORMS.md`.
 
 - [Versioning and stability](#versioning-and-stability)
 - [Build and link](#build-and-link)
+- [Shared libraries](#shared-libraries)
 - [Public C API](#public-c-api)
 - [Ownership, lifetimes and callbacks](#ownership-lifetimes-and-callbacks)
 - [Errors, messages and limits](#errors-messages-and-limits)
@@ -45,7 +46,7 @@ build matrix in `docs/PLATFORMS.md`.
   and the `loly.lpr` program) and internal C modules (`lolz_*` headers,
   `loly_enc.c` internals, `lolz_enc_*`) may change without notice. The
   `LOLY_ENC_*` environment hooks in `loly_enc.c` are internal verification
-  knobs, not a supported API. `src/c/README.md` is implementation notes.
+  knobs of the `loly` program; the libraries are built without them. `src/c/README.md` is implementation notes.
 
 ## Build and link
 
@@ -73,13 +74,41 @@ make examples             # -> build/examples/loly_c_api_demo (linked against li
   On Windows, build the same C sources/objects with the Win64 toolchain used
   by `make windows-x64` (the codec ABI is identical across platforms; see
   `docs/PLATFORMS.md`).
-- No shared-library build target exists yet; the static archive is the
-  supported package. FreePascal consumers link the same objects (or archive)
+- FreePascal consumers link the same objects (or archive)
   and compile the `loly_capi`/`loly_defs` units; see [Pascal API](#pascal-api).
 - Header portability: `loly_dec.h` uses only `<stddef.h>` and `<stdio.h>`,
   fixed-width quiet integer typedefs and fixed-size buffers; it is usable from
   C89/C99 and from C++ (`extern "C"` guards). No allocation crosses the API
   boundary.
+
+## Shared libraries
+
+```sh
+make lib-shared    # the four below
+make check_shared  # build them, then load and use each (Wine for the DLLs)
+```
+
+| target | output (under `build/`) | codec |
+|---|---|---|
+| `lib-shared-linux-x64` | `shared-linux-x64/libloly.so` | full |
+| `lib-shared-linux-x86` | `shared-linux-x86/libloly.so` | decoder-only |
+| `lib-shared-windows-x64` | `shared-windows-x64/loly.dll`, `libloly.dll.a`, `loly.def` | full |
+| `lib-shared-windows-x86` | `shared-windows-x86/loly.dll`, `libloly.dll.a`, `loly.def` | decoder-only |
+
+- They export the seven functions of `loly_dec.h` (listed in `src/c/loly.def`)
+  and nothing else. The calling convention is `cdecl`.
+- The Linux SONAME is `libloly.so.2` (the ABI version); the build and the
+  release archive have that name as a link to `libloly.so`.
+- The DLLs need only `kernel32.dll` and `msvcrt.dll`. MinGW programs link
+  `libloly.dll.a`; with MSVC make an import library from the `.def` file
+  (`lib /def:loly.def /machine:x64`, or `/machine:x86`).
+- The 32-bit libraries are decoder-only: `loly_encode` returns
+  `LOLY_ERR_NOT_IMPLEMENTED`. They accept callers with a 4-byte aligned stack.
+- Neither the shared libraries nor `libloly.a` read the `LOLY_ENC_*`
+  environment variables that the `loly` program has for verification.
+- The Windows DLLs contain parts of the MinGW-w64 runtime: ship its notice
+  (`tools/release/MINGW-W64-RUNTIME.txt`, `licenses/` in the release archive)
+  with them.
 
 ## Public C API
 
@@ -574,8 +603,7 @@ end;
 - The C API handles raw v22c4b streams only; `.llyc` containers and
   OSREP/SREP filters are CLI-layer features (`docs/CONTAINER.md`,
   `docs/SREP.md`) and are not exposed as library entry points.
-- No shared library/versioned `.so`/`.dll` build or package/install rules are
-  provided; build the static archive with `make lib` and link it directly.
+- No install rules (`make install`, pkg-config) are provided.
 - `block_size_hint` is reserved; `stats.blocks` for
   decode and `stats.peak_memory_bytes` are currently 0; `error->code` is 0.
 - Progress callback cadence is implementation-defined and may be called from

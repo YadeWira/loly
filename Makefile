@@ -10,6 +10,9 @@
 #   make static-linux-x64   static Linux x64 full   -> build/static-linux-x64/loly
 #   make static-linux-x64-decoder static Linux x64 decoder-only -> build/static-linux-x64-decoder/loly
 #   make static-linux-x86   static Linux i386 decoder-only -> build/static-linux-x86/loly
+#   make lib-shared         the four shared libraries (libloly.so, loly.dll):
+#                           x64 full, x86 decoder-only
+#   make check_shared       build them and load and use each (Wine for the DLLs)
 #   make check              build and run tests/cli/cli_smoke.sh
 #   make check_repro        rebuild in two clean paths and compare SHA-256
 #   make check_static       verify static Linux x64 binaries (file/ldd/selftest)
@@ -258,7 +261,9 @@ check-win-console: windows-x64
         static-linux-x64 static-linux-x64-decoder static-linux-x86 \
         clean check check_repro check_static _build FORCE \
         check-fpc check-fpc-win check-fpc-x86 \
-        lib lib-linux-x64 lib-linux-x64-decoder lib-decoder examples
+        lib lib-linux-x64 lib-linux-x64-decoder lib-decoder examples \
+        lib-shared lib-shared-linux-x64 lib-shared-linux-x86 \
+        lib-shared-windows-x64 lib-shared-windows-x86 check_shared
 
 all: release
 
@@ -448,13 +453,13 @@ $(SX86_STUB_O): Makefile
 LIB_BUILD     := $(BUILD)/lib-linux-x64
 LIB_OBJ_DIR   := $(LIB_BUILD)/obj
 LIB_ARCHIVE   := $(LIB_BUILD)/libloly.a
-LIB_CFLAGS    := $(CFLAGS) -fPIC
+LIB_CFLAGS    := $(CFLAGS) -fPIC -DLOLY_NO_ENV_HOOKS
 LIB_OBJS      := $(patsubst $(C_SRC)/%.c,$(LIB_OBJ_DIR)/%.o,$(C_FILES))
 
 LIB_DEC_BUILD   := $(BUILD)/lib-linux-x64-decoder
 LIB_DEC_OBJ_DIR := $(LIB_DEC_BUILD)/obj
 LIB_DEC_ARCHIVE := $(LIB_DEC_BUILD)/libloly.a
-LIB_DEC_CFLAGS  := $(LX64D_CFLAGS) -fPIC
+LIB_DEC_CFLAGS  := $(LX64D_CFLAGS) -fPIC -DLOLY_NO_ENV_HOOKS
 LIB_DEC_OBJS    := $(patsubst $(C_SRC)/%.c,$(LIB_DEC_OBJ_DIR)/%.o,$(C_DEC_ONLY_FILES))
 
 EXAMPLES_BIN := $(BUILD)/examples/loly_c_api_demo
@@ -486,6 +491,94 @@ examples: $(EXAMPLES_BIN)
 $(EXAMPLES_BIN): examples/loly_c_api_demo.c $(C_SRC)/loly.h $(C_SRC)/loly_dec.h $(LIB_ARCHIVE)
 	@test -d "$(@D)" || mkdir -p "$(@D)"
 	$(CC) -std=c99 -O2 -g $(C_WARN) -Isrc/c examples/loly_c_api_demo.c $(LIB_ARCHIVE) -o $@
+
+# ---- shared libraries -----------------------------------------------------
+# libloly.so and loly.dll: x86_64 with the full codec, i386 decoder-only (the
+# 32-bit encoder is not offered).  They export the functions listed in
+# src/c/loly.def and nothing else, and have no LOLY_ENC_* environment hooks.
+# The i386 ones realign the stack: callers may only keep 4-byte alignment.
+# The export list is applied by the linker (a version script made from the
+# .def file on Linux): -fvisibility=hidden would hide the listed ones too.
+# Not built on macOS.
+ABI_VERSION := 2
+DEF_FILE    := $(C_SRC)/loly.def
+SO_SONAME   := libloly.so.$(ABI_VERSION)
+AR_WIN      ?= x86_64-w64-mingw32-dlltool
+AR_WINX     ?= i686-w64-mingw32-dlltool
+
+SH_CFLAGS  := -DLOLY_NO_ENV_HOOKS
+SH_SO_LINK := -shared -s -pthread -Wl,-soname,$(SO_SONAME) -Wl,-z,defs \
+              -Wl,-z,relro,-z,now
+SH_DLL_LINK := -shared -s -static-libgcc -Wl,--no-insert-timestamp \
+               -Wl,--exclude-all-symbols
+
+# $(call shared_objs,dir,sources)
+shared_objs = $(patsubst $(C_SRC)/%.c,$(1)/obj/%.o,$(2))
+
+# $(call shared_compile,dir,compiler,flags variable)
+define shared_compile
+$(1)/obj/%.o: $(C_SRC)/%.c $(C_HEADERS)
+	@test -d "$$(@D)" || mkdir -p "$$(@D)"
+	$(2) $$($(3)) $(SH_CFLAGS) -c $$< -o $$@
+endef
+
+# $(call shared_so,target,dir,compiler,machine flags,sources,flags variable)
+define shared_so
+$(1): $(2)/libloly.so
+$(2)/libloly.so: $(call shared_objs,$(2),$(5)) $(2)/loly.map
+	$(3) $(4) $$(SH_SO_LINK) -Wl,--version-script=$(2)/loly.map \
+	  -o $$@ $(call shared_objs,$(2),$(5))
+	ln -sf libloly.so $(2)/$(SO_SONAME)
+
+$(2)/loly.map: $(DEF_FILE)
+	@test -d "$$(@D)" || mkdir -p "$$(@D)"
+	{ echo '{ global:'; sed -n 's/^ *\(loly_[a-z_]*\) *$$$$/\1;/p' $$<; \
+	  echo 'local: *; };'; } > $$@
+
+$(call shared_compile,$(2),$(3),$(6))
+endef
+
+# $(call shared_dll,target,dir,compiler,dlltool,sources,flags variable)
+define shared_dll
+$(1): $(2)/loly.dll $(2)/libloly.dll.a $(2)/loly.def
+$(2)/loly.dll: $(call shared_objs,$(2),$(5)) $(DEF_FILE)
+	$(3) $$(SH_DLL_LINK) -o $$@ $(call shared_objs,$(2),$(5)) $(DEF_FILE)
+
+$(2)/libloly.dll.a: $(DEF_FILE)
+	@test -d "$$(@D)" || mkdir -p "$$(@D)"
+	$(4) -d $$< -D loly.dll -l $$@
+
+$(2)/loly.def: $(DEF_FILE)
+	@test -d "$$(@D)" || mkdir -p "$$(@D)"
+	cp $$< $$@
+
+$(call shared_compile,$(2),$(3),$(6))
+endef
+
+SH_LX64 := $(BUILD)/shared-linux-x64
+SH_LX86 := $(BUILD)/shared-linux-x86
+SH_WX64 := $(BUILD)/shared-windows-x64
+SH_WX86 := $(BUILD)/shared-windows-x86
+
+SH_LX64_CFLAGS := $(CFLAGS) -fPIC
+SH_LX86_CFLAGS := $(X86_CFLAGS) -fPIC -mstackrealign
+SH_WX64_CFLAGS := $(WIN_CFLAGS)
+SH_WX86_CFLAGS := $(WINX_CFLAGS) -mstackrealign
+
+$(eval $(call shared_so,lib-shared-linux-x64,$(SH_LX64),$$(CC),,$(C_FILES),SH_LX64_CFLAGS))
+$(eval $(call shared_so,lib-shared-linux-x86,$(SH_LX86),$$(X86_CC),-m32,$(C_DEC_ONLY_FILES),SH_LX86_CFLAGS))
+$(eval $(call shared_dll,lib-shared-windows-x64,$(SH_WX64),$$(WIN_CC),$$(AR_WIN),$(C_FILES),SH_WX64_CFLAGS))
+$(eval $(call shared_dll,lib-shared-windows-x86,$(SH_WX86),$$(X86_WIN_CC),$$(AR_WINX),$(C_DEC_ONLY_FILES),SH_WX86_CFLAGS))
+
+lib-shared: lib-shared-linux-x64 lib-shared-linux-x86 \
+            lib-shared-windows-x64 lib-shared-windows-x86
+
+check_shared: lib-shared
+	tests/shared/shared_smoke.sh linux-x64 linux-x86 windows-x64 windows-x86
+
+ifneq ($(HOST_OS),Darwin)
+SHARED_CHECK_DEP := lib-shared-linux-x64
+endif
 
 # Test program for the SHA-256 unit (hashes files in random-sized pieces).
 # It links the library's object: $(OBJ_DIR) is filled by the `release`
@@ -523,7 +616,7 @@ $(TABLES_TEST_BIN): tests/tables/tables_check.c $(C_SRC)/lolz_tables.h $(LIB_ARC
 	@test -d "$(@D)" || mkdir -p "$(@D)"
 	$(CC) -std=c99 -O2 -g $(C_WARN) -Isrc/c $< $(LIB_ARCHIVE) -o $@
 
-check: all examples $(LIB_ARCHIVE) $(LIB_DEC_ARCHIVE) $(SHA_KAT_BIN) $(MT_TEST_BIN) $(TABLES_TEST_BIN) $(STACK_TEST_BIN)
+check: all examples $(SHARED_CHECK_DEP) $(LIB_ARCHIVE) $(LIB_DEC_ARCHIVE) $(SHA_KAT_BIN) $(MT_TEST_BIN) $(TABLES_TEST_BIN) $(STACK_TEST_BIN)
 	python3 -I tools/gen_price_table.py --check
 	$(TABLES_TEST_BIN)
 	tests/sha256/sha256_smoke.sh $(SHA_KAT_BIN)
@@ -535,6 +628,7 @@ check: all examples $(LIB_ARCHIVE) $(LIB_DEC_ARCHIVE) $(SHA_KAT_BIN) $(MT_TEST_B
 	tests/cli/srep_smoke.sh
 	tests/cli/input_smoke.sh
 	tests/api_smoke.sh
+	$(if $(SHARED_CHECK_DEP),tests/shared/shared_smoke.sh linux-x64)
 	tests/regress/run.sh $(BUILD)/loly
 
 check_static: static-linux-x64 static-linux-x64-decoder

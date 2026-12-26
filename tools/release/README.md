@@ -9,7 +9,10 @@ directory selected with `--dist DIR`):
 - `loly-<version>-linux.tar.gz` and `loly-<version>-windows.zip` with
   `README.md`, `NEWS`, `LICENSE`, `docs/CLI.md`, `docs/CONTAINER.md`,
   `docs/SREP.md`, `docs/API.md`, `docs/PLATFORMS.md`, bundled OSREP license/attribution
-  (`licenses/OSREP-*`) and the platform binaries.
+  (`licenses/OSREP-*`) and the platform binaries;
+- in both archives the shared libraries (`lib/x86_64` full, `lib/x86`
+  decoder-only, checksums in `lib/SHA256SUMS`) and the C headers (`include/`);
+  the Windows one also carries `licenses/MINGW-W64-RUNTIME.txt`.
 
 Usage:
 
@@ -54,7 +57,8 @@ tools/release/check_repro.sh --release linux-x64  # rebuild only linux-x64, plus
 
 Each selected target is built from a clean source copy in two different
 absolute paths with the same `SOURCE_DATE_EPOCH`; digests must match
-byte-for-byte.  `--release` requires the six normal `build/` artifacts and
+byte-for-byte.  `--release` requires the six normal `build/` artifacts and the four shared
+libraries (`make lib-shared`) and
 runs `make_release.sh --no-build --dist DIR` twice in different paths.
 `--keep` keeps the temporary work directory for inspection.  The Makefile
 targets are `make check_repro` and `make check_static` (static Linux x64

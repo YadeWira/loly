@@ -48,7 +48,8 @@ done
 
 if [ "$ALL" -eq 1 ]; then
   TARGETS="$TARGETS linux-x64 windows-x64 linux-x64-decoder windows-x64-decoder \
-linux-x86 windows-x86 static-linux-x64 static-linux-x64-decoder static-linux-x86"
+linux-x86 windows-x86 static-linux-x64 static-linux-x64-decoder static-linux-x86 \
+lib-shared-linux-x64 lib-shared-linux-x86 lib-shared-windows-x64 lib-shared-windows-x86"
 fi
 if [ -z "$TARGETS" ]; then
   TARGETS="linux-x64 windows-x64"
@@ -73,6 +74,10 @@ target_output() {
     static-linux-x64) echo build/static-linux-x64/loly ;;
     static-linux-x64-decoder) echo build/static-linux-x64-decoder/loly ;;
     static-linux-x86) echo build/static-linux-x86/loly ;;
+    lib-shared-linux-x64) echo build/shared-linux-x64/libloly.so ;;
+    lib-shared-linux-x86) echo build/shared-linux-x86/libloly.so ;;
+    lib-shared-windows-x64) echo build/shared-windows-x64/loly.dll ;;
+    lib-shared-windows-x86) echo build/shared-windows-x86/loly.dll ;;
     *) return 1 ;;
   esac
 }
@@ -143,7 +148,13 @@ if [ "$RELEASE" -eq 1 ]; then
   version=0.0.0-repro
   rel_artifacts="build/loly build/windows-x64/loly.exe \
 build/linux-x64-decoder/loly build/windows-x64-decoder/loly.exe \
-build/linux-x86/loly build/windows-x86/loly.exe"
+build/linux-x86/loly build/windows-x86/loly.exe \
+build/shared-linux-x64/libloly.so build/shared-linux-x86/libloly.so"
+  for a in x64 x86; do
+    for f in loly.dll libloly.dll.a loly.def; do
+      rel_artifacts="$rel_artifacts build/shared-windows-$a/$f"
+    done
+  done
   for artifact in $rel_artifacts; do
     if [ ! -f "$ROOT/$artifact" ]; then
       echo "ERROR: --release requires built artifact $ROOT/$artifact" >&2
@@ -156,7 +167,9 @@ build/linux-x86/loly build/windows-x86/loly.exe"
     mkdir -p "$dst"
     for f in Makefile README.md NEWS LICENSE NOTICE docs/CLI.md docs/CONTAINER.md \
              docs/SREP.md docs/API.md docs/PLATFORMS.md contrib/osrep/LICENSE \
-             contrib/osrep/README.md tools/release/make_release.sh $rel_artifacts; do
+             contrib/osrep/README.md tools/release/make_release.sh \
+             tools/release/MINGW-W64-RUNTIME.txt src/c/loly.h src/c/loly_dec.h \
+             $rel_artifacts; do
       mkdir -p "$dst/$(dirname "$f")"
       cp "$ROOT/$f" "$dst/$f"
     done

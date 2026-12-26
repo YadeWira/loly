@@ -146,6 +146,7 @@ loly x - -o - < stream.lly > output.bin
   codec, read/hash and OSREP safe points and exits 128+sig promptly with clean temp
   removal.
 - **Public library/API (0.4.0):** `src/c/loly.h`, [`docs/API.md`](docs/API.md); static
+  `libloly.so`/`loly.dll` via `make lib-shared` (x64 full, x86 decoder-only);
   `libloly.a` via `make lib`/`lib-linux-x64` (full) or `make lib-linux-x64-decoder`
   (decoder-only), C/Pascal demos via `make examples`, ABI version 2, plus sequential
   `loly_decode_stream`/`loly_inspect_stream` for split/streamed raw input. CLI containers
