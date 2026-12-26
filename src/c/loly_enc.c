@@ -527,6 +527,72 @@ static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
     return 1;
 }
 
+static int read_file_input(void *user, uint8_t *dst, size_t len)
+{
+    return lolz_input_file_read((lolz_input_file *)user, dst, len);
+}
+
+static int read_memory_input(void *user, uint8_t *dst, size_t len)
+{
+    const uint8_t **p = (const uint8_t **)user;
+    memcpy(dst, *p, len);
+    *p += len;
+    return 1;
+}
+
+/*
+ * Takes the input in and keeps one copy of it: per-stream buffers when the
+ * settings split it, else one whole buffer.  A regular file is read straight
+ * into the stream buffers; a pipe, or a file that changes under us, is loaded
+ * whole, split, and the whole buffer released.
+ */
+static int load_source(const loly_input_t *input,
+                       const loly_enc_options_t *options, lolz_enc_cfg *cfg,
+                       lolz_enc_src *src, uint8_t **buf, int *allocated,
+                       lolz_ctx *c, loly_status_t *st, char *msg)
+{
+    lolz_input_file file;
+    size_t len = 0u;
+
+    if (lolz_input_file_open(input, &file)) {
+        int r = 0;
+        resolve_enc_cfg(options, file.len, cfg);
+        lolz_enc_src_init(src, cfg, file.len);
+        if (src->streams > 1) {
+            r = lolz_enc_src_split(src, cfg, read_file_input, &file, c);
+            if (r == 1 && !lolz_input_file_at_end(&file)) {
+                lolz_enc_src_free(src);
+                r = 0;
+            }
+        }
+        if (!lolz_input_file_close(&file, r != 1) && r == 0) {
+            snprintf(msg, 256, "failed to read input");
+            *st = LOLY_ERR_FILE;
+            return 0;
+        }
+        if (r != 0) {
+            return r == 1;
+        }
+    }
+    if (!lolz_input_load(input, buf, &len, allocated, st, msg)) {
+        return 0;
+    }
+    resolve_enc_cfg(options, len, cfg);
+    lolz_enc_src_init(src, cfg, len);
+    if (src->streams > 1) {
+        const uint8_t *p = *buf;
+        if (lolz_enc_src_split(src, cfg, read_memory_input, &p, c) != 1) {
+            return 0;
+        }
+        lolz_input_free(*buf, *allocated);
+        *buf = NULL;
+        *allocated = 0;
+    } else {
+        src->data = *buf;
+    }
+    return 1;
+}
+
 loly_status_t loly_encode(const loly_input_t *input,
                           const loly_sink_t *sink,
                           const loly_enc_options_t *options,
@@ -535,8 +601,8 @@ loly_status_t loly_encode(const loly_input_t *input,
 {
     char msg[256];
     uint8_t *buf = NULL;
-    size_t len = 0u;
     int allocated = 0;
+    lolz_enc_src src;
     loly_status_t st = LOLY_OK;
     lolz_ctx c;
     lolz_enc_cfg cfg;
@@ -547,6 +613,7 @@ loly_status_t loly_encode(const loly_input_t *input,
     int ok;
 
     enc_set_error(error, LOLY_OK, "");
+    memset(&src, 0, sizeof(src));
     if (!validate_encode_args(input, sink, options, stats, msg)) {
         enc_set_error(error, LOLY_ERR_USAGE, msg);
         return LOLY_ERR_USAGE;
@@ -562,21 +629,23 @@ loly_status_t loly_encode(const loly_input_t *input,
     if (!lolz_progress(&c, LOLY_STAGE_INPUT)) {
         goto done;
     }
-    if (!lolz_input_load(input, &buf, &len, &allocated, &st, msg)) {
+    if (!load_source(input, options, &cfg, &src, &buf, &allocated, &c, &st,
+                     msg)) {
+        if (c.failed) {
+            goto done;
+        }
         enc_fill_stats(stats, 0u, 0u, 0u, enc_now_us() - start_us);
         enc_set_error(error, st, msg);
         lolz_input_free(buf, allocated);
         return st;
     }
-    c.in = buf;
-    c.in_len = len;
-    in_bytes = (uint64_t)len;
+    c.in_len = src.len;
+    in_bytes = (uint64_t)src.len;
     lolz_progress_set_total(&c, in_bytes);
     if (!lolz_progress(&c, LOLY_STAGE_INPUT)) {
         goto done;
     }
-    resolve_enc_cfg(options, len, &cfg);
-    ok = lolz_enc_stream_encode(buf, len, &cfg, &c, &blocks_done);
+    ok = lolz_enc_stream_encode(&src, &cfg, &c, &blocks_done);
     if (ok) {
         if (!lolz_out_flush(&c)) {
             ok = 0;
@@ -591,6 +660,7 @@ loly_status_t loly_encode(const loly_input_t *input,
     if (ok) {
         elapsed = enc_now_us() - start_us;
         enc_fill_stats(stats, in_bytes, c.out_total, blocks_done, elapsed);
+        lolz_enc_src_free(&src);
         lolz_input_free(buf, allocated);
         enc_set_error(error, LOLY_OK, "");
         return LOLY_OK;
@@ -606,6 +676,7 @@ done:
         st = LOLY_ERR_INTERNAL;
         enc_set_error(error, LOLY_ERR_INTERNAL, "encode failed");
     }
+    lolz_enc_src_free(&src);
     lolz_input_free(buf, allocated);
     return st;
 }

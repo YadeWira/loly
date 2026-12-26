@@ -1,3 +1,6 @@
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 /* lolz_common.c -- shared helpers for the lolz v22c4b decoder core. */
 #include "lolz_common.h"
 
@@ -7,7 +10,11 @@
 #include <string.h>
 #if defined(_WIN32)
 #include <io.h>
+#include <sys/types.h>
+#include <sys/stat.h>
 #else
+#include <sys/types.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -364,6 +371,109 @@ static int input_grow(uint8_t **buf, size_t *cap, size_t need)
     return 1;
 }
 
+/* Current position and bytes left of a regular file; 0 when unknown. */
+static int fd_remaining(int fd, int64_t *pos, size_t *left)
+{
+#if defined(_WIN32)
+    struct _stat64 sb;
+    int64_t at;
+    if (_fstat64(fd, &sb) != 0 || (sb.st_mode & _S_IFMT) != _S_IFREG) {
+        return 0;
+    }
+    at = (int64_t)_lseeki64(fd, 0, SEEK_CUR);
+#else
+    struct stat sb;
+    int64_t at;
+    if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode)) {
+        return 0;
+    }
+    at = (int64_t)lseek(fd, 0, SEEK_CUR);
+#endif
+    if (at < 0 || (int64_t)sb.st_size <= at ||
+        (uint64_t)((int64_t)sb.st_size - at) >= (uint64_t)(SIZE_MAX / 2u)) {
+        return 0;
+    }
+    *pos = at;
+    *left = (size_t)((int64_t)sb.st_size - at);
+    return 1;
+}
+
+/* One read(); -1 on error, 0 at the end. */
+static int64_t fd_read(int fd, uint8_t *dst, size_t len)
+{
+#if defined(_WIN32)
+    return _read(fd, dst,
+                 (len > 0x7FFFFFFFu) ? 0x7FFFFFFFu : (unsigned int)len);
+#else
+    ssize_t n;
+    do {
+        n = read(fd, dst, len);
+    } while (n < 0 && errno == EINTR);
+    return n;
+#endif
+}
+
+int lolz_input_file_open(const loly_input_t *in, lolz_input_file *f)
+{
+    memset(f, 0, sizeof(*f));
+    if (in->kind == LOLY_IN_PATH) {
+        f->fp = fopen(in->path, "rb");
+        if (f->fp == NULL) {
+            return 0;
+        }
+#if defined(_WIN32)
+        f->fd = _fileno(f->fp);
+#else
+        f->fd = fileno(f->fp);
+#endif
+    } else if (in->kind == LOLY_IN_FD) {
+        f->fd = in->fd;
+    } else {
+        return 0;
+    }
+    if (!fd_remaining(f->fd, &f->start, &f->len)) {
+        (void)lolz_input_file_close(f, 0);
+        return 0;
+    }
+    return 1;
+}
+
+int lolz_input_file_read(lolz_input_file *f, uint8_t *dst, size_t len)
+{
+    while (len > 0u) {
+        int64_t n = fd_read(f->fd, dst, len);
+        if (n <= 0) {
+            return 0;
+        }
+        dst += n;
+        len -= (size_t)n;
+    }
+    return 1;
+}
+
+int lolz_input_file_at_end(lolz_input_file *f)
+{
+    uint8_t b;
+    return fd_read(f->fd, &b, 1u) == 0;
+}
+
+int lolz_input_file_close(lolz_input_file *f, int rewind)
+{
+    if (f->fp != NULL) {
+        fclose(f->fp);
+        f->fp = NULL;
+        return 1;
+    }
+    if (!rewind) {
+        return 1;
+    }
+#if defined(_WIN32)
+    return _lseeki64(f->fd, f->start, SEEK_SET) == f->start;
+#else
+    return lseek(f->fd, (off_t)f->start, SEEK_SET) == (off_t)f->start;
+#endif
+}
+
 int lolz_input_load(const loly_input_t *in, uint8_t **buf, size_t *len,
                     int *allocated, loly_status_t *st, char *msg)
 {
@@ -407,6 +517,21 @@ int lolz_input_load(const loly_input_t *in, uint8_t **buf, size_t *len,
             is_fd = 1;
         }
 
+        /* A known size is reserved at once: doubling up to it would ask for
+         * as much as twice the file. */
+        if (in->kind != LOLY_IN_FILE) {
+            int64_t at;
+            size_t left;
+#if defined(_WIN32)
+            int sfd = is_fd ? fd : _fileno(fp);
+#else
+            int sfd = is_fd ? fd : fileno(fp);
+#endif
+            if (fd_remaining(sfd, &at, &left)) {
+                acc = (uint8_t *)malloc(left + 1u);
+                cap = (acc != NULL) ? left + 1u : 0u;
+            }
+        }
         if (!input_grow(&acc, &cap, 65536u)) {
             if (close_fp) {
                 fclose(fp);

@@ -152,7 +152,9 @@ and timing code: POSIX pthreads/`clock_gettime`/`sysconf` on Unix,
     flush command (byte-identical to the prototype blob on verified cases);
     the copy-B/run command encoders are included for completeness.
   - `loly_enc.c` — `loly_encode`: ABI validation (unchanged ranges/errors),
-    input loading via `lolz_common`, level/option resolution (parser mode,
+    input loading via `lolz_common` (one copy: a regular file is read straight
+    into the per-stream buffers when the settings split it), level/option
+    resolution (parser mode,
     chain depth, chunk cap, tt paths, oh/os, fba/fbb long-skip, detect on
     unless `--detect=off`, special-model defaults `gm=2`, `dmX=0`, `dmY=0`),
     internal verification env hooks (`LOLY_ENC_FORCE_TYPE`, `FORCE_AUX`,

@@ -16,7 +16,7 @@
 #define ENC_TWO_MIB ((uint64_t)2u * 1024u * 1024u)
 /* Smallest input share of one stream or worker when the count is automatic. */
 #define ENC_AUTO_STREAM_MIN ((uint64_t)8u << 20)
-#define ENC_MAX_STREAMS 16
+#define ENC_MAX_STREAMS LOLZ_ENC_MAX_STREAMS
 
 typedef struct enc_buf {
     uint8_t *p;
@@ -1579,57 +1579,22 @@ static void *enc_mtt0_worker(void *arg)
     return NULL;
 }
 
-static int encode_mtt0(const uint8_t *input, size_t len,
-                       const lolz_enc_cfg *cfg_in, lolz_ctx *c,
-                       uint64_t *blocks_out, enc_run_stats *rs)
-{
-    lolz_enc_cfg cfg = *cfg_in;
-    int req;
-    int S = 1;
-    int t;
-    int ldmf_on;
+/* How mtt0 deals an input out to its streams: full rounds of one block per
+ * stream, then the remainder. */
+typedef struct enc_layout {
+    uint32_t dict_field;
+    uint32_t blockbyte;
     uint64_t block_target;
-    uint64_t ulen = (uint64_t)len;
-    uint64_t full_round_bytes;
     uint64_t full_rounds;
     uint64_t rem;
-    uint64_t base_thread_bytes;
-    uint64_t share[ENC_MAX_STREAMS];
+    uint64_t share[ENC_MAX_STREAMS]; /* of the remainder */
     uint64_t expected_blocks[ENC_MAX_STREAMS];
-    uint8_t *tbuf[ENC_MAX_STREAMS];
     size_t tlen[ENC_MAX_STREAMS];
-    enc_thread_result res[ENC_MAX_STREAMS];
-    lolz_ctx *wctx = NULL; /* 64 KiB each: not on the caller's stack */
-    enc_mtt0_job jobs[ENC_MAX_STREAMS];
-    lolz_thread pth[ENC_MAX_STREAMS];
-    int started[ENC_MAX_STREAMS];
-    int ctl_inited = 0;
-    enc_shared_ctl ctl;
-    uint8_t hdr9[9];
-    uint8_t a16buf[2];
-    uint8_t vbuf[4];
-    uint64_t blocks_total = 0u;
-    enc_run_stats rs_total;
-    int ok = 0;
-    enc_worker_prog wprog[ENC_MAX_STREAMS];
+} enc_layout;
 
-    rs_total.chunks = 0u;
-    rs_total.raw_chunks = 0u;
-    memset(wprog, 0, sizeof(wprog));
-    memset(tbuf, 0, sizeof(tbuf));
-    memset(tlen, 0, sizeof(tlen));
-    memset(share, 0, sizeof(share));
-    memset(expected_blocks, 0, sizeof(expected_blocks));
-    memset(jobs, 0, sizeof(jobs));
-    for (t = 0; t < ENC_MAX_STREAMS; t++) {
-        enc_thread_result_init(&res[t]);
-    }
-
-    if (!lolz_progress(c, LOLY_STAGE_HEADER)) {
-        goto done;
-    }
-    req = enc_resolve_threads(cfg_in->threads, len);
-    S = req;
+static int enc_mtt0_streams(const lolz_enc_cfg *cfg, size_t len)
+{
+    int S = enc_resolve_threads(cfg->threads, len);
     if (len == 0u) {
         S = 1;
     } else if ((uint64_t)S > (uint64_t)len) {
@@ -1638,7 +1603,20 @@ static int encode_mtt0(const uint8_t *input, size_t len,
     if (S < 1) {
         S = 1;
     }
+    return S;
+}
 
+static int enc_mtt0_layout(enc_layout *l, const lolz_enc_cfg *cfg, size_t len,
+                           int S, lolz_ctx *c)
+{
+    uint64_t ulen = (uint64_t)len;
+    uint64_t full_round_bytes;
+    uint64_t base_thread_bytes;
+    int t;
+
+    memset(l, 0, sizeof(*l));
+    l->dict_field = cfg->dict_field;
+    l->blockbyte = cfg->blockbyte;
     /* Per-stream header limits.  Keep the existing single-stream values
      * unchanged; for multiple streams bound dictionary and block size by the
      * per-stream share (mirrors the original packer validation and keeps the
@@ -1648,8 +1626,8 @@ static int encode_mtt0(const uint8_t *input, size_t len,
         uint64_t need_dict = (pt + (16u * 1024u * 1024u - 1u)) /
                              (16u * 1024u * 1024u);
         uint64_t need_block = (pt + ENC_TWO_MIB - 1u) / ENC_TWO_MIB;
-        uint64_t du = (uint64_t)cfg.dict_field;
-        uint64_t bu = (uint64_t)cfg.blockbyte + 1u;
+        uint64_t du = (uint64_t)cfg->dict_field;
+        uint64_t bu = (uint64_t)cfg->blockbyte + 1u;
         if (need_dict < 1u) {
             need_dict = 1u;
         }
@@ -1677,93 +1655,156 @@ static int encode_mtt0(const uint8_t *input, size_t len,
         if (bu > 4u * du) {
             bu = 4u * du;
         }
-        cfg.dict_field = (uint32_t)du;
-        cfg.blockbyte = (uint32_t)(bu - 1u);
+        l->dict_field = (uint32_t)du;
+        l->blockbyte = (uint32_t)(bu - 1u);
     }
-    block_target = ((uint64_t)cfg.blockbyte + 1u) * ENC_TWO_MIB;
-    ldmf_on = (cfg.ldmf && cfg.lmode == 0) ? 1 : 0;
+    l->block_target = ((uint64_t)l->blockbyte + 1u) * ENC_TWO_MIB;
 
-    full_round_bytes = block_target * (uint64_t)S;
-    full_rounds = (full_round_bytes > 0u) ? (ulen / full_round_bytes) : 0u;
-    rem = ulen - full_rounds * full_round_bytes;
-    base_thread_bytes = full_rounds * block_target;
-    if (rem > 0u) {
-        uint64_t q = rem / (uint64_t)S;
-        uint64_t r = rem % (uint64_t)S;
-        if (q + r <= block_target) {
-            share[0] = q + r;
+    full_round_bytes = l->block_target * (uint64_t)S;
+    l->full_rounds = (full_round_bytes > 0u) ? (ulen / full_round_bytes) : 0u;
+    l->rem = ulen - l->full_rounds * full_round_bytes;
+    base_thread_bytes = l->full_rounds * l->block_target;
+    if (l->rem > 0u) {
+        uint64_t q = l->rem / (uint64_t)S;
+        uint64_t r = l->rem % (uint64_t)S;
+        if (q + r <= l->block_target) {
+            l->share[0] = q + r;
             for (t = 1; t < S; t++) {
-                share[t] = q;
+                l->share[t] = q;
             }
         } else {
             for (t = 0; t < S; t++) {
-                share[t] = q + (((uint64_t)t < r) ? 1u : 0u);
+                l->share[t] = q + (((uint64_t)t < r) ? 1u : 0u);
             }
         }
     }
     for (t = 0; t < S; t++) {
-        uint64_t total = base_thread_bytes + share[t];
+        uint64_t total = base_thread_bytes + l->share[t];
         if (total > (uint64_t)(~(size_t)0)) {
-            lolz_fail(c, LOLY_ERR_INTERNAL, "thread stream too large");
-            goto done;
+            return lolz_fail(c, LOLY_ERR_INTERNAL, "thread stream too large");
         }
-        tlen[t] = (size_t)total;
-        expected_blocks[t] = full_rounds + ((share[t] > 0u) ? 1u : 0u);
+        l->tlen[t] = (size_t)total;
+        l->expected_blocks[t] = l->full_rounds +
+                                ((l->share[t] > 0u) ? 1u : 0u);
+    }
+    return 1;
+}
+
+void lolz_enc_src_init(lolz_enc_src *src, const lolz_enc_cfg *cfg, size_t len)
+{
+    memset(src, 0, sizeof(*src));
+    src->len = len;
+    src->streams = (cfg->lmode == 1) ? 1 : enc_mtt0_streams(cfg, len);
+}
+
+void lolz_enc_src_free(lolz_enc_src *src)
+{
+    int t;
+    for (t = 0; t < ENC_MAX_STREAMS; t++) {
+        free(src->stream[t]);
+        src->stream[t] = NULL;
+    }
+}
+
+int lolz_enc_src_split(lolz_enc_src *src, const lolz_enc_cfg *cfg,
+                       lolz_enc_read_fn read, void *user, lolz_ctx *c)
+{
+    enc_layout l;
+    int S = src->streams;
+    int t;
+    uint64_t r;
+    uint64_t done = 0u;
+
+    if (!enc_mtt0_layout(&l, cfg, src->len, S, c)) {
+        return -1;
+    }
+    for (t = 0; t < S; t++) {
+        if (l.tlen[t] > 0u) {
+            src->stream[t] = (uint8_t *)malloc(l.tlen[t]);
+            if (src->stream[t] == NULL) {
+                lolz_enc_src_free(src);
+                (void)lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+                return -1;
+            }
+        }
+    }
+    for (r = 0u; r < l.full_rounds; r++) {
+        for (t = 0; t < S; t++) {
+            if (!read(user, src->stream[t] + (size_t)(r * l.block_target),
+                      (size_t)l.block_target)) {
+                lolz_enc_src_free(src);
+                return 0;
+            }
+            done += l.block_target;
+        }
+    }
+    for (t = 0; t < S; t++) {
+        if (l.share[t] == 0u) {
+            continue;
+        }
+        if (!read(user,
+                  src->stream[t] + (size_t)(l.full_rounds * l.block_target),
+                  (size_t)l.share[t])) {
+            lolz_enc_src_free(src);
+            return 0;
+        }
+        done += l.share[t];
+    }
+    if (done != (uint64_t)src->len) {
+        lolz_enc_src_free(src);
+        (void)lolz_fail(c, LOLY_ERR_INTERNAL, "thread layout mismatch");
+        return -1;
+    }
+    src->data = NULL;
+    return 1;
+}
+
+static int encode_mtt0(const lolz_enc_src *src, const lolz_enc_cfg *cfg_in,
+                       lolz_ctx *c, uint64_t *blocks_out, enc_run_stats *rs)
+{
+    lolz_enc_cfg cfg = *cfg_in;
+    int S = src->streams;
+    int t;
+    int ldmf_on;
+    uint64_t block_target;
+    enc_layout layout;
+    const uint8_t *tbuf[ENC_MAX_STREAMS];
+    enc_thread_result res[ENC_MAX_STREAMS];
+    lolz_ctx *wctx = NULL; /* 64 KiB each: not on the caller's stack */
+    enc_mtt0_job jobs[ENC_MAX_STREAMS];
+    lolz_thread pth[ENC_MAX_STREAMS];
+    int started[ENC_MAX_STREAMS];
+    int ctl_inited = 0;
+    enc_shared_ctl ctl;
+    uint8_t hdr9[9];
+    uint8_t a16buf[2];
+    uint8_t vbuf[4];
+    uint64_t blocks_total = 0u;
+    enc_run_stats rs_total;
+    int ok = 0;
+    enc_worker_prog wprog[ENC_MAX_STREAMS];
+
+    rs_total.chunks = 0u;
+    rs_total.raw_chunks = 0u;
+    memset(wprog, 0, sizeof(wprog));
+    memset(tbuf, 0, sizeof(tbuf));
+    memset(jobs, 0, sizeof(jobs));
+    for (t = 0; t < ENC_MAX_STREAMS; t++) {
+        enc_thread_result_init(&res[t]);
     }
 
-    if (S == 1) {
-        tbuf[0] = (uint8_t *)input;
-    } else {
-        uint64_t r;
-        for (t = 0; t < S; t++) {
-            if (tlen[t] > 0u) {
-                tbuf[t] = (uint8_t *)malloc(tlen[t]);
-                if (tbuf[t] == NULL) {
-                    lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
-                    goto done;
-                }
-            }
-        }
-        for (r = 0u; r < full_rounds; r++) {
-            uint64_t round_base = r * full_round_bytes;
-            for (t = 0; t < S; t++) {
-                uint64_t src = round_base + (uint64_t)t * block_target;
-                uint64_t dst = r * block_target;
-                if (src > ulen || block_target > ulen - src ||
-                    dst > (uint64_t)tlen[t] ||
-                    block_target > (uint64_t)tlen[t] - dst) {
-                    lolz_fail(c, LOLY_ERR_INTERNAL,
-                              "thread layout overflow");
-                    goto done;
-                }
-                memcpy(tbuf[t] + (size_t)dst, input + (size_t)src,
-                       (size_t)block_target);
-            }
-        }
-        if (rem > 0u) {
-            uint64_t src_base = full_rounds * full_round_bytes;
-            uint64_t dst_base = full_rounds * block_target;
-            uint64_t consumed = 0u;
-            for (t = 0; t < S; t++) {
-                if (share[t] > 0u) {
-                    if (src_base + consumed + share[t] > ulen ||
-                        dst_base > (uint64_t)tlen[t] ||
-                        share[t] > (uint64_t)tlen[t] - dst_base) {
-                        lolz_fail(c, LOLY_ERR_INTERNAL,
-                                  "thread layout overflow");
-                        goto done;
-                    }
-                    memcpy(tbuf[t] + (size_t)dst_base,
-                           input + (size_t)(src_base + consumed),
-                           (size_t)share[t]);
-                    consumed += share[t];
-                }
-            }
-            if (consumed != rem) {
-                lolz_fail(c, LOLY_ERR_INTERNAL, "thread layout mismatch");
-                goto done;
-            }
-        }
+    if (!lolz_progress(c, LOLY_STAGE_HEADER)) {
+        goto done;
+    }
+    if (!enc_mtt0_layout(&layout, cfg_in, src->len, S, c)) {
+        goto done;
+    }
+    cfg.dict_field = layout.dict_field;
+    cfg.blockbyte = layout.blockbyte;
+    block_target = layout.block_target;
+    ldmf_on = (cfg.ldmf && cfg.lmode == 0) ? 1 : 0;
+    for (t = 0; t < S; t++) {
+        tbuf[t] = (S == 1) ? src->data : src->stream[t];
     }
 
     if (S == 1) {
@@ -1771,11 +1812,11 @@ static int encode_mtt0(const uint8_t *input, size_t len,
         jobs[0].wctx = c;
         jobs[0].cfg = &cfg;
         jobs[0].data = tbuf[0];
-        jobs[0].len = tlen[0];
+        jobs[0].len = layout.tlen[0];
         jobs[0].block_target = block_target;
         jobs[0].ldmf_on = ldmf_on;
         jobs[0].res = &res[0];
-        jobs[0].ok = encode_thread_stream(c, tbuf[0], tlen[0], &cfg,
+        jobs[0].ok = encode_thread_stream(c, tbuf[0], layout.tlen[0], &cfg,
                                           ldmf_on, block_target, &res[0]);
         if (!jobs[0].ok) {
             goto done;
@@ -1798,7 +1839,7 @@ static int encode_mtt0(const uint8_t *input, size_t len,
             jobs[t].wctx = &wctx[t];
             jobs[t].cfg = &cfg;
             jobs[t].data = tbuf[t];
-            jobs[t].len = tlen[t];
+            jobs[t].len = layout.tlen[t];
             jobs[t].block_target = block_target;
             jobs[t].ldmf_on = ldmf_on;
             jobs[t].res = &res[t];
@@ -1847,7 +1888,7 @@ static int encode_mtt0(const uint8_t *input, size_t len,
     }
 
     for (t = 0; t < S; t++) {
-        if (res[t].nrecs != expected_blocks[t]) {
+        if (res[t].nrecs != layout.expected_blocks[t]) {
             lolz_fail(c, LOLY_ERR_INTERNAL, "record count mismatch");
             goto done;
         }
@@ -1946,11 +1987,6 @@ static int encode_mtt0(const uint8_t *input, size_t len,
 done:
     if (ctl_inited) {
         enc_shared_ctl_destroy(&ctl);
-    }
-    for (t = 0; t < ENC_MAX_STREAMS; t++) {
-        if (tbuf[t] != NULL && tbuf[t] != (uint8_t *)input) {
-            free(tbuf[t]);
-        }
     }
     for (t = 0; t < ENC_MAX_STREAMS; t++) {
         enc_thread_result_free(&res[t]);
@@ -2419,14 +2455,14 @@ done:
     return ok;
 }
 
-static int encode_core(const uint8_t *input, size_t len,
+static int encode_core(const lolz_enc_src *src,
                        const lolz_enc_cfg *cfg, lolz_ctx *c,
                        uint64_t *blocks_out, enc_run_stats *rs)
 {
     if (cfg->lmode == 1) {
-        return encode_mtt1(input, len, cfg, c, blocks_out, rs);
+        return encode_mtt1(src->data, src->len, cfg, c, blocks_out, rs);
     }
-    return encode_mtt0(input, len, cfg, c, blocks_out, rs);
+    return encode_mtt0(src, cfg, c, blocks_out, rs);
 }
 
 static loly_status_t capture_write(void *user_data, const loly_u8 *data,
@@ -2439,7 +2475,7 @@ static loly_status_t capture_write(void *user_data, const loly_u8 *data,
     return LOLY_OK;
 }
 
-static int capture_run(const uint8_t *input, size_t len,
+static int capture_run(const lolz_enc_src *src,
                        const lolz_enc_cfg *cfg, lolz_ctx *c,
                        enc_buf *out, uint64_t *blocks_out,
                        enc_run_stats *rs)
@@ -2461,7 +2497,7 @@ static int capture_run(const uint8_t *input, size_t len,
     tc->processed_input = 0u;
     tc->progress_pass = c->progress_pass;
     tc->progress_pass_count = c->progress_pass_count;
-    ok = encode_core(input, len, cfg, tc, blocks_out, rs);
+    ok = encode_core(src, cfg, tc, blocks_out, rs);
     c->degraded |= tc->degraded;
     if (ok) {
         ok = lolz_out_flush(tc);
@@ -2503,8 +2539,7 @@ typedef struct enc_par {
 typedef struct enc_job {
     lolz_enc_cfg cfg;
     enc_par *par;
-    const uint8_t *input;
-    size_t len;
+    const lolz_enc_src *src;
     lolz_ctx ctx;
     lolz_thread th;
     int running;          /* thread created and not yet joined */
@@ -2518,13 +2553,15 @@ typedef struct enc_job {
     enc_run_stats rs;
 } enc_job;
 
-static void enc_par_init(enc_par *par, const lolz_enc_cfg *cfg, size_t len)
+static void enc_par_init(enc_par *par, const lolz_enc_cfg *cfg,
+                         const lolz_enc_src *src)
 {
+    size_t len = src->len;
     uint64_t mem = lolz_phys_mem() / 4u;
     uint64_t cap = (sizeof(void *) < 8u) ? ((uint64_t)256u << 20)
                                          : ((uint64_t)4u << 30);
     memset(par, 0, sizeof(*par));
-    if (!cfg->parallel || len < ENC_PAR_MIN_INPUT ||
+    if (!cfg->parallel || len < ENC_PAR_MIN_INPUT || src->streams != 1 ||
         enc_resolve_threads(cfg->threads, len) != 1 || lolz_num_cpus() < 2) {
         return;
     }
@@ -2562,7 +2599,7 @@ static int enc_job_progress(void *user_data, const loly_codec_progress_t *p)
 static void *enc_job_main(void *arg)
 {
     enc_job *j = (enc_job *)arg;
-    j->ok = capture_run(j->input, j->len, &j->cfg, &j->ctx, &j->out,
+    j->ok = capture_run(j->src, &j->cfg, &j->ctx, &j->out,
                         &j->blocks, &j->rs);
     lolz_mutex_lock(&j->par->lock);
     j->done = 1;
@@ -2580,8 +2617,8 @@ static void enc_job_config(enc_job *j, const lolz_enc_cfg *cfg)
 }
 
 /* Prepare a pass and, when allowed, start it on a helper thread. */
-static void enc_job_start(enc_job *j, enc_par *par, const uint8_t *input,
-                          size_t len, const lolz_enc_cfg *cfg,
+static void enc_job_start(enc_job *j, enc_par *par,
+                          const lolz_enc_src *src, const lolz_enc_cfg *cfg,
                           const lolz_ctx *c)
 {
     uint64_t need;
@@ -2590,13 +2627,12 @@ static void enc_job_start(enc_job *j, enc_par *par, const uint8_t *input,
     if (!par->enabled) {
         return;
     }
-    need = enc_pass_memory(cfg, len);
+    need = enc_pass_memory(cfg, src->len);
     if (need > par->mem_left) {
         return;
     }
     j->par = par;
-    j->input = input;
-    j->len = len;
+    j->src = src;
     j->ctx = *c;
     lolz_err_init(&j->ctx);
     j->ctx.progress = enc_job_progress;
@@ -2613,7 +2649,7 @@ static void enc_job_join(enc_job *j)
         (void)lolz_thread_join(j->th);
         j->running = 0;
         j->finished = 1;
-        j->par->mem_left += enc_pass_memory(&j->cfg, j->len);
+        j->par->mem_left += enc_pass_memory(&j->cfg, j->src->len);
     }
 }
 
@@ -2682,7 +2718,7 @@ static int enc_job_watch(enc_job *j, lolz_ctx *c)
  * jobs/n are all the passes, so that a helper that failed (usually out of
  * memory) can be retried alone. */
 static int enc_job_collect(enc_job *j, enc_job *jobs, int n,
-                           const uint8_t *input, size_t len, lolz_ctx *c,
+                           const lolz_enc_src *src, lolz_ctx *c,
                            enc_buf *out, uint64_t *blocks,
                            enc_run_stats *rs)
 {
@@ -2719,14 +2755,14 @@ static int enc_job_collect(enc_job *j, enc_job *jobs, int n,
         }
         c->processed_input = 0u;
     }
-    return capture_run(input, len, &j->cfg, c, out, blocks, rs);
+    return capture_run(src, &j->cfg, c, out, blocks, rs);
 }
 
 /* A pass run by the calling thread while helpers may be active: if it fails,
  * or had to cut corners, for lack of memory, wait for them to finish and try
  * once more. */
-static int enc_main_pass(enc_job *jobs, int n, const uint8_t *input,
-                         size_t len, const lolz_enc_cfg *cfg, lolz_ctx *c,
+static int enc_main_pass(enc_job *jobs, int n, const lolz_enc_src *src,
+                         const lolz_enc_cfg *cfg, lolz_ctx *c,
                          enc_buf *out, uint64_t *blocks, enc_run_stats *rs)
 {
     lolz_ctx *probe;
@@ -2741,7 +2777,7 @@ static int enc_main_pass(enc_job *jobs, int n, const uint8_t *input,
     }
     *probe = *c;
     probe->degraded = 0;
-    if (capture_run(input, len, cfg, probe, out, blocks, rs)) {
+    if (capture_run(src, cfg, probe, out, blocks, rs)) {
         if (helpers == 0 || !probe->degraded) {
             free(probe);
             return 1;
@@ -2759,15 +2795,15 @@ static int enc_main_pass(enc_job *jobs, int n, const uint8_t *input,
     rs->chunks = 0u;
     rs->raw_chunks = 0u;
     c->processed_input = 0u;
-    return capture_run(input, len, cfg, c, out, blocks, rs);
+    return capture_run(src, cfg, c, out, blocks, rs);
 }
 
-static int enc_auto_passes(const uint8_t *input, size_t len,
+static int enc_auto_passes(const lolz_enc_src *src,
                            const lolz_enc_cfg *cfg, lolz_ctx *c,
                            uint64_t *blocks_out, enc_par *par,
                            enc_job jobs[4]);
 
-int lolz_enc_stream_encode(const uint8_t *input, size_t len,
+int lolz_enc_stream_encode(const lolz_enc_src *src,
                            const lolz_enc_cfg *cfg, lolz_ctx *c,
                            uint64_t *blocks_out)
 {
@@ -2778,7 +2814,7 @@ int lolz_enc_stream_encode(const uint8_t *input, size_t len,
         rs.chunks = 0u;
         rs.raw_chunks = 0u;
         cw.screen = 0;
-        return encode_core(input, len, &cw, c, blocks_out, &rs);
+        return encode_core(src, &cw, c, blocks_out, &rs);
     }
     {
         enc_par par;
@@ -2788,8 +2824,8 @@ int lolz_enc_stream_encode(const uint8_t *input, size_t len,
         if (jobs == NULL) {
             return lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
         }
-        enc_par_init(&par, cfg, len);
-        ok = enc_auto_passes(input, len, cfg, c, blocks_out, &par, jobs);
+        enc_par_init(&par, cfg, src);
+        ok = enc_auto_passes(src, cfg, c, blocks_out, &par, jobs);
         enc_jobs_drop(jobs, 4);
         enc_par_destroy(&par);
         free(jobs);
@@ -2797,11 +2833,12 @@ int lolz_enc_stream_encode(const uint8_t *input, size_t len,
     }
 }
 
-static int enc_auto_passes(const uint8_t *input, size_t len,
+static int enc_auto_passes(const lolz_enc_src *src,
                            const lolz_enc_cfg *cfg, lolz_ctx *c,
                            uint64_t *blocks_out, enc_par *par,
                            enc_job jobs[4])
 {
+    size_t len = src->len;
     {
         lolz_enc_cfg cg = *cfg;
         lolz_enc_cfg co = *cfg;
@@ -2846,7 +2883,7 @@ static int enc_auto_passes(const uint8_t *input, size_t len,
         c->processed_input = 0u;
         /* Passes 2 and 3 do not depend on pass 1.  Pass 3 assumes that the
          * optimal parser wins pass 2, which it almost always does. */
-        enc_job_start(&jobs[0], par, input, len, &co, c);
+        enc_job_start(&jobs[0], par, src, &co, c);
         if (tune_model) {
             ct.parser_mode = LOLZ_ENC_PARSER_OPTIMAL;
             ct.bm = 0;
@@ -2854,9 +2891,9 @@ static int enc_auto_passes(const uint8_t *input, size_t len,
             ct.bll = 4;
             ct.blr = 4;
             ct.blo = 8;
-            enc_job_start(&jobs[1], par, input, len, &ct, c);
+            enc_job_start(&jobs[1], par, src, &ct, c);
         }
-        if (!enc_main_pass(jobs, 4, input, len, &cg, c, &tmp, &tmp_blocks,
+        if (!enc_main_pass(jobs, 4, src, &cg, c, &tmp, &tmp_blocks,
                            &tmp_rs)) {
             return 0;
         }
@@ -2890,7 +2927,7 @@ static int enc_auto_passes(const uint8_t *input, size_t len,
         tmp_blocks = 0u;
         c->progress_pass = 2u;
         c->processed_input = 0u;
-        if (!enc_job_collect(&jobs[0], jobs, 4, input, len, c, &tmp,
+        if (!enc_job_collect(&jobs[0], jobs, 4, src, c, &tmp,
                              &tmp_blocks, &tmp_rs)) {
             buf_free(&best);
             return 0;
@@ -2923,7 +2960,7 @@ static int enc_auto_passes(const uint8_t *input, size_t len,
             tmp_blocks = 0u;
             c->progress_pass = 3u;
             c->processed_input = 0u;
-            if (!enc_job_collect(&jobs[1], jobs, 4, input, len, c, &tmp,
+            if (!enc_job_collect(&jobs[1], jobs, 4, src, c, &tmp,
                                  &tmp_blocks, &tmp_rs)) {
                 buf_free(&best);
                 return 0;
@@ -2956,7 +2993,7 @@ static int enc_auto_passes(const uint8_t *input, size_t len,
             /* The segmented pass is only wanted if best stays above len/64
              * after the class 0 one; started early, dropped if it is not. */
             if (best.len > len / 64u) {
-                enc_job_start(&jobs[3], par, input, len, &cs, c);
+                enc_job_start(&jobs[3], par, src, &cs, c);
             }
             enc_job_config(&jobs[2], &cr);
             enc_job_config(&jobs[3], &cs);
@@ -2966,7 +3003,7 @@ static int enc_auto_passes(const uint8_t *input, size_t len,
             tmp_blocks = 0u;
             c->progress_pass = passes - 1u;
             c->processed_input = 0u;
-            if (!enc_main_pass(jobs, 4, input, len, &cr, c, &tmp,
+            if (!enc_main_pass(jobs, 4, src, &cr, c, &tmp,
                                &tmp_blocks, &tmp_rs)) {
                 buf_free(&best);
                 return 0;
@@ -2990,7 +3027,7 @@ static int enc_auto_passes(const uint8_t *input, size_t len,
             tmp_blocks = 0u;
             c->progress_pass = passes;
             c->processed_input = 0u;
-            if (!enc_job_collect(&jobs[3], jobs, 4, input, len, c, &tmp,
+            if (!enc_job_collect(&jobs[3], jobs, 4, src, c, &tmp,
                                  &tmp_blocks, &tmp_rs)) {
                 buf_free(&best);
                 return 0;

@@ -50,12 +50,43 @@ typedef struct lolz_enc_cfg {
     int rolz_rd;          /* -1 = off, else header rd with rt=1           */
 } lolz_enc_cfg;
 
+#define LOLZ_ENC_MAX_STREAMS 16
+
 /*
- * Encode input[0..len) as a complete lolz v22c4b stream into ctx's sink.
+ * The input as the encoder holds it: one copy.  mtt0 with several streams
+ * deals the blocks out to one buffer per stream (lolz_enc_src_split) and the
+ * whole input is then no longer needed; everything else encodes from data.
+ */
+typedef struct lolz_enc_src {
+    const uint8_t *data;  /* whole input, not owned; NULL once split */
+    size_t len;
+    int streams;          /* mtt0 streams; 1 means no split */
+    uint8_t *stream[LOLZ_ENC_MAX_STREAMS]; /* owned, when streams > 1 */
+} lolz_enc_src;
+
+/* Fills dst with the next len input bytes; returns 0 when it cannot. */
+typedef int (*lolz_enc_read_fn)(void *user, uint8_t *dst, size_t len);
+
+/* Fixes the stream count for an input of len bytes; data is left NULL. */
+void lolz_enc_src_init(lolz_enc_src *src, const lolz_enc_cfg *cfg,
+                       size_t len);
+
+/*
+ * Builds the per-stream buffers (src->streams > 1), taking the input in order
+ * from read.  Returns 1 on success, 0 when read failed, -1 out of memory
+ * (recorded in ctx only in the last case).
+ */
+int lolz_enc_src_split(lolz_enc_src *src, const lolz_enc_cfg *cfg,
+                       lolz_enc_read_fn read, void *user, lolz_ctx *c);
+
+void lolz_enc_src_free(lolz_enc_src *src);
+
+/*
+ * Encode src as a complete lolz v22c4b stream into ctx's sink.
  * Returns 1 on success; on failure records an error in ctx and returns 0.
  * On success *blocks_out receives the number of stream records/blocks.
  */
-int lolz_enc_stream_encode(const uint8_t *input, size_t len,
+int lolz_enc_stream_encode(const lolz_enc_src *src,
                            const lolz_enc_cfg *cfg, lolz_ctx *c,
                            uint64_t *blocks_out);
 

@@ -4,6 +4,11 @@ loly NEWS
 Unreleased
 ----------
 
+* Changed: less memory while compressing with several streams: the input is
+  held once, not once whole and once split by stream.  A regular file is read
+  straight into the stream buffers; a pipe is loaded first and released after
+  the split.  Buffer inputs (filtered data, solid blocks) still hold the
+  caller's buffer too.  Compressed output is unchanged.
 * Changed: less memory while compressing.  The match finder's table of
   previous positions is now a ring the size of the dictionary plus one chunk,
   instead of 4 bytes per input byte.  It saves memory only when a stream is

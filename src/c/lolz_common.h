@@ -213,6 +213,20 @@ static inline void lolz_ring_special_tail(lolz_ring *r, uint64_t cur, int sid)
 
 /* Input loading. */
 int lolz_input_validate(const loly_input_t *in, char *msg);
+/* A regular file read in order, when its remaining size is known. */
+typedef struct lolz_input_file {
+    int fd;
+    FILE *fp;       /* opened here (path input), else NULL */
+    int64_t start;  /* position to rewind to */
+    size_t len;     /* bytes from start to the end */
+} lolz_input_file;
+
+/* 0 when the input is not such a file: load it with lolz_input_load. */
+int lolz_input_file_open(const loly_input_t *in, lolz_input_file *f);
+int lolz_input_file_read(lolz_input_file *f, uint8_t *dst, size_t len);
+int lolz_input_file_at_end(lolz_input_file *f);
+/* rewind: put the caller's descriptor back; 0 when that fails. */
+int lolz_input_file_close(lolz_input_file *f, int rewind);
 int lolz_input_load(const loly_input_t *in, uint8_t **buf, size_t *len,
                     int *allocated, loly_status_t *st, char *msg);
 void lolz_input_free(uint8_t *buf, int allocated);
