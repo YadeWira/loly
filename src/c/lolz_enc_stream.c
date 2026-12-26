@@ -6,6 +6,7 @@
 #include "lolz_enc_stream.h"
 #include "lolz_enc_lz.h"
 #include "lolz_enc_ldmf.h"
+#include "lolz_enc_out.h"
 #include "lolz_enc_parser.h"
 #include "lolz_enc_rans.h"
 #include "lolz_port.h"
@@ -1028,11 +1029,11 @@ static int flush_hstream(lolz_enc_evvec *hdr_ev, uint8_t **H_out,
     return 1;
 }
 
-static int emit_u32_bytes(lolz_ctx *c, uint32_t v)
+static int out_u32(lolz_enc_out *o, uint32_t v, lolz_ctx *c)
 {
     uint8_t b[4];
     put_le32(b, v);
-    return lolz_out_bytes(c, b, 4u);
+    return lolz_enc_out_copy(o, b, 4u, c);
 }
 
 static size_t enc_src_end_gt(const lolz_enc_ldmf_plan *plan, uint64_t target)
@@ -1760,7 +1761,8 @@ int lolz_enc_src_split(lolz_enc_src *src, const lolz_enc_cfg *cfg,
 }
 
 static int encode_mtt0(const lolz_enc_src *src, const lolz_enc_cfg *cfg_in,
-                       lolz_ctx *c, uint64_t *blocks_out, enc_run_stats *rs)
+                       lolz_ctx *c, lolz_enc_out *out,
+                       uint64_t *blocks_out, enc_run_stats *rs)
 {
     lolz_enc_cfg cfg = *cfg_in;
     int S = src->streams;
@@ -1914,7 +1916,7 @@ static int encode_mtt0(const lolz_enc_src *src, const lolz_enc_cfg *cfg_in,
         }
     }
     build_settings_header(hdr9, &cfg, 0, S);
-    if (!lolz_out_bytes(c, hdr9, 9u)) {
+    if (!lolz_enc_out_copy(out, hdr9, 9u, c)) {
         goto done;
     }
     for (t = 0; t < S; t++) {
@@ -1929,8 +1931,8 @@ static int encode_mtt0(const lolz_enc_src *src, const lolz_enc_cfg *cfg_in,
                 lolz_fail(c, LOLY_ERR_INTERNAL, "ldmf blob too large");
                 goto done;
             }
-            if (!emit_u32_bytes(c, (uint32_t)res[t].blob_len) ||
-                !lolz_out_bytes(c, res[t].blob, res[t].blob_len)) {
+            if (!out_u32(out, (uint32_t)res[t].blob_len, c) ||
+                !lolz_enc_out_take(out, &res[t].blob, res[t].blob_len, c)) {
                 goto done;
             }
         }
@@ -1940,9 +1942,9 @@ static int encode_mtt0(const lolz_enc_src *src, const lolz_enc_cfg *cfg_in,
         }
         put_le16(a16buf, (uint32_t)a16);
         put_le32(vbuf, (uint32_t)res[t].Hlen);
-        if (!lolz_out_bytes(c, a16buf, 2u) ||
-            !lolz_out_bytes(c, vbuf, 4u) ||
-            !lolz_out_bytes(c, res[t].H, res[t].Hlen)) {
+        if (!lolz_enc_out_copy(out, a16buf, 2u, c) ||
+            !lolz_enc_out_copy(out, vbuf, 4u, c) ||
+            !lolz_enc_out_take(out, &res[t].H, res[t].Hlen, c)) {
             goto done;
         }
     }
@@ -1956,7 +1958,7 @@ static int encode_mtt0(const lolz_enc_src *src, const lolz_enc_cfg *cfg_in,
         }
         for (r = 0u; r < max_recs; r++) {
             for (t = 0; t < S; t++) {
-                const enc_record *rec;
+                enc_record *rec;
                 if (r >= res[t].nrecs) {
                     continue;
                 }
@@ -1965,14 +1967,14 @@ static int encode_mtt0(const lolz_enc_src *src, const lolz_enc_cfg *cfg_in,
                     lolz_fail(c, LOLY_ERR_INTERNAL, "record too large");
                     goto done;
                 }
-                if (!emit_u32_bytes(c, (uint32_t)rec->len) ||
-                    !lolz_out_bytes(c, rec->data, rec->len)) {
+                if (!out_u32(out, (uint32_t)rec->len, c) ||
+                    !lolz_enc_out_take(out, &rec->data, rec->len, c)) {
                     goto done;
                 }
             }
         }
     }
-    if (!emit_u32_bytes(c, 0u)) {
+    if (!out_u32(out, 0u, c)) {
         goto done;
     }
     for (t = 0; t < S; t++) {
@@ -2208,7 +2210,8 @@ done:
 
 static int encode_mtt1(const uint8_t *input, size_t len,
                        const lolz_enc_cfg *cfg, lolz_ctx *c,
-                       uint64_t *blocks_out, enc_run_stats *rs)
+                       lolz_enc_out *out, uint64_t *blocks_out,
+                       enc_run_stats *rs)
 {
     uint64_t block_target = ((uint64_t)cfg->blockbyte + 1u) * ENC_TWO_MIB;
     uint64_t nblocks64;
@@ -2421,21 +2424,21 @@ static int encode_mtt1(const uint8_t *input, size_t len,
     if (!lolz_progress(c, LOLY_STAGE_OUTPUT)) {
         goto done;
     }
-    if (!lolz_out_bytes(c, hdr9, 9u) ||
-        !lolz_out_bytes(c, a16buf, 2u)) {
+    if (!lolz_enc_out_copy(out, hdr9, 9u, c) ||
+        !lolz_enc_out_copy(out, a16buf, 2u, c)) {
         goto done;
     }
     for (i = 0u; i < nblocks; i++) {
         put_le32(vbuf, (uint32_t)results[i].Hlen);
         put_le32(lbuf, (uint32_t)results[i].reclen);
-        if (!lolz_out_bytes(c, vbuf, 4u) ||
-            !lolz_out_bytes(c, results[i].H, results[i].Hlen) ||
-            !lolz_out_bytes(c, lbuf, 4u) ||
-            !lolz_out_bytes(c, results[i].rec, results[i].reclen)) {
+        if (!lolz_enc_out_copy(out, vbuf, 4u, c) ||
+            !lolz_enc_out_take(out, &results[i].H, results[i].Hlen, c) ||
+            !lolz_enc_out_copy(out, lbuf, 4u, c) ||
+            !lolz_enc_out_take(out, &results[i].rec, results[i].reclen, c)) {
             goto done;
         }
     }
-    if (!emit_u32_bytes(c, 0u)) {
+    if (!out_u32(out, 0u, c)) {
         goto done;
     }
     *blocks_out = (uint64_t)nblocks;
@@ -2457,33 +2460,26 @@ done:
 
 static int encode_core(const lolz_enc_src *src,
                        const lolz_enc_cfg *cfg, lolz_ctx *c,
-                       uint64_t *blocks_out, enc_run_stats *rs)
+                       lolz_enc_out *out, uint64_t *blocks_out,
+                       enc_run_stats *rs)
 {
     if (cfg->lmode == 1) {
-        return encode_mtt1(src->data, src->len, cfg, c, blocks_out, rs);
+        return encode_mtt1(src->data, src->len, cfg, c, out, blocks_out, rs);
     }
-    return encode_mtt0(src, cfg, c, blocks_out, rs);
+    return encode_mtt0(src, cfg, c, out, blocks_out, rs);
 }
 
-static loly_status_t capture_write(void *user_data, const loly_u8 *data,
-                                   size_t len)
-{
-    enc_buf *b = (enc_buf *)user_data;
-    if (!buf_append(b, data, len)) {
-        return LOLY_ERR_INTERNAL;
-    }
-    return LOLY_OK;
-}
-
+/* One complete candidate encode into out, which stays empty on failure.  It
+ * runs on its own context, so that nothing reaches the sink. */
 static int capture_run(const lolz_enc_src *src,
                        const lolz_enc_cfg *cfg, lolz_ctx *c,
-                       enc_buf *out, uint64_t *blocks_out,
+                       lolz_enc_out *out, uint64_t *blocks_out,
                        enc_run_stats *rs)
 {
     lolz_ctx *tc;
     int ok;
 
-    buf_init(out);
+    lolz_enc_out_init(out);
     tc = (lolz_ctx *)malloc(sizeof(*tc));
     if (tc == NULL) {
         return lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
@@ -2491,26 +2487,20 @@ static int capture_run(const lolz_enc_src *src,
     lolz_err_init(tc);
     tc->in = c->in;
     tc->in_len = c->in_len;
-    lolz_out_init(tc, capture_write, out, 0, 0u, c->progress,
-                  c->progress_user);
+    lolz_out_init(tc, NULL, NULL, 0, 0u, c->progress, c->progress_user);
     tc->total_input = c->total_input;
     tc->processed_input = 0u;
     tc->progress_pass = c->progress_pass;
     tc->progress_pass_count = c->progress_pass_count;
-    ok = encode_core(src, cfg, tc, blocks_out, rs);
+    ok = encode_core(src, cfg, tc, out, blocks_out, rs);
     c->degraded |= tc->degraded;
-    if (ok) {
-        ok = lolz_out_flush(tc);
-    }
     if (!ok) {
         if (tc->failed) {
             lolz_fail(c, tc->status, "%s", tc->err);
-        } else if (out->failed) {
-            lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
         } else {
             lolz_fail(c, LOLY_ERR_INTERNAL, "encode failed");
         }
-        buf_free(out);
+        lolz_enc_out_free(out);
         free(tc);
         return 0;
     }
@@ -2548,7 +2538,7 @@ typedef struct enc_job {
     int stop;             /* guarded by par->lock */
     int done;             /* guarded by par->lock */
     uint64_t processed;   /* guarded by par->lock */
-    enc_buf out;
+    lolz_enc_out out;
     uint64_t blocks;
     enc_run_stats rs;
 } enc_job;
@@ -2664,7 +2654,7 @@ static void enc_job_drop(enc_job *j)
     }
     if (j->finished) {
         if (j->ok) {
-            buf_free(&j->out);
+            lolz_enc_out_free(&j->out);
         }
         j->finished = 0;
     }
@@ -2719,7 +2709,7 @@ static int enc_job_watch(enc_job *j, lolz_ctx *c)
  * memory) can be retried alone. */
 static int enc_job_collect(enc_job *j, enc_job *jobs, int n,
                            const lolz_enc_src *src, lolz_ctx *c,
-                           enc_buf *out, uint64_t *blocks,
+                           lolz_enc_out *out, uint64_t *blocks,
                            enc_run_stats *rs)
 {
     c->processed_input = 0u;
@@ -2737,14 +2727,14 @@ static int enc_job_collect(enc_job *j, enc_job *jobs, int n,
             *rs = j->rs;
             c->processed_input = c->total_input;
             if (!lolz_progress(c, LOLY_STAGE_ENCODE)) {
-                buf_free(out);
+                lolz_enc_out_free(out);
                 return 0;
             }
             return 1;
         }
         /* Failed, or squeezed for memory: retry it alone. */
         if (j->ok) {
-            buf_free(&j->out);
+            lolz_enc_out_free(&j->out);
         }
         j->finished = 0;
         {
@@ -2763,7 +2753,7 @@ static int enc_job_collect(enc_job *j, enc_job *jobs, int n,
  * once more. */
 static int enc_main_pass(enc_job *jobs, int n, const lolz_enc_src *src,
                          const lolz_enc_cfg *cfg, lolz_ctx *c,
-                         enc_buf *out, uint64_t *blocks, enc_run_stats *rs)
+                         lolz_enc_out *out, uint64_t *blocks, enc_run_stats *rs)
 {
     lolz_ctx *probe;
     int i;
@@ -2782,7 +2772,7 @@ static int enc_main_pass(enc_job *jobs, int n, const lolz_enc_src *src,
             free(probe);
             return 1;
         }
-        buf_free(out);
+        lolz_enc_out_free(out);
     } else if (helpers == 0 || probe->status == LOLY_ERR_CANCELLED) {
         (void)lolz_fail(c, probe->status, "%s", probe->err);
         free(probe);
@@ -2814,7 +2804,15 @@ int lolz_enc_stream_encode(const lolz_enc_src *src,
         rs.chunks = 0u;
         rs.raw_chunks = 0u;
         cw.screen = 0;
-        return encode_core(src, &cw, c, blocks_out, &rs);
+        {
+            lolz_enc_out out;
+            int ok;
+            lolz_enc_out_init(&out);
+            ok = encode_core(src, &cw, c, &out, blocks_out, &rs) &&
+                 lolz_enc_out_emit(&out, c);
+            lolz_enc_out_free(&out);
+            return ok;
+        }
     }
     {
         enc_par par;
@@ -2845,8 +2843,8 @@ static int enc_auto_passes(const lolz_enc_src *src,
         lolz_enc_cfg ct = *cfg;
         lolz_enc_cfg cs = *cfg;
         lolz_enc_cfg cr;
-        enc_buf best;
-        enc_buf tmp;
+        lolz_enc_out best;
+        lolz_enc_out tmp;
         enc_run_stats best_rs;
         enc_run_stats tmp_rs;
         uint64_t best_blocks = 0u;
@@ -2856,7 +2854,7 @@ static int enc_auto_passes(const lolz_enc_src *src,
         int tune_model;
         uint32_t passes;
 
-        buf_init(&best);
+        lolz_enc_out_init(&best);
         best_rs.chunks = 0u;
         best_rs.raw_chunks = 0u;
         tune_model = cfg->model_pass &&
@@ -2906,18 +2904,16 @@ static int enc_auto_passes(const lolz_enc_src *src,
             c->progress_pass_count = 1u;
             c->processed_input = c->total_input;
             if (!lolz_progress(c, LOLY_STAGE_OUTPUT) ||
-                !lolz_out_bytes(c, tmp.p, tmp.len)) {
-                buf_free(&tmp);
+                !lolz_enc_out_emit(&tmp, c)) {
+                lolz_enc_out_free(&tmp);
                 return 0;
             }
             *blocks_out = tmp_blocks;
-            buf_free(&tmp);
+            lolz_enc_out_free(&tmp);
             return 1;
         }
         best = tmp;
-        tmp.p = NULL;
-        tmp.len = 0u;
-        tmp.cap = 0u;
+        lolz_enc_out_init(&tmp);
         best_blocks = tmp_blocks;
         best_rs = tmp_rs;
         best_parser = LOLZ_ENC_PARSER_GREEDY;
@@ -2929,20 +2925,18 @@ static int enc_auto_passes(const lolz_enc_src *src,
         c->processed_input = 0u;
         if (!enc_job_collect(&jobs[0], jobs, 4, src, c, &tmp,
                              &tmp_blocks, &tmp_rs)) {
-            buf_free(&best);
+            lolz_enc_out_free(&best);
             return 0;
         }
         if (tmp.len <= best.len) {
-            buf_free(&best);
+            lolz_enc_out_free(&best);
             best = tmp;
-            tmp.p = NULL;
-            tmp.len = 0u;
-            tmp.cap = 0u;
+            lolz_enc_out_init(&tmp);
             best_blocks = tmp_blocks;
             best_rs = tmp_rs;
             best_parser = LOLZ_ENC_PARSER_OPTIMAL;
         } else {
-            buf_free(&tmp);
+            lolz_enc_out_free(&tmp);
         }
 
         all_raw = (best_rs.chunks > 0u && best_rs.raw_chunks == best_rs.chunks);
@@ -2962,19 +2956,17 @@ static int enc_auto_passes(const lolz_enc_src *src,
             c->processed_input = 0u;
             if (!enc_job_collect(&jobs[1], jobs, 4, src, c, &tmp,
                                  &tmp_blocks, &tmp_rs)) {
-                buf_free(&best);
+                lolz_enc_out_free(&best);
                 return 0;
             }
             if (tmp.len < best.len) {
-                buf_free(&best);
+                lolz_enc_out_free(&best);
                 best = tmp;
-                tmp.p = NULL;
-                tmp.len = 0u;
-                tmp.cap = 0u;
+                lolz_enc_out_init(&tmp);
                 best_blocks = tmp_blocks;
                 cs = ct;
             } else {
-                buf_free(&tmp);
+                lolz_enc_out_free(&tmp);
             }
         }
         /* Both extra candidates take their models from pass 3's outcome. */
@@ -3005,18 +2997,16 @@ static int enc_auto_passes(const lolz_enc_src *src,
             c->processed_input = 0u;
             if (!enc_main_pass(jobs, 4, src, &cr, c, &tmp,
                                &tmp_blocks, &tmp_rs)) {
-                buf_free(&best);
+                lolz_enc_out_free(&best);
                 return 0;
             }
             if (tmp.len < best.len) {
-                buf_free(&best);
+                lolz_enc_out_free(&best);
                 best = tmp;
-                tmp.p = NULL;
-                tmp.len = 0u;
-                tmp.cap = 0u;
+                lolz_enc_out_init(&tmp);
                 best_blocks = tmp_blocks;
             } else {
-                buf_free(&tmp);
+                lolz_enc_out_free(&tmp);
             }
         }
         /* Segmented candidate: short chunks, each with its own data model.
@@ -3029,18 +3019,16 @@ static int enc_auto_passes(const lolz_enc_src *src,
             c->processed_input = 0u;
             if (!enc_job_collect(&jobs[3], jobs, 4, src, c, &tmp,
                                  &tmp_blocks, &tmp_rs)) {
-                buf_free(&best);
+                lolz_enc_out_free(&best);
                 return 0;
             }
             if (tmp.len < best.len) {
-                buf_free(&best);
+                lolz_enc_out_free(&best);
                 best = tmp;
-                tmp.p = NULL;
-                tmp.len = 0u;
-                tmp.cap = 0u;
+                lolz_enc_out_init(&tmp);
                 best_blocks = tmp_blocks;
             } else {
-                buf_free(&tmp);
+                lolz_enc_out_free(&tmp);
             }
         }
         enc_jobs_drop(jobs, 4);
@@ -3049,12 +3037,12 @@ static int enc_auto_passes(const lolz_enc_src *src,
         c->progress_pass_count = 1u;
         c->processed_input = c->total_input;
         if (!lolz_progress(c, LOLY_STAGE_OUTPUT) ||
-            !lolz_out_bytes(c, best.p, best.len)) {
-            buf_free(&best);
+            !lolz_enc_out_emit(&best, c)) {
+            lolz_enc_out_free(&best);
             return 0;
         }
         *blocks_out = best_blocks;
-        buf_free(&best);
+        lolz_enc_out_free(&best);
         return 1;
     }
 }
