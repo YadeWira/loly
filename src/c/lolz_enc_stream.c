@@ -2760,8 +2760,21 @@ static void enc_par_destroy(enc_par *par)
  * the fixed model/event tables. */
 static uint64_t enc_pass_memory(const lolz_enc_cfg *cfg, size_t len)
 {
-    return (uint64_t)cfg->dict_field * ((uint64_t)16u << 20) +
-           (uint64_t)len * 6u + ((uint64_t)96u << 20);
+    uint64_t dict = (uint64_t)cfg->dict_field * ((uint64_t)16u << 20);
+    uint64_t fixed = (uint64_t)96u << 20;
+    if (cfg->stream) {
+        /* ring, window and match finder chains; records are on disk */
+        uint64_t window = dict + ((uint64_t)cfg->blockbyte + 1u) * ENC_TWO_MIB;
+        uint64_t chain = dict + (uint64_t)cfg->chunk_max;
+        if (window > (uint64_t)len) {
+            window = (uint64_t)len;
+        }
+        if (chain > (uint64_t)len) {
+            chain = (uint64_t)len;
+        }
+        return dict + window + chain * 4u + fixed;
+    }
+    return dict + (uint64_t)len * 6u + fixed;
 }
 
 static int enc_job_progress(void *user_data, const loly_codec_progress_t *p)

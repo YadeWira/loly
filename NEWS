@@ -1,6 +1,22 @@
 loly NEWS
 =========
 
+unreleased
+----------
+
+* Changed: compression memory no longer follows the input size for inputs of
+  256 MiB or more.  The input is read again as needed instead of being held,
+  and compressed records wait in temporary files.  Memory still grows with the
+  number of streams and the dictionary size, and slowly with the number of
+  long-distance matches and chunks.  Compressed output is unchanged.
+* This needs disk space besides the output: about the compressed size at
+  levels 1-2, twice that at level 3 and up to five times at levels 4-5, plus
+  the input itself when it comes from a pipe.  The temporaries are private,
+  already removed (Windows: deleted on close), and made next to the output,
+  else in TMPDIR or /var/tmp; the libraries use TMPDIR or /var/tmp.
+* New error: an input file that changes while it is being compressed this way.
+* --osrep, --srep and --solid still hold their data in memory.
+
 0.10.0 (2026-12-26) — less memory, shared libraries
 ---------------------------------------------------
 
