@@ -1277,31 +1277,78 @@ begin
     FillChar(st.HashCtx, SizeOf(st.HashCtx), 0);
 end;
 
-function DecodeStreamData(const data: string; threads: Integer; maxOut: QWord;
+type
+  { One stored stream of a container, read as the decoder asks for it. }
+  TStoredStream = record
+    Src: TContainerSource;
+    Pos, Left: QWord;
+    ErrMsg: string;       { why a read failed }
+  end;
+  PStoredStream = ^TStoredStream;
+
+function StoredReadCb(user_data: Pointer; data: PByte;
+  len: csize_t): Int64; cdecl;
+const
+  CHUNK = 1 shl 20;
+var
+  s: PStoredStream;
+  want: QWord;
+  chunkData: string;
+begin
+  s := PStoredStream(user_data);
+  try
+    want := len;
+    if want > s^.Left then want := s^.Left;
+    if want > CHUNK then want := CHUNK;
+    if want = 0 then Exit(0);
+    if not SourceReadExactAt(s^.Src, s^.Pos, want, chunkData, s^.ErrMsg) then
+      Exit(-1);
+    Move(chunkData[1], data^, SizeInt(want));
+    Inc(s^.Pos, want);
+    Dec(s^.Left, want);
+    Result := Int64(want);
+  except
+    { C frames above: the exception stops here }
+    Result := -1;
+  end;
+end;
+
+{ loly_decode of `size` bytes at `offset` of a container, without loading them.
+  When reading fails, readErr says why. }
+function DecodeStored(const src: TContainerSource; offset, size: QWord;
+  var sink: TlolySink; var decOpts: TlolyDecOptions;
+  var stats: TlolyCodecStats; var cerr: TlolyError;
+  out readErr: string): cint;
+var
+  s: TStoredStream;
+begin
+  s.Src := src;
+  s.Pos := offset;
+  s.Left := size;
+  s.ErrMsg := '';
+  Result := loly_decode_stream(@StoredReadCb, @s, size, @sink, @decOpts,
+    @stats, @cerr);
+  readErr := s.ErrMsg;
+end;
+
+function DecodeStreamData(const src: TContainerSource; offset, size: QWord;
+  threads: Integer; maxOut: QWord;
   mode: TSinkMode; atomicPtr: TAtomicOutPtr; hashEnabled: Boolean;
   out outCount: QWord; out digest: TSha256Digest; out errMsg: string;
   out stats: TlolyCodecStats): cint;
 var
   st: TSinkState;
   sink: TlolySink;
-  inp: TlolyInput;
   decOpts: TlolyDecOptions;
   cerr: TlolyError;
   stC: cint;
+  readErr: string;
 begin
   SetupSink(sink, st, mode, atomicPtr, hashEnabled);
-  InitInput(inp);
-  inp.kind := LOLY_IN_BUFFER;
-  if Length(data) > 0 then
-    inp.data := PByte(PAnsiChar(data))
-  else
-    inp.data := nil;
-  inp.size := csize_t(Length(data));
-  inp.offset := 0;
   FillDecOptions(threads, False, maxOut, decOpts);
   InitStats(stats);
   InitError(cerr);
-  stC := loly_decode(@inp, @sink, @decOpts, @stats, @cerr);
+  stC := DecodeStored(src, offset, size, sink, decOpts, stats, cerr, readErr);
   outCount := st.OutCount;
   if hashEnabled then
     Sha256Final(st.HashCtx, digest)
@@ -1312,6 +1359,8 @@ begin
     errMsg := '';
     if st.ErrMsg <> '' then errMsg := st.ErrMsg;
   end
+  else if readErr <> '' then
+    errMsg := readErr
   else
     errMsg := CErrorText(cerr, stC, st.ErrMsg);
   Result := stC;
@@ -1447,30 +1496,23 @@ begin
   Result := True;
 end;
 
-function DecodeStreamToMemory(const data: string; threads: Integer; maxOut: QWord;
+function DecodeStreamToMemory(const src: TContainerSource; offset, size: QWord;
+  threads: Integer; maxOut: QWord;
   out decoded: string; out outCount: QWord; out errMsg: string;
   out stats: TlolyCodecStats): cint;
 var
   st: TSinkState;
   sink: TlolySink;
-  inp: TlolyInput;
   decOpts: TlolyDecOptions;
   cerr: TlolyError;
   stC: cint;
+  readErr: string;
 begin
   SetupSink(sink, st, smMemory, nil, False, maxOut);
-  InitInput(inp);
-  inp.kind := LOLY_IN_BUFFER;
-  if Length(data) > 0 then
-    inp.data := PByte(PAnsiChar(data))
-  else
-    inp.data := nil;
-  inp.size := csize_t(Length(data));
-  inp.offset := 0;
   FillDecOptions(threads, False, maxOut, decOpts);
   InitStats(stats);
   InitError(cerr);
-  stC := loly_decode(@inp, @sink, @decOpts, @stats, @cerr);
+  stC := DecodeStored(src, offset, size, sink, decOpts, stats, cerr, readErr);
   outCount := st.OutCount;
   if stC = LOLY_OK then
     SetLength(st.MemOut, SizeInt(outCount))
@@ -1483,12 +1525,15 @@ begin
     errMsg := '';
     if st.ErrMsg <> '' then errMsg := st.ErrMsg;
   end
+  else if readErr <> '' then
+    errMsg := readErr
   else
     errMsg := CErrorText(cerr, stC, st.ErrMsg);
   Result := stC;
 end;
 
-function DecodeFilteredEntry(const e: TContainerEntry; const streamData: string;
+function DecodeFilteredEntry(const e: TContainerEntry;
+  const src: TContainerSource;
   threads: Integer; srepPath: string; out output: string; out errMsg: string;
   out codecUs: QWord): Boolean;
 var
@@ -1510,8 +1555,8 @@ begin
   ProgressRange(0.0, 0.7);
   if not FilterDecodeCap(filter, e.Size, cap, errMsg) then Exit;
   t0 := MonoUs;
-  stC := DecodeStreamToMemory(streamData, threads, cap, filtered, outCount,
-    derr, stats);
+  stC := DecodeStreamToMemory(src, e.StoredOffset, e.StoredSize, threads, cap,
+    filtered, outCount, derr, stats);
   Inc(codecUs, MonoUs - t0);
   if stC <> LOLY_OK then
   begin
@@ -1674,10 +1719,9 @@ var
   split: TSolidSplit;
   slice: TSolidSlice;
   e: TContainerEntry;
-  data, filtered, output, err2: string;
+  filtered, output, err2: string;
   st: TSinkState;
   sink: TlolySink;
-  inp: TlolyInput;
   decOpts: TlolyDecOptions;
   stats: TlolyCodecStats;
   cerr: TlolyError;
@@ -1749,11 +1793,6 @@ begin
 
       raw := cont.Blocks[b].RawSize;
       ProgressBeginUnit(asked);
-      if not ReadContainerBlockSource(src, cont.Blocks[b], data, err2) then
-      begin
-        errMsg := 'solid block ' + IntToStr(b) + ': ' + err2;
-        Exit;
-      end;
       filter.Kind := cont.FilterKind;
       filter.Params := cont.FilterParams;
       filter.Version := cont.FilterVersion;
@@ -1762,17 +1801,13 @@ begin
       begin
         SetupSink(sink, st, smSolid, nil);
         st.SolidPtr := split;
-        InitInput(inp);
-        inp.kind := LOLY_IN_BUFFER;
-        inp.data := PByte(PAnsiChar(data));
-        inp.size := csize_t(Length(data));
-        inp.offset := 0;
         if raw < High(QWord) then cap := raw + 1 else cap := 0;
         FillDecOptions(opts.Threads, False, cap, decOpts);
         InitStats(stats);
         InitError(cerr);
         t0 := MonoUs;
-        stC := loly_decode(@inp, @sink, @decOpts, @stats, @cerr);
+        stC := DecodeStored(src, cont.Blocks[b].Offset,
+          cont.Blocks[b].StoredSize, sink, decOpts, stats, cerr, err2);
         Inc(codecUs, MonoUs - t0);
         Inc(GCodecWriteUs, split.WriteUs - w0);
         if StopRequested then
@@ -1782,8 +1817,9 @@ begin
         end;
         if (stC <> LOLY_OK) and not split.Finished then
         begin
-          errMsg := 'solid block ' + IntToStr(b) + ': ' +
-            CErrorText(cerr, stC, st.ErrMsg);
+          if err2 = '' then
+            err2 := CErrorText(cerr, stC, st.ErrMsg);
+          errMsg := 'solid block ' + IntToStr(b) + ': ' + err2;
           Exit;
         end;
         if (not split.Finished) and (st.OutCount <> raw) then
@@ -1802,14 +1838,14 @@ begin
           Exit;
         end;
         t0 := MonoUs;
-        stC := DecodeStreamToMemory(data, opts.Threads, cap, filtered,
-          outCount, err2, stats);
+        stC := DecodeStreamToMemory(src, cont.Blocks[b].Offset,
+          cont.Blocks[b].StoredSize, opts.Threads, cap, filtered, outCount,
+          err2, stats);
         if stC <> LOLY_OK then
         begin
           errMsg := 'solid block ' + IntToStr(b) + ': ' + err2;
           Exit;
         end;
-        data := '';
         ProgressRange(0.7, 0.9, UpperCase(FilterName(filter.Kind)));
         GFilterKind := filter.Kind;
         f0 := MonoUs;
@@ -1844,7 +1880,6 @@ begin
       end;
       Inc(writeUs, split.WriteUs - w0);
       FreeAndNil(split);
-      data := '';
       ProgressEndUnit;
     end;
     Result := True;
@@ -1889,7 +1924,7 @@ function CheckContainerEntries(const src: TContainerSource; const cont: TContain
 var
   i: Integer;
   e: TContainerEntry;
-  data, derr, tmpOut: string;
+  derr, tmpOut: string;
   cap, outCount, entryUs: QWord;
   digest: TSha256Digest;
   stats: TlolyCodecStats;
@@ -1930,14 +1965,14 @@ begin
     end;
     if e.Kind <> CONTAINER_KIND_FILE then Continue;
     ProgressBeginUnit(e.Size);
-    if not ReadContainerStreamSource(src, e, data, derr) then
+    if not CheckContainerStream(e, derr) then
     begin
       errMsg := 'entry "' + e.Name + '": ' + derr;
       Exit;
     end;
     if e.FilterKind <> FILTER_NONE then
     begin
-      if not DecodeFilteredEntry(e, data, opts.Threads, opts.SrepPath,
+      if not DecodeFilteredEntry(e, src, opts.Threads, opts.SrepPath,
         tmpOut, derr, entryUs) then
       begin
         errMsg := 'entry "' + e.Name + '": ' + derr;
@@ -1953,8 +1988,8 @@ begin
       else
         cap := 0;
       t0 := MonoUs;
-      stC := DecodeStreamData(data, opts.Threads, cap, smDiscard, nil, True,
-        outCount, digest, derr, stats);
+      stC := DecodeStreamData(src, e.StoredOffset, e.StoredSize, opts.Threads,
+        cap, smDiscard, nil, True, outCount, digest, derr, stats);
       Inc(codecUs, MonoUs - t0);
       if stC <> LOLY_OK then
       begin
@@ -1984,7 +2019,6 @@ begin
       errMsg := '--max-output exceeded';
       Exit;
     end;
-    data := '';
     ProgressEndUnit;
   end;
   Result := True;
@@ -4587,7 +4621,7 @@ procedure ProcessExtractContainer(const opts: TOptions; var state: TRunState;
   var res: TFileResult);
 var
   cont, whole: TContainer;
-  errMsg, err2, dest, staging, target, streamData, linkErr: string;
+  errMsg, err2, dest, staging, target, linkErr: string;
   totalSize, outTotal, cUs, cap: QWord;
   files, dirs, symlinks, hardlinks, i, idx, canonIdx: Integer;
   stagingActive, suppressMeta, applyMeta, created, singleFile: Boolean;
@@ -4596,7 +4630,6 @@ var
   fa: TAtomicOut;
   sink: TlolySink;
   sinkState: TSinkState;
-  inp: TlolyInput;
   decOpts: TlolyDecOptions;
   stats: TlolyCodecStats;
   cerr: TlolyError;
@@ -4779,14 +4812,14 @@ begin
         Exit;
       end;
       ProgressBeginUnit(e.Size);
-      if not ReadContainerStreamSource(src, e, streamData, errMsg) then
+      if not CheckContainerStream(e, errMsg) then
       begin
         res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
         Exit;
       end;
       if e.FilterKind <> FILTER_NONE then
       begin
-        if not DecodeFilteredEntry(e, streamData, opts.Threads, opts.SrepPath,
+        if not DecodeFilteredEntry(e, src, opts.Threads, opts.SrepPath,
           origData, errMsg, entryUs) then
         begin
           res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
@@ -4827,7 +4860,6 @@ begin
         end;
         Inc(res.OutBytes, e.Size);
         ProgressEndUnit;
-        streamData := '';
         origData := '';
         Continue;
       end;
@@ -4840,14 +4872,6 @@ begin
       end;
       try
         SetupSink(sink, sinkState, smAtomic, @fa, True);
-        InitInput(inp);
-        inp.kind := LOLY_IN_BUFFER;
-        if Length(streamData) > 0 then
-          inp.data := PByte(PAnsiChar(streamData))
-        else
-          inp.data := nil;
-        inp.size := csize_t(Length(streamData));
-        inp.offset := 0;
         if e.Size < High(QWord) then
           cap := e.Size + 1
         else
@@ -4856,11 +4880,13 @@ begin
         InitStats(stats);
         InitError(cerr);
         t0 := MonoUs;
-        stC := loly_decode(@inp, @sink, @decOpts, @stats, @cerr);
+        stC := DecodeStored(src, e.StoredOffset, e.StoredSize, sink, decOpts,
+          stats, cerr, errMsg);
         Inc(res.CodecUs, MonoUs - t0);
         if stC <> LOLY_OK then
         begin
-          errMsg := CErrorText(cerr, stC, sinkState.ErrMsg);
+          if errMsg = '' then
+            errMsg := CErrorText(cerr, stC, sinkState.ErrMsg);
           AtomicAbort(fa);
           res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
           Exit;
@@ -4895,7 +4921,6 @@ begin
         Inc(res.WriteUs, MonoUs - t0);
         Inc(res.OutBytes, e.Size);
         ProgressEndUnit;
-        streamData := '';
       finally
         if fa.Active then AtomicAbort(fa);
       end;

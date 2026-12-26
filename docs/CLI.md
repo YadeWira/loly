@@ -210,8 +210,8 @@ loly --help, -h                help text
     Contiguous `base.001`, `base.002`, ... siblings are discovered and read
     without creating a concatenated file in memory: container header/manifest/
     entry reads seek across parts, and raw decode/`t`/`info`/`list` stream
-    sequentially across parts (only the codec's normal per-stream buffers and
-    container manifest/entry buffers are held). Output naming strips the part
+    sequentially across parts (only the codec's normal per-stream buffers, the
+    container manifest and the data of filtered entries are held). Output naming strips the part
     suffix first, then applies the normal rule (`foo.lly.001` -> `foo`,
     `foo.llyc.001` -> `foo`, `foo.bin.001` -> `foo.bin.out`); extraction output
     itself is normal (never split).

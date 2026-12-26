@@ -191,10 +191,9 @@ function ReadContainerAtSource(const src: TContainerSource;
   out cont: TContainer; out errMsg: string): Boolean;
 function ReadContainerAtFd(fd: cint; fileSize: QWord; out cont: TContainer;
   out errMsg: string): Boolean;
-function ReadContainerStreamSource(const src: TContainerSource;
-  const e: TContainerEntry; out data: string; out errMsg: string): Boolean;
-function ReadContainerStream(fd: cint; const e: TContainerEntry;
-  out data: string; out errMsg: string): Boolean;
+{ True when `e` names a stored stream that can be decoded. }
+function CheckContainerStream(const e: TContainerEntry;
+  out errMsg: string): Boolean;
 function BuildContainerHeader(out data: string): Boolean;
 function BuildContainerHeaderV(version: LongWord; out data: string): Boolean;
 function SerializeManifest(const entries: TContainerEntries;
@@ -209,8 +208,6 @@ function SerializeManifestSolid(metadataPolicy, metadataFeatures: LongWord;
   const entries: TContainerEntries; const blocks: TContainerBlocks;
   const opt: TContainerOptions; const filter: TFilterInfo;
   out data: string; out errMsg: string): Boolean;
-function ReadContainerBlockSource(const src: TContainerSource;
-  const b: TContainerBlock; out data: string; out errMsg: string): Boolean;
 function BuildContainerTrailer(manifestOffset, manifestSize, totalSize,
   entryCount: QWord; const manifestSha: TSha256Digest;
   out data: string): Boolean;
@@ -2305,12 +2302,11 @@ begin
   Result := ReadContainerAtSource(ContainerSourceFromFd(fd, fileSize), cont, errMsg);
 end;
 
-function ReadContainerStreamSource(const src: TContainerSource;
-  const e: TContainerEntry; out data: string; out errMsg: string): Boolean;
+function CheckContainerStream(const e: TContainerEntry;
+  out errMsg: string): Boolean;
 begin
   Result := False;
   errMsg := '';
-  data := '';
   if e.Kind <> CONTAINER_KIND_FILE then
   begin
     errMsg := 'entry is not a regular file: ' + e.Name;
@@ -2321,28 +2317,7 @@ begin
     errMsg := 'malformed container: empty stored stream for ' + e.Name;
     Exit;
   end;
-  if not SourceReadExactAt(src, e.StoredOffset, e.StoredSize, data, errMsg) then
-  begin
-    if errMsg = '' then
-      errMsg := 'cannot read entry stream';
-    Exit;
-  end;
   Result := True;
-end;
-
-function ReadContainerBlockSource(const src: TContainerSource;
-  const b: TContainerBlock; out data: string; out errMsg: string): Boolean;
-begin
-  errMsg := '';
-  Result := SourceReadExactAt(src, b.Offset, b.StoredSize, data, errMsg);
-  if (not Result) and (errMsg = '') then
-    errMsg := 'cannot read solid block';
-end;
-
-function ReadContainerStream(fd: cint; const e: TContainerEntry;
-  out data: string; out errMsg: string): Boolean;
-begin
-  Result := ReadContainerStreamSource(ContainerSourceFromFd(fd, 0), e, data, errMsg);
 end;
 
 function BuildContainerHeaderV(version: LongWord; out data: string): Boolean;

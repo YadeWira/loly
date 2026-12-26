@@ -10,10 +10,18 @@
 #include "lolz_port.h"
 #include "lolz_tables.h"
 
+#include <errno.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#if defined(_WIN32)
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 static uint64_t now_us(void)
 {
@@ -194,6 +202,36 @@ static size_t dr_read_fixed(decode_reader *r, uint8_t *dst, size_t want)
     }
 }
 
+/* First allocation for a payload whose length claim cannot be checked. */
+#define DR_GROW_START ((size_t)1u << 20)
+
+/*
+ * Read a payload of `n` bytes into a new buffer of `*got` used bytes.  When
+ * the size of the input is unknown the buffer grows as the bytes arrive, so
+ * that a damaged length field cannot ask for gigabytes.  NULL: no memory.
+ */
+static uint8_t *dr_read_alloc(decode_reader *r, size_t n, size_t *got)
+{
+    size_t cap = (r->total != 0u || n < DR_GROW_START) ? n : DR_GROW_START;
+    size_t used = 0u;
+    uint8_t *p = (uint8_t *)malloc(cap);
+    while (p != NULL) {
+        uint8_t *bigger;
+        used += dr_read_fixed(r, p + used, cap - used);
+        if (r->io_error || used < cap || cap == n) {
+            break;
+        }
+        cap = (cap > n / 2u) ? n : cap * 2u;
+        bigger = (uint8_t *)realloc(p, cap);
+        if (bigger == NULL) {
+            free(p);
+        }
+        p = bigger;
+    }
+    *got = used;
+    return p;
+}
+
 /*
  * Take `n` bytes of payload.  In memory mode returns a pointer into the input
  * buffer.  In streaming mode allocates `n` bytes into `*owned` (caller frees).
@@ -223,14 +261,14 @@ static const uint8_t *dr_take(decode_reader *r, size_t n, uint8_t **owned,
         return (const uint8_t *)"";
     }
     {
-        uint8_t *p = (uint8_t *)malloc(n);
-        size_t got;
+        uint8_t *p;
+        size_t got = 0u;
+        r->io_error = 0;
+        p = dr_read_alloc(r, n, &got);
         if (p == NULL) {
             lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
             return NULL;
         }
-        r->io_error = 0;
-        got = dr_read_fixed(r, p, n);
         if (r->io_error) {
             free(p);
             lolz_fail(c, LOLY_ERR_FILE, "failed to read input");
@@ -282,6 +320,12 @@ int lolz_mt0_record(decode_reader *rd, uint64_t idx, uint32_t a16,
     if (L == 0u) {
         return 0;
     }
+    /* A record that is present but too long: do not read it in first. */
+    if (rd->is_stream && (uint64_t)L > ((uint64_t)a16 << 16) &&
+        rd->total >= rd->spos && (uint64_t)L <= rd->total - rd->spos) {
+        lolz_fail(c, LOLY_ERR_FILE, "data record exceeds thread buffer");
+        return -1;
+    }
     *rec = dr_take(rd, (size_t)L, owned, c, "truncated data record");
     if (*rec == NULL) {
         return -1;
@@ -294,6 +338,109 @@ int lolz_mt0_record(decode_reader *rd, uint64_t idx, uint32_t a16,
     }
     *len = (size_t)L;
     return 1;
+}
+
+/* ------------------------------------------------------------------------- */
+/* fd / FILE / path inputs: read in order, never loaded whole                */
+/* ------------------------------------------------------------------------- */
+
+typedef struct file_source {
+    FILE *fp;       /* LOLY_IN_FILE, else NULL and `fd` is used */
+    FILE *own;      /* LOLY_IN_PATH: opened here */
+    int fd;
+    int eof;
+    uint64_t size;  /* bytes left in a regular file; 0 = unknown */
+} file_source;
+
+static uint64_t fd_size_left(int fd)
+{
+#if defined(_WIN32)
+    struct _stati64 sb;
+    __int64 pos;
+    if (_fstati64(fd, &sb) != 0 || (sb.st_mode & _S_IFMT) != _S_IFREG) {
+        return 0u;
+    }
+    pos = _telli64(fd);
+#else
+    struct stat sb;
+    off_t pos;
+    if (fstat(fd, &sb) != 0 || !S_ISREG(sb.st_mode)) {
+        return 0u;
+    }
+    pos = lseek(fd, 0, SEEK_CUR);
+#endif
+    if (pos < 0 || sb.st_size <= pos) {
+        return 0u;
+    }
+    return (uint64_t)(sb.st_size - pos);
+}
+
+static int file_source_open(file_source *s, const loly_input_t *in)
+{
+    memset(s, 0, sizeof(*s));
+    s->fd = in->fd;
+    if (in->kind == LOLY_IN_PATH) {
+        s->own = fopen(in->path, "rb");
+        if (s->own == NULL) {
+            return 0;
+        }
+#if defined(_WIN32)
+        s->fd = _fileno(s->own);
+#else
+        s->fd = fileno(s->own);
+#endif
+    } else if (in->kind == LOLY_IN_FILE) {
+        /* its buffer makes the position of the fd meaningless: size unknown */
+        s->fp = in->fp;
+        return 1;
+    }
+    s->size = fd_size_left(s->fd);
+    return 1;
+}
+
+static void file_source_close(file_source *s)
+{
+    if (s->own != NULL) {
+        fclose(s->own);
+    }
+}
+
+static long long file_source_read(void *user, loly_u8 *data, size_t len)
+{
+    file_source *s = (file_source *)user;
+    if (s->eof || len == 0u) {
+        return 0;
+    }
+    if (len > (size_t)0x40000000u) {
+        len = (size_t)0x40000000u;
+    }
+    if (s->fp != NULL) {
+        size_t n = fread(data, 1u, len, s->fp);
+        if (n < len) {
+            if (ferror(s->fp)) {
+                return -1;
+            }
+            s->eof = 1;
+        }
+        return (long long)n;
+    }
+    for (;;) {
+#if defined(_WIN32)
+        int n = _read(s->fd, data, (unsigned int)len);
+#else
+        ssize_t n = read(s->fd, data, len);
+#endif
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return -1;
+        }
+        if (n == 0) {
+            s->eof = 1;
+        }
+        return (long long)n;
+    }
 }
 
 static int decode_mtt0(lolz_ctx *c, const lolz_params *p,
@@ -558,6 +705,157 @@ loly_u32 loly_codec_capabilities(void)
 #endif
 }
 
+/*
+ * Decode from a read callback; arguments are already validated.  `total_size`
+ * bounds what can be read (0 = unknown) and `progress_total` is what progress
+ * reports.  With `drain` the input is read to its end after the last record.
+ */
+static loly_status_t decode_from_reader(
+    loly_stream_read_fn read_fn, void *user_data, uint64_t total_size,
+    uint64_t progress_total, int drain, const loly_sink_t *sink,
+    const loly_dec_options_t *options, loly_codec_stats_t *stats,
+    loly_error_t *error)
+{
+    char msg[256];
+    lolz_ctx c;
+    lolz_params params;
+    lolz_templates tpl;
+    decode_reader rd;
+    uint64_t start_us;
+    uint64_t elapsed;
+    uint64_t in_bytes;
+    uint64_t block_size;
+    int test_only;
+    int tpl_built = 0;
+    loly_status_t st = LOLY_OK;
+
+    start_us = now_us();
+    test_only = ((options->flags & (loly_u32)LOLY_DEC_F_TEST_ONLY) != 0u);
+    lolz_err_init(&c);
+    c.in = NULL;
+    c.in_len = (progress_total <= (uint64_t)SIZE_MAX) ? (size_t)progress_total
+                                                      : (size_t)SIZE_MAX;
+    lolz_out_init(&c, sink != NULL ? sink->write : NULL,
+                  sink != NULL ? sink->user_data : NULL, test_only,
+                  (uint64_t)options->max_output, options->progress,
+                  options->progress_user);
+    lolz_progress_set_total(&c, progress_total);
+    if (!lolz_progress(&c, LOLY_STAGE_INPUT)) {
+        set_error(error, c.status, c.err);
+        fill_stats_base(stats, 0u, 0u, 0u, now_us() - start_us);
+        return c.status;
+    }
+    dr_init_stream(&rd, read_fn, user_data, total_size);
+    {
+        uint8_t hdr9[9];
+        size_t got = dr_read_fixed(&rd, hdr9, 9u);
+        if (rd.io_error) {
+            lolz_fail(&c, LOLY_ERR_FILE, "failed to read input");
+            goto fail;
+        }
+        if (got < 9u) {
+            lolz_fail(&c, LOLY_ERR_FILE, "stream too short");
+            goto fail;
+        }
+        lolz_parse_settings(hdr9, &params);
+    }
+    if (!lolz_settings_validate(&params, msg)) {
+        lolz_fail(&c, LOLY_ERR_FILE, "%s", msg);
+        goto fail;
+    }
+    lolz_progress_set_total(&c, progress_total);
+    if (!lolz_progress(&c, LOLY_STAGE_INPUT)) {
+        goto fail;
+    }
+    lolz_progress_set_processed(&c, 9u);
+    if (!lolz_progress(&c, LOLY_STAGE_HEADER)) {
+        goto fail;
+    }
+    if (!lolz_templates_build(&tpl, &c)) {
+        goto fail;
+    }
+    tpl_built = 1;
+    block_size = lolz_block_size(&params);
+    if (!lolz_progress(&c, LOLY_STAGE_DECODE)) {
+        goto fail;
+    }
+    if (params.mtt == 0) {
+        if (!decode_mtt0(&c, &params, &tpl, block_size,
+                             options->threads, &rd)) {
+            goto fail;
+        }
+    } else {
+        if (!decode_mtt1(&c, &params, &tpl, block_size, &rd)) {
+            goto fail;
+        }
+    }
+    lolz_templates_free(&tpl);
+    tpl_built = 0;
+    if (drain && total_size == 0u) {
+        uint8_t tmp[4096];
+        rd.io_error = 0;
+        while (dr_read_fixed(&rd, tmp, sizeof(tmp)) == sizeof(tmp)) {
+        }
+        if (rd.io_error) {
+            lolz_fail(&c, LOLY_ERR_FILE, "failed to read input");
+            goto fail;
+        }
+    }
+    if (!lolz_out_flush(&c)) {
+        goto fail;
+    }
+    lolz_progress_complete(&c);
+    if (!lolz_progress(&c, LOLY_STAGE_DONE)) {
+        goto fail;
+    }
+    elapsed = now_us() - start_us;
+    in_bytes = (total_size != 0u) ? total_size : lolz_reader_pos(&rd);
+    if (stats != NULL) {
+        c.in_len = (in_bytes <= (uint64_t)SIZE_MAX) ? (size_t)in_bytes
+                                                     : (size_t)SIZE_MAX;
+    }
+    fill_stats_base(stats, in_bytes, c.out_total, c.blocks, elapsed);
+    clear_error(error);
+    return LOLY_OK;
+
+fail:
+    elapsed = now_us() - start_us;
+    in_bytes = (total_size != 0u) ? total_size : lolz_reader_pos(&rd);
+    fill_stats_base(stats, in_bytes, c.out_total, c.blocks, elapsed);
+    if (tpl_built) {
+        lolz_templates_free(&tpl);
+    }
+    if (c.failed) {
+        set_error(error, c.status, c.err);
+        st = c.status;
+    } else {
+        set_error(error, LOLY_ERR_INTERNAL, "decode failed");
+        st = LOLY_ERR_INTERNAL;
+    }
+    return st;
+}
+
+loly_status_t loly_decode_stream(loly_stream_read_fn read_fn, void *user_data,
+                                 loly_u64 total_size, const loly_sink_t *sink,
+                                 const loly_dec_options_t *options,
+                                 loly_codec_stats_t *stats,
+                                 loly_error_t *error)
+{
+    char msg[256];
+
+    clear_error(error);
+    if (read_fn == NULL) {
+        set_error(error, LOLY_ERR_USAGE, "input reader is NULL");
+        return LOLY_ERR_USAGE;
+    }
+    if (!validate_decode_opts(sink, options, stats, msg)) {
+        set_error(error, LOLY_ERR_USAGE, msg);
+        return LOLY_ERR_USAGE;
+    }
+    return decode_from_reader(read_fn, user_data, total_size, total_size, 0,
+                              sink, options, stats, error);
+}
+
 loly_status_t loly_decode(const loly_input_t *input,
                           const loly_sink_t *sink,
                           const loly_dec_options_t *options,
@@ -565,9 +863,8 @@ loly_status_t loly_decode(const loly_input_t *input,
                           loly_error_t *error)
 {
     char msg[256];
-    uint8_t *buf = NULL;
-    size_t len = 0u;
-    int allocated = 0;
+    const uint8_t *buf;
+    size_t len;
     loly_status_t st = LOLY_OK;
     lolz_ctx c;
     uint64_t start_us;
@@ -581,6 +878,20 @@ loly_status_t loly_decode(const loly_input_t *input,
     if (!validate_decode_args(input, sink, options, stats, msg)) {
         set_error(error, LOLY_ERR_USAGE, msg);
         return LOLY_ERR_USAGE;
+    }
+    if (input->kind != LOLY_IN_BUFFER) {
+        file_source src;
+        if (!file_source_open(&src, input)) {
+            set_error(error, LOLY_ERR_FILE, "cannot open input file");
+            fill_stats_base(stats, 0u, 0u, 0u, 0u);
+            return LOLY_ERR_FILE;
+        }
+        st = decode_from_reader(file_source_read, &src, src.size,
+                                src.size != 0u ? src.size
+                                               : lolz_input_size_hint(input),
+                                1, sink, options, stats, error);
+        file_source_close(&src);
+        return st;
     }
     start_us = now_us();
     test_only = ((options->flags & (loly_u32)LOLY_DEC_F_TEST_ONLY) != 0u);
@@ -597,11 +908,8 @@ loly_status_t loly_decode(const loly_input_t *input,
         fill_stats_base(stats, 0u, 0u, 0u, now_us() - start_us);
         return c.status;
     }
-    if (!lolz_input_load(input, &buf, &len, &allocated, &st, msg)) {
-        fill_stats_base(stats, 0u, 0u, 0u, now_us() - start_us);
-        set_error(error, st, msg);
-        return st;
-    }
+    buf = (input->data != NULL) ? input->data + input->offset : NULL;
+    len = input->size - input->offset;
     c.in = buf;
     c.in_len = len;
     lolz_progress_set_total(&c, (uint64_t)len);
@@ -656,7 +964,6 @@ loly_status_t loly_decode(const loly_input_t *input,
     }
     elapsed = now_us() - start_us;
     fill_stats_base(stats, len, c.out_total, c.blocks, elapsed);
-    lolz_input_free(buf, allocated);
     clear_error(error);
     return LOLY_OK;
 
@@ -670,7 +977,6 @@ fail:
         set_error(error, LOLY_ERR_INTERNAL, "decode failed");
         st = LOLY_ERR_INTERNAL;
     }
-    lolz_input_free(buf, allocated);
     return st;
 }
 
@@ -679,10 +985,8 @@ loly_status_t loly_inspect(const loly_input_t *input,
                            loly_error_t *error)
 {
     char msg[256];
-    uint8_t *buf = NULL;
-    size_t len = 0u;
-    int allocated = 0;
-    loly_status_t st = LOLY_OK;
+    const uint8_t *buf;
+    size_t len;
     lolz_params p;
     uint64_t dict_size;
     uint64_t block_size;
@@ -700,19 +1004,27 @@ loly_status_t loly_inspect(const loly_input_t *input,
         set_error(error, LOLY_ERR_USAGE, msg);
         return LOLY_ERR_USAGE;
     }
-    if (!lolz_input_load(input, &buf, &len, &allocated, &st, msg)) {
-        set_error(error, st, msg);
+    if (input->kind != LOLY_IN_BUFFER) {
+        file_source src;
+        loly_status_t st;
+        if (!file_source_open(&src, input)) {
+            set_error(error, LOLY_ERR_FILE, "cannot open input file");
+            return LOLY_ERR_FILE;
+        }
+        st = loly_inspect_stream(file_source_read, &src, src.size, info,
+                                 error);
+        file_source_close(&src);
         return st;
     }
+    buf = (input->data != NULL) ? input->data + input->offset : NULL;
+    len = input->size - input->offset;
     if (len < 9u) {
         set_error(error, LOLY_ERR_FILE, "stream too short");
-        lolz_input_free(buf, allocated);
         return LOLY_ERR_FILE;
     }
     lolz_parse_settings(buf, &p);
     if (!lolz_settings_validate(&p, msg)) {
         set_error(error, LOLY_ERR_FILE, msg);
-        lolz_input_free(buf, allocated);
         return LOLY_ERR_FILE;
     }
     dict_size = ((uint64_t)(p.dict & 0x7F)) << 24;
@@ -733,133 +1045,8 @@ loly_status_t loly_inspect(const loly_input_t *input,
              (unsigned)(block_size >> 20),    /* crashes XP's msvcrt   */
              p.ldmf ? "on" : "off", p.mtt ? 1 : 0, p.mt, p.cm, p.gm);
     info->preview[sizeof(info->preview) - 1u] = '\0';
-    lolz_input_free(buf, allocated);
     clear_error(error);
     return LOLY_OK;
-}
-
-loly_status_t loly_decode_stream(loly_stream_read_fn read_fn, void *user_data,
-                                 loly_u64 total_size, const loly_sink_t *sink,
-                                 const loly_dec_options_t *options,
-                                 loly_codec_stats_t *stats,
-                                 loly_error_t *error)
-{
-    char msg[256];
-    lolz_ctx c;
-    lolz_params params;
-    lolz_templates tpl;
-    decode_reader rd;
-    uint64_t start_us;
-    uint64_t elapsed;
-    uint64_t in_bytes;
-    uint64_t block_size;
-    int test_only;
-    int tpl_built = 0;
-    loly_status_t st = LOLY_OK;
-
-    clear_error(error);
-    if (read_fn == NULL) {
-        set_error(error, LOLY_ERR_USAGE, "input reader is NULL");
-        return LOLY_ERR_USAGE;
-    }
-    if (!validate_decode_opts(sink, options, stats, msg)) {
-        set_error(error, LOLY_ERR_USAGE, msg);
-        return LOLY_ERR_USAGE;
-    }
-    start_us = now_us();
-    test_only = ((options->flags & (loly_u32)LOLY_DEC_F_TEST_ONLY) != 0u);
-    lolz_err_init(&c);
-    c.in = NULL;
-    c.in_len = (total_size <= (uint64_t)SIZE_MAX) ? (size_t)total_size
-                                                   : (size_t)SIZE_MAX;
-    lolz_out_init(&c, sink != NULL ? sink->write : NULL,
-                  sink != NULL ? sink->user_data : NULL, test_only,
-                  (uint64_t)options->max_output, options->progress,
-                  options->progress_user);
-    lolz_progress_set_total(&c, total_size);
-    if (!lolz_progress(&c, LOLY_STAGE_INPUT)) {
-        set_error(error, c.status, c.err);
-        fill_stats_base(stats, 0u, 0u, 0u, now_us() - start_us);
-        return c.status;
-    }
-    dr_init_stream(&rd, read_fn, user_data, total_size);
-    {
-        uint8_t hdr9[9];
-        size_t got = dr_read_fixed(&rd, hdr9, 9u);
-        if (rd.io_error) {
-            lolz_fail(&c, LOLY_ERR_FILE, "failed to read input");
-            goto fail;
-        }
-        if (got < 9u) {
-            lolz_fail(&c, LOLY_ERR_FILE, "stream too short");
-            goto fail;
-        }
-        lolz_parse_settings(hdr9, &params);
-    }
-    if (!lolz_settings_validate(&params, msg)) {
-        lolz_fail(&c, LOLY_ERR_FILE, "%s", msg);
-        goto fail;
-    }
-    lolz_progress_set_total(&c, total_size);
-    if (!lolz_progress(&c, LOLY_STAGE_INPUT)) {
-        goto fail;
-    }
-    lolz_progress_set_processed(&c, 9u);
-    if (!lolz_progress(&c, LOLY_STAGE_HEADER)) {
-        goto fail;
-    }
-    if (!lolz_templates_build(&tpl, &c)) {
-        goto fail;
-    }
-    tpl_built = 1;
-    block_size = lolz_block_size(&params);
-    if (!lolz_progress(&c, LOLY_STAGE_DECODE)) {
-        goto fail;
-    }
-    if (params.mtt == 0) {
-        if (!decode_mtt0(&c, &params, &tpl, block_size,
-                             options->threads, &rd)) {
-            goto fail;
-        }
-    } else {
-        if (!decode_mtt1(&c, &params, &tpl, block_size, &rd)) {
-            goto fail;
-        }
-    }
-    lolz_templates_free(&tpl);
-    tpl_built = 0;
-    if (!lolz_out_flush(&c)) {
-        goto fail;
-    }
-    lolz_progress_complete(&c);
-    if (!lolz_progress(&c, LOLY_STAGE_DONE)) {
-        goto fail;
-    }
-    elapsed = now_us() - start_us;
-    in_bytes = (total_size != 0u) ? total_size : lolz_reader_pos(&rd);
-    if (stats != NULL) {
-        c.in_len = (in_bytes <= (uint64_t)SIZE_MAX) ? (size_t)in_bytes
-                                                     : (size_t)SIZE_MAX;
-    }
-    fill_stats_base(stats, in_bytes, c.out_total, c.blocks, elapsed);
-    clear_error(error);
-    return LOLY_OK;
-
-fail:
-    elapsed = now_us() - start_us;
-    in_bytes = (total_size != 0u) ? total_size : lolz_reader_pos(&rd);
-    fill_stats_base(stats, in_bytes, c.out_total, c.blocks, elapsed);
-    if (tpl_built) {
-        lolz_templates_free(&tpl);
-    }
-    if (c.failed) {
-        set_error(error, c.status, c.err);
-        st = c.status;
-    } else {
-        set_error(error, LOLY_ERR_INTERNAL, "decode failed");
-        st = LOLY_ERR_INTERNAL;
-    }
-    return st;
 }
 
 loly_status_t loly_inspect_stream(loly_stream_read_fn read_fn,

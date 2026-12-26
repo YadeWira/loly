@@ -9,6 +9,12 @@ Unreleased
   instead of 4 bytes per input byte.  It saves memory only when a stream is
   longer than its dictionary (at level 5, inputs over 1 GiB per stream).
   Compressed output is unchanged.
+* Changed: less memory while extracting, testing and verifying.  The
+  compressed data is read as it is decoded instead of being loaded first, for
+  `.lly` files and for the entries and solid blocks of `.llyc` archives.  In
+  the library, `loly_decode` and `loly_inspect` do the same with fd, FILE and
+  path inputs (buffer inputs are unchanged).  Output, exit codes and error
+  messages are unchanged.
 * Changed: the constant tables (src/c/lolz_tables.c) are no longer a copy of
   bytes of the original unpacker.  Tables that follow a formula are computed
   from it, unused ones are gone, and what is left as literal values is the

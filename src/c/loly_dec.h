@@ -307,9 +307,9 @@ typedef struct loly_stream_info {
 
 /*
  * Read and validate the stream header without decoding payload.
- * Fills `info`; returns LOLY_OK or LOLY_ERR_FILE.  The current implementation
- * loads the complete input (non-seekable fd/FILE inputs are accepted and read
- * to EOF); the input position after the call is unspecified.
+ * Fills `info`; returns LOLY_OK or LOLY_ERR_FILE.  Non-seekable fd/FILE
+ * inputs are accepted and read to EOF to count stored_bytes; the input
+ * position after the call is unspecified.
  */
 loly_status_t loly_inspect(const loly_input_t *input,
                            loly_stream_info_t *info,

@@ -92,6 +92,7 @@ typedef struct mt_worker {
     size_t len;
     uint64_t index;
     uint64_t pos_after;
+    int busy;         /* holds a record it has not finished */
 
     /* run slot */
     uint64_t cur_index; /* record being decoded */
@@ -257,6 +258,7 @@ static void *worker_main(void *arg)
         w->cur_index = w->index;
         w->owned = NULL;
         w->has_rec = 0;
+        w->busy = 1;
         lolz_event_set(&m->ev);
         slot_acquire(w);
         if (m->cancel) {
@@ -277,6 +279,7 @@ static void *worker_main(void *arg)
 
         lolz_mutex_lock(&m->lock);
         slot_release(w);
+        w->busy = 0;
         if (owned != NULL) {
             free(owned);
             m->queued -= (uint64_t)len;
@@ -350,6 +353,17 @@ static int limits_allow(uint64_t need)
     (void)need;
 #endif
     return 1;
+}
+
+/* Largest record copies of streamed input: one per stream. */
+static uint64_t record_room(const uint32_t *A16, int S)
+{
+    uint64_t sum = 0u;
+    int i;
+    for (i = 0; i < S; i++) {
+        sum += (uint64_t)A16[i] << 16;
+    }
+    return sum;
 }
 
 /* Stop the workers and free everything.  Safe after a partial setup. */
@@ -493,7 +507,7 @@ int lolz_mt0_decode(lolz_ctx *c, lolz_dec_state *states, const uint32_t *A16,
     /* read ahead of streamed input: record copies beyond the next one */
     queue_max = budget / 8u;
     if (!limits_allow((uint64_t)S * (states[0].dict_bytes + MT_STREAM_ROOM) +
-                      budget + queue_max) ||
+                      budget + queue_max + record_room(A16, S)) ||
         !run_open(&m, c, states, S, slots, budget)) {
         return -1;
     }
@@ -515,7 +529,10 @@ int lolz_mt0_decode(lolz_ctx *c, lolz_dec_state *states, const uint32_t *A16,
             mt_worker *w = &m.w[next % (uint64_t)S];
             int want;
             lolz_mutex_lock(&m.lock);
-            want = !w->has_rec && (m.queued < queue_max || next == emit);
+            /* an idle stream always gets its record: read-ahead limits
+               must not serialise large blocks */
+            want = !w->has_rec &&
+                   (!w->busy || m.queued < queue_max || next == emit);
             lolz_mutex_unlock(&m.lock);
             if (want) {
                 const uint8_t *rec = NULL;

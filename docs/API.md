@@ -130,10 +130,9 @@ Select exactly one source with `kind`:
 | `LOLY_IN_PATH` (4) | `path`, optional `size` hint | NUL-terminated path opened by the codec read-only and closed before returning. |
 
 `size` is a progress hint for fd/FILE/path inputs (0 = unknown); it is not a
-limit. `loly_decode` and `loly_inspect` currently load the entire input stream
-into an internal buffer (buffer inputs are used zero-copy); the sequential
-stream entry points below avoid that for raw v22c4b streams. The codec never
-retains caller pointers after returning.
+limit. Buffer inputs are used zero-copy. `loly_decode` and `loly_inspect` read
+fd/FILE/path inputs as they go; `loly_encode` loads them into an internal
+buffer. The codec never retains caller pointers after returning.
 
 ### `loly_stream_read_fn` (sequential input callback)
 
@@ -292,8 +291,8 @@ loly_status_t loly_inspect(const loly_input_t *input,
 ```
 
 Reads and validates the v22c4b stream header without decoding payload
-(`original_size` is 0 because the raw header does not declare it; current
-implementation loads the complete input). Caller allocates `info` with
+(`original_size` is 0 because the raw header does not declare it;
+non-seekable inputs are read to EOF to count `stored_bytes`). Caller allocates `info` with
 `struct_size` set. Fills `format_version` (22), `stored_bytes`, `block_size`,
 `dict_size`, `flags` (reserved 0), `ldmf` (0/1/2 unknown), `lmode` (0/1/2
 unknown), `threads` (header stream/thread count hint) and a NUL-terminated
@@ -562,12 +561,13 @@ end;
 
 ## Current limitations
 
-- `loly_decode` and `loly_inspect` load the whole input into memory before
-  processing (non-seekable `fd`/`FILE *` inputs are supported and read to EOF);
-  output is delivered incrementally through `loly_write_fn`. For bounded-
-  memory sequential raw-stream decoding/inspection, use
-  `loly_decode_stream`/`loly_inspect_stream` with a `loly_stream_read_fn`
-  callback (used by the CLI for split volumes). The CLI's stdin/stdout
+- `loly_decode` reads `fd`/`FILE *`/path inputs as it decodes (non-seekable
+  ones are supported and, when it succeeds, read to EOF), so output is
+  delivered through `loly_write_fn` before the whole input has been read; a
+  read error or a truncated stream can therefore be reported after some output.
+  `loly_decode_stream`/`loly_inspect_stream` do the same from a
+  `loly_stream_read_fn` callback (used by the CLI for split volumes and
+  containers). The CLI's stdin/stdout
   streaming still spools stdin to a temporary so inputs stay seekable for
   container detection, `bench` reopens, verification and output naming, then
   uses this API; container reading itself is a CLI-layer (`.llyc`) feature.
