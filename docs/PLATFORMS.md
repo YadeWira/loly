@@ -18,7 +18,7 @@ sources so releases can ship them alongside the full main binary:
 | Linux x64 static decoder-only | `make static-linux-x64-decoder` | `build/static-linux-x64-decoder/loly` (static ELF64) | decode + inspect |
 | Linux x86 static decoder-only | `make static-linux-x86` | `build/static-linux-x86/loly` (static ELF32) | decode + inspect |
 
-All targets link the vendored MIT OSREP 0.1.3 units/objects under
+All targets link the vendored MIT OSREP 1.3.1 units/objects under
 `contrib/osrep/` in-process (full and decoder-only builds, so `.llyc` OSREP
 v7/`-m6` and v6/`-m0..-m5` containers decode without an encoder or external
 binary). Optional external SREP (executable or shared library

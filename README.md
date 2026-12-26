@@ -99,7 +99,7 @@ loly a --solid folder              # files share a stream: much smaller for simi
 loly x --include='*.log' folder.llyc   # extract part of a container
 loly a --split=100M big.bin        # split raw stream -> big.bin.lly.001, .002, ...
 loly x big.bin.lly.001 -o big.bin  # auto-read contiguous parts from .001
-loly a --osrep data.bin            # single-entry .llyc with embedded OSREP 0.1.3 (v7/-m6)
+loly a --osrep data.bin            # single-entry .llyc with embedded OSREP 1.3.1 (v7/-m6)
 loly a --osrep=mode=m3,minlen=8,block=64K,digest=on folder  # OSREP v6 mode
 loly a --srep='-m3 -l64' --srep-path=./srep64 folder        # SREP executable
 loly a --srep --srep-path=/opt/srep/libsrep.so folder       # SREP shared library
@@ -132,7 +132,7 @@ loly x - -o - < stream.lly > output.bin
   snapshots: 2.15 MiB per file, 0.27 MiB solid), little gain for unrelated data; off by
   default; needs loly newer than 0.7.0 to read. See
   [`docs/CONTAINER.md`](docs/CONTAINER.md#version-4-solid).
-- **Dedup filters inside containers only:** embedded MIT **OSREP 0.1.3** (`--osrep[=PARAMS]`,
+- **Dedup filters inside containers only:** embedded MIT **OSREP 1.3.1** (`--osrep[=PARAMS]`,
   v7/`-m6` default plus v6 `m0..m5`/`mx`, in-process, full and decoder-only builds) and
   optional external **SREP** executable or shared library (`libsrep.so`/`srep.dll`,
   `srep_run`/`srep_version`) via `--srep[=PARAMS]`, `--srep-path` (driver not bundled,
@@ -191,7 +191,7 @@ tests/run_diff.sh -- tests/decoders/loly.sh   # 112 decoder fixtures vs oracle o
 
 Requirements: FPC 3.2.4 (`tools/toolchain/setup_fpc.sh` installs it from the official
 downloads, without touching a system FPC), GCC (C99), GNU make; no external dynamic libraries — OSREP
-0.1.3 (MIT) is vendored under `contrib/osrep/`. Windows cross builds also need mingw-w64;
+1.3.1 (MIT) is vendored under `contrib/osrep/`. Windows cross builds also need mingw-w64;
 x86 decoder-only builds need 32-bit GCC support. Details: [`docs/PLATFORMS.md`](docs/PLATFORMS.md).
 
 ## Status and verification
@@ -247,7 +247,7 @@ and `.ytp` containers are out of scope.
 
 - `loly`: **MIT** for the contributors' own work — see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
   The MIT license grants nothing over lolz itself or material taken from its binaries.
-- Embedded OSREP 0.1.3: **MIT**, vendored in [`contrib/osrep/`](contrib/osrep/) with its
+- Embedded OSREP 1.3.1: **MIT**, vendored in [`contrib/osrep/`](contrib/osrep/) with its
   own `LICENSE`, `VERSION` and attribution.
 - Original lolz binaries and SREP are the property of their authors and are **not**
   redistributed. Reference binaries are used only as an oracle during development.

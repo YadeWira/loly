@@ -96,8 +96,12 @@ type
     PosArgs: array of string;
     EncOptions: TEncoderOptions;
     EncOptionsUsed: Boolean;
+    Backend: string;              { --for }
+    WindowArg: QWord;             { --window, 0 = not given }
+    MinMatchArg, AlignArg: LongWord;  { -l and --align, 0 = not given }
     DupMode: Boolean;
     MethodGiven: Boolean;
+    BlockGiven: Boolean;
     TempDir: string;
     { the output being written: a new file, the temporary name of one that
       replaces OutFinal, or neither ('': stdout, a device, a pipe) }
@@ -128,6 +132,7 @@ type
     procedure WriteTo(H: THandle; const S: string);
     procedure Say(const S: string);
     procedure CmdError(const Msg: string);
+    procedure ParseMegabytes(const Name, A: string; out N: QWord);
     procedure Usage;
     function NewStdinStream: TStream;
     function OpenArchiveReader(const Name: string;
@@ -292,53 +297,7 @@ begin
   Result := InputName + '.osr';
 end;
 
-type
-  { what a file looked like: a change between two snapshots means the file
-    was written to while it was being read }
-  TFileSnap = record
-    Ok: Boolean;
-    Size: Int64;
-    MTime, MTimeNs: Int64;
-  end;
-
-function SnapFile(const Name: string): TFileSnap;
-{$ifdef windows}
-var
-  D: WIN32_FILE_ATTRIBUTE_DATA;
-  W: UnicodeString;
-begin
-  FillChar(Result, SizeOf(Result), 0);
-  W := UTF8Decode(Name);
-  if not GetFileAttributesExW(PWideChar(W), GetFileExInfoStandard, @D) then
-    Exit;
-  Result.Ok := True;
-  Result.Size := Int64(D.nFileSizeHigh) shl 32 or D.nFileSizeLow;
-  Result.MTime := Int64(D.ftLastWriteTime.dwHighDateTime) shl 32 or
-    D.ftLastWriteTime.dwLowDateTime;
-end;
-{$else}
-var
-  St: Stat;
-begin
-  FillChar(Result, SizeOf(Result), 0);
-  if fpStat(Name, St) <> 0 then
-    Exit;
-  Result.Ok := True;
-  Result.Size := St.st_size;
-  Result.MTime := St.st_mtime;
-  {$ifdef linux}
-  Result.MTimeNs := St.st_mtime_nsec;
-  {$endif}
-end;
-{$endif}
-
-function SnapChanged(const A, B: TFileSnap): Boolean;
-begin
-  Result := (A.Ok <> B.Ok) or (A.Size <> B.Size) or (A.MTime <> B.MTime) or
-    (A.MTimeNs <> B.MTimeNs);
-end;
-
-{ the first bytes of an OSREP archive (v6 or v7) }
+{ the first bytes of an OSREP archive (v6, v7 or v8) }
 function LooksLikeArchive(P: PByte; N: SizeInt): Boolean;
 var
   M: LongWord;
@@ -348,7 +307,8 @@ begin
     Exit;
   M := LongWord(P[0]) or (LongWord(P[1]) shl 8) or (LongWord(P[2]) shl 16) or
     (LongWord(P[3]) shl 24);
-  Result := (M = OsrepMagicHeader) or (M = OsrepMagicHeaderV7);
+  Result := (M = OsrepMagicHeader) or (M = OsrepMagicHeaderV7) or
+    (M = OsrepMagicHeaderV8);
 end;
 
 function StdHandle(N: Integer): THandle;
@@ -405,20 +365,19 @@ begin
   Result := 0;
 end;
 
-{ -v2: a progress line (rewritten in place) on the error handle }
-{ seconds since a SysUtils.GetTickCount64 value.  That function (unlike the
-  one in unit Windows, a Vista+ import) exists on XP, where it is the 32-bit
-  tick count and wraps every 49.7 days. }
+{ SysUtils' GetTickCount64, here and above, not the one of unit Windows: that
+  is an import that Windows XP does not have.  On XP it counts 32 bits. }
 function SecondsSince(Start: QWord): Double;
 var
   T: QWord;
 begin
   T := SysUtils.GetTickCount64;
   if T < Start then
-    T := T + (QWord(1) shl 32);
+    Inc(T, QWord(1) shl 32);
   Result := (T - Start) / 1000;
 end;
 
+{ -v2: a progress line (rewritten in place) on the error handle }
 procedure TOsrepCli.ProgressLine(Final: Boolean);
 var
   Done: QWord;
@@ -442,7 +401,7 @@ procedure TOsrepCli.StartProgress(Counter: PQWord; Total: QWord);
 begin
   ProgCounter := Counter;
   ProgTotal := Total;
-  if Verbose < 2 then
+  if (Verbose < 2) or not OsrepHasThreads or not OsrepRoomForThread then
     Exit;
   ProgStop := RTLEventCreate;
   ProgLive := True;
@@ -555,17 +514,26 @@ begin
   Say('  osrep -i <archive>');
   Say('  osrep --version');
   Say('methods: -m6 long range, format v7 (default); -m0..-m5 block LZ, v6');
+  Say('         -m7 as -m6, and repeats with changes inside (versions of a');
+  Say('         program); format v8');
   Say('encode options:');
   Say('  -bN      block size, N MB, or with kb/mb/gb, or bytes with b');
-  Say('           (default 8mb; at least 4kb)');
-  Say('  -lN      minimum match length (default 512 with -m6, 4 with -m0..-m5;');
-  Say('           -m6 -l32 --align=1 without a backend)');
+  Say('           (default 8mb, 32mb with -m7; at least 4kb)');
+  Say('  -lN      minimum match length (default 512 with -m6, 128 with -m7,');
+  Say('           4 with -m0..-m5; -m6 -l32 --align=1 without a backend)');
   Say('  -cN      hash insertion stride (default 1)');
   Say('  -aN[/M]  hash chain depth (default 16)');
   Say('  -tN      encoder threads (default auto, up to 8)');
   Say('  -memN    encoder memory budget, N is MB (or use kb/mb/gb)');
   Say('  --align=N -m6: match lengths are multiples of N (default 16;');
   Say('           1 for plain LZ77 backends such as zpaq -m1)');
+  Say('  --for=xz|zstd|zpaq  -m6 tuned for what comes after: xz -9, zstd');
+  Say('           --long=27 or zpaq -m1. Smaller in the end, but more time and');
+  Say('           memory; with xz and zstd, -lN is its shortest match (32;');
+  Say('           -l64 and -l128 take less memory)');
+  Say('  --window=N  the dictionary of that xz (default 64mb) or zstd (128mb)');
+  Say('  --max-distance=N  -m6, -m7: repeats from N MB back at most (or use');
+  Say('           kb/mb/gb): less memory to decode to a pipe');
   Say('  --seed=N deterministic VHASH seed');
   Say('  -hash-   no per-block digest');
   Say('  -dup     deduplicate before encoding');
@@ -604,7 +572,20 @@ begin
   try
     try
       repeat
-        N := H.Read(Buf[0], Length(Buf));
+        { not H.Read: it returns 0 for an error too, and half of the input
+          would be taken for all of it }
+        N := FileRead(InH, Buf[0], Length(Buf));
+        if N < 0 then
+        begin
+{$IFDEF WINDOWS}
+          { the writer closed the pipe: that is its end }
+          if GetLastOSError = 109 then
+            N := 0
+          else
+{$ENDIF}
+          raise EReadError.Create('cannot read stdin: ' +
+            SysErrorMessage(GetLastOSError));
+        end;
         if N > 0 then
         begin
           if (T = nil) and (M.Size + N > StdinMemLimit) then
@@ -635,6 +616,13 @@ begin
   Result.Position := 0;
 end;
 
+procedure RefuseDirectory(const Name: string);
+begin
+  if DirectoryExists(Name) then
+    raise EOsrepError.Create(3, Name + ' is a directory; osrep takes one ' +
+      'file (put the directory in a tar first)');
+end;
+
 function TOsrepCli.OpenArchiveReader(const Name: string;
   out StdinStream: TStream): TArchiveReader;
 begin
@@ -650,7 +638,10 @@ begin
     end;
   end
   else
+  begin
+    RefuseDirectory(Name);
     Result := TArchiveReader.Create(Name);
+  end;
   Result.MemLimit := DecMemLimit;
   Result.TempDir := TempDir;
 end;
@@ -661,7 +652,8 @@ end;
 function TOsrepCli.CreateOutputStream(const Name: string;
   Archive: TArchiveReader): TStream;
 var
-  F: TFileStream;
+  F: THandleStream;
+  Temp: TFileStream;
   Real: string;
 begin
   OutFile := '';
@@ -669,17 +661,16 @@ begin
   if Name = '-' then
     Exit(THandleStream.Create(OutH));
   Real := OsrepResolveLink(Name);
-  if OsrepBeginReplace(Real, F, OutFile) then
-    OutFinal := Real
+  if OsrepBeginReplace(Real, Temp, OutFile) then
+  begin
+    F := Temp;
+    OutFinal := Real;
+  end
   else
   begin
     if (Archive <> nil) and OsrepIsRegularFile(Name) then
       Archive.Verify;
-    { no lock on a device: two runs may write to /dev/null }
-    if (Name <> '') and FileExists(Name) and not OsrepIsRegularFile(Name) then
-      F := TFileStream.Create(Name, fmCreate or fmShareDenyNone)
-    else
-      F := TFileStream.Create(Name, fmCreate);
+    F := OsrepCreateFile(Name);
     { never delete a device or a pipe after an error }
     if OsrepIsRegularFile(Name) then
       OutFile := Name;
@@ -803,6 +794,7 @@ end;
 
 procedure TOsrepCli.RunInfo;
 var
+  Version: Byte;
   Reader: TArchiveReader;
   Info: TArchiveInfo;
   StdinStream: TStream;
@@ -812,11 +804,12 @@ begin
   Reader := OpenArchiveReader(PosArgs[0], StdinStream);
   try
     Reader.ReadInfo(Info);
+    Version := Reader.Header.Version;
   finally
     Reader.Free;
     StdinStream.Free;
   end;
-  Say('OSREP v6');
+  Say('OSREP v' + IntToStr(Version));
   Say('blocks=' + IntToStr(Info.BlockCount));
   Say('max_match=' + IntToStr(Info.MaxMatch));
   Say('original_size=' + IntToStr(Info.OriginalSize));
@@ -826,6 +819,12 @@ begin
   Say('meta_size=' + IntToStr(Info.MetaSize));
   Say('hash_id=' + IntToStr(Info.HashId));
   Say('hash_size=' + IntToStr(Info.HashSize));
+  if Info.HasLimits then
+  begin
+    Say('max_origsize=' + IntToStr(Info.MaxOrigSize));
+    Say('max_patch_bytes=' + IntToStr(Info.MaxPatchBytes));
+    Say('max_distance=' + IntToStr(Info.MaxDistance));
+  end;
 end;
 
 function DedupChunkerFor(Method: LongInt): TDedupChunker;
@@ -839,10 +838,9 @@ end;
 procedure TOsrepCli.RunEncode;
 var
   InStream, OutStream: TStream;
-  BodyStream: TMemoryStream;
+  Body, Src: TStream;
   OutName: string;
-  Data: TBytes;
-  Dedup: TDedupResult;
+  Meta: TBytes;
   Snap0: TFileSnap;
   Head: array[0..3] of Byte;
   HeadN: LongInt;
@@ -864,7 +862,7 @@ var
     Passes: QWord;
   begin
     Passes := 1;
-    if EncOptions.Method = 6 then
+    if EncOptions.Method in [6, 7] then
       Passes := 3;
     EncDone := 0;
     if Verbose > 0 then
@@ -877,27 +875,6 @@ var
       Summary(InBytes, Cnt.Count, False);
     finally
       Cnt.Free;
-    end;
-  end;
-
-  procedure ReadAllInput;
-  var
-    S: TStream;
-  begin
-    if PosArgs[0] = '-' then
-      S := NewStdinStream
-    else
-      S := TFileStream.Create(PosArgs[0], fmOpenRead or fmShareDenyWrite);
-    try
-      if S.Size > Int64(High(SizeInt)) then
-        raise EOsrepError.Create(3, Format('-m1, -m2 and -dup hold the whole ' +
-          'input in memory: %d bytes are too many for a %d-bit program (use ' +
-          '-m6 or the 64-bit one)', [S.Size, SizeOf(Pointer) * 8]));
-      SetLength(Data, MemLen(S.Size));
-      if Length(Data) > 0 then
-        StreamReadAll(S, @Data[0], QWord(Length(Data)));
-    finally
-      S.Free;
     end;
   end;
 
@@ -915,40 +892,25 @@ begin
   if (PosArgs[0] <> '-') and (OutName <> '-') and
      SameExistingFile(PosArgs[0], OutName) then
     CmdError('the output is the input file itself: ' + OutName);
+  if DeleteInput and FileExists(OutName) and
+     not OsrepIsRegularFile(OutName) then
+    CmdError('-delete reads the archive again to check it: the output ' +
+      'cannot be a pipe or a device');
   if PosArgs[0] <> '-' then
-    Snap0 := SnapFile(PosArgs[0]);
-
-  if DupMode then
   begin
-    ReadAllInput;
-    if not Recompress and LooksLikeArchive(PByte(Data), Length(Data)) then
-      RefuseArchive;
-    InBytes := QWord(Length(Data));
-    BuildDedup(Data, DedupChunkerFor(EncOptions.Method), Dedup);
-    Data := nil;
-    BodyStream := TBytesStream.Create(Dedup.Body);  { no copy }
-    try
-      Dedup.Body := nil;
-      OutStream := CreateOutputStream(OutName);
-      try
-        Encode(BodyStream, OutStream, Dedup.Meta);
-        KeepOutput(OutStream);
-      except
-        DropOutput(OutStream);
-        raise;
-      end;
-    finally
-      BodyStream.Free;
-    end;
-    DeleteAfterSuccess(PosArgs[0], OutName, True);
-    Exit;
+    RefuseDirectory(PosArgs[0]);
+    Snap0 := SnapFile(PosArgs[0]);
   end;
 
+  Body := nil;
+  Meta := nil;
   if PosArgs[0] = '-' then
     InStream := NewStdinStream
   else
     InStream := TFileStream.Create(PosArgs[0], fmOpenRead or fmShareDenyWrite);
   try
+    if PosArgs[0] <> '-' then
+      OsrepCheckSized(InStream, PosArgs[0] + '; use - and give it on stdin');
     if not Recompress then
     begin
       HeadN := InStream.Read(Head[0], SizeOf(Head));
@@ -957,15 +919,22 @@ begin
         RefuseArchive;
     end;
     InBytes := QWord(InStream.Size);
+    Src := InStream;
+    if DupMode then
+    begin
+      Body := BuildDedup(InStream, DedupChunkerFor(EncOptions.Method), Meta);
+      Src := Body;
+    end;
     OutStream := CreateOutputStream(OutName);
     try
-      Encode(InStream, OutStream, nil);
+      Encode(Src, OutStream, Meta);
       KeepOutput(OutStream);
     except
       DropOutput(OutStream);
       raise;
     end;
   finally
+    Body.Free;
     InStream.Free;
   end;
   DeleteAfterSuccess(PosArgs[0], OutName, True);
@@ -985,6 +954,31 @@ begin
   Result := (fpFStat(H, St) = 0) and (fpS_ISFIFO(St.st_mode) or
     fpS_ISREG(St.st_mode) or fpS_ISSOCK(St.st_mode));
   {$endif}
+end;
+
+{ S, which ParseSize took, has no suffix: its last character may be a
+  hexadecimal digit (0xa), but a final b is the suffix of bytes }
+function BareNumber(const S: string): Boolean;
+begin
+  Result := not (S[Length(S)] in ['b', 'B', 'k', 'K', 'm', 'M', 'g', 'G']);
+end;
+
+{ --name=N: a size, where a bare number is megabytes }
+procedure TOsrepCli.ParseMegabytes(const Name, A: string; out N: QWord);
+var
+  Rest: string;
+begin
+  Rest := Copy(A, Length(Name) + 2, MaxInt);
+  if (Rest = '') or not ParseSize(Rest, N) or (N = 0) then
+    CmdError('invalid ' + Name + ' size: ' + A);
+  if BareNumber(Rest) then
+  begin
+    if N > High(QWord) shr 20 then
+      CmdError('invalid ' + Name + ' size: ' + A);
+    N := N * 1024 * 1024;
+  end;
+  if N > QWord(High(Int64)) then
+    CmdError('invalid ' + Name + ' size: ' + A);
 end;
 
 procedure TOsrepCli.ParseArgs(const Args: array of string);
@@ -1056,7 +1050,7 @@ begin
       if not ParseSize(Copy(A, 3, MaxInt), N) or (N = 0) then
         CmdError('invalid -M memory limit: ' + A);
       { a bare number is megabytes, as -mem }
-      if (A[Length(A)] >= '0') and (A[Length(A)] <= '9') then
+      if BareNumber(A) then
         N := N * 1024 * 1024;
       DecMemLimit := N;
       DecMemGiven := True;
@@ -1069,11 +1063,12 @@ begin
         Verbose := Ord(A[3]) - Ord('0');
     end
     else if (A = '-m0') or (A = '-m1') or (A = '-m2') or (A = '-m3') or
-            (A = '-m4') or (A = '-m5') or (A = '-m6') or (A = '-mx') or
+            (A = '-m4') or (A = '-m5') or (A = '-m6') or (A = '-m7') or
+            (A = '-mx') or
             ((Length(A) = 4) and (A[3] in ['0'..'5']) and (A[4] in ['f', 'o'])) then
     begin
       if MethodGiven then
-        CmdError('only one method (-m0..-m6) can be given');
+        CmdError('only one method (-m0..-m7) can be given');
       if Mode <> '' then
         CmdError('only one mode can be selected');
       Mode := 'encode';
@@ -1105,7 +1100,7 @@ begin
       if (Rest = '') or not ParseSize(Rest, N) or (N = 0) then
         CmdError('invalid -mem budget: ' + A);
       { a bare number is megabytes: -mem128 = 128 MB, -mem2gb = 2 GB. }
-      if (Rest[Length(Rest)] >= '0') and (Rest[Length(Rest)] <= '9') then
+      if BareNumber(Rest) then
         N := N * 1024 * 1024;
       { the encoder's budget; with -d or --verify, as in srep, the
         decoder's limit (decided after the loop) }
@@ -1118,7 +1113,7 @@ begin
         CmdError('invalid -b block size: ' + A);
       { as srep: a bare number is megabytes (-b32 = 32 MB; before 0.0.23
         it was bytes, a 32-byte block); bytes are written with "b" }
-      if (Rest[Length(Rest)] >= '0') and (Rest[Length(Rest)] <= '9') then
+      if BareNumber(Rest) then
       begin
         if N > QWord(High(LongWord)) div (1024 * 1024) then
           CmdError('invalid -b block size: ' + A);
@@ -1127,20 +1122,24 @@ begin
       if N < 4096 then
         CmdError('-b block size below 4 KiB: ' + A);
       EncOptions.BlockSize := N;
+      BlockGiven := True;
       EncOptionsUsed := True;
     end
     else if (Copy(A, 1, 2) = '-l') and NumberAfter(A, 3) then
     begin
-      if not ParseSize(Copy(A, 3, MaxInt), N) or (N = 0) then
+      if not ParseSize(Copy(A, 3, MaxInt), N) or (N = 0) or
+         (N > High(LongInt)) then
         CmdError('invalid -l minimum match: ' + A);
       if N < 4 then
         N := 4;
       EncOptions.MinMatch := LongWord(N);
+      MinMatchArg := LongWord(N);
       EncOptionsUsed := True;
     end
     else if (Copy(A, 1, 2) = '-c') and NumberAfter(A, 3) then
     begin
-      if not ParseNumber(Copy(A, 3, MaxInt), N) or (N = 0) then
+      if not ParseNumber(Copy(A, 3, MaxInt), N) or (N = 0) or
+         (N > High(LongInt)) then
         CmdError('invalid -c stride: ' + A);
       EncOptions.Stride := LongWord(N);
       EncOptionsUsed := True;
@@ -1151,7 +1150,7 @@ begin
       P := Pos('/', Rest);
       if P > 0 then
         Rest := Copy(Rest, 1, P - 1);
-      if not ParseNumber(Rest, N) or (N = 0) then
+      if not ParseNumber(Rest, N) or (N = 0) or (N > High(LongInt)) then
         CmdError('invalid -a chain depth: ' + A);
       EncOptions.ChainDepth := LongWord(N);
       EncOptionsUsed := True;
@@ -1161,6 +1160,24 @@ begin
       if not ParseNumber(Copy(A, 9, MaxInt), N) or (N = 0) or (N > 4096) then
         CmdError('invalid --align (1..4096): ' + A);
       EncOptions.Align := LongWord(N);
+      AlignArg := LongWord(N);
+      EncOptionsUsed := True;
+    end
+    else if Copy(A, 1, 6) = '--for=' then
+    begin
+      Backend := LowerCase(Copy(A, 7, MaxInt));
+      if not SetLongRangeBackend(EncOptions, Backend) then
+        CmdError('--for takes xz, zstd or zpaq: ' + A);
+      EncOptionsUsed := True;
+    end
+    else if Copy(A, 1, 9) = '--window=' then
+    begin
+      ParseMegabytes('--window', A, WindowArg);
+      EncOptionsUsed := True;
+    end
+    else if Copy(A, 1, 15) = '--max-distance=' then
+    begin
+      ParseMegabytes('--max-distance', A, EncOptions.MaxDistance);
       EncOptionsUsed := True;
     end
     else if Copy(A, 1, 7) = '--temp=' then
@@ -1237,7 +1254,7 @@ begin
      ((Length(PosArgs) > 1) and (PosArgs[1] = '-'))) then
     CmdError('-delete needs a named input and a named output (not -)');
   if (Mode <> 'encode') and EncOptionsUsed then
-    CmdError('encoder options require an encode mode (-m0..-m6)');
+    CmdError('encoder options require an encode mode (-m0..-m7)');
   { The default method is -m6 (long range, v7); -dup alone, which -m6 does
     not combine with, keeps the old default -m3. }
   if not MethodGiven then
@@ -1245,6 +1262,22 @@ begin
       EncOptions.Method := 3
     else
       EncOptions.Method := 6;
+  { the patches of -m7 are stored by block and compress better in few }
+  if (EncOptions.Method = 7) and not BlockGiven then
+    EncOptions.BlockSize := OsrepNearBlockSize;
+  if (EncOptions.MaxDistance > 0) and not (EncOptions.Method in [6, 7]) then
+    CmdError('--max-distance goes with -m6 or -m7');
+  if (WindowArg > 0) and (Backend <> 'xz') and (Backend <> 'zstd') then
+    CmdError('--window goes with --for=xz or --for=zstd');
+  if Backend <> '' then
+  begin
+    if EncOptions.Method <> 6 then
+      CmdError('--for goes with -m6');
+    if (MinMatchArg > 0) and (MinMatchArg < 32) then
+      CmdError('-l is 32 or more with --for');
+    ApplyLongRangeBackend(EncOptions, Backend, MinMatchArg, AlignArg,
+      WindowArg);
+  end;
 end;
 
 function TOsrepCli.Run(const Args: array of string): LongInt;
@@ -1302,6 +1335,7 @@ var
   Cli: TOsrepCli;
 begin
   Result := 3;
+  OsrepReserveBegin;
   try
     Cli := TOsrepCli.Create;
     try
@@ -1315,6 +1349,7 @@ begin
   except
     Result := 3;
   end;
+  OsrepReserveEnd;
   if CloseHandles then
   begin
     CloseGiven(InH);

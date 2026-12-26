@@ -87,24 +87,26 @@ reported as an error (exit 1) and no output is created.
 
 ## Embedded OSREP (MIT)
 
-- Vendor source: **OSREP 0.1.3**, MIT license (`contrib/osrep/LICENSE`,
+- Vendor source: **OSREP 1.3.1**, MIT license (`contrib/osrep/LICENSE`,
   `contrib/osrep/VERSION`). The units and freestanding C objects are copied
-  from the `osrep-unit-0.1.3.tar.gz` asset of the upstream release
-  (`YadeWira/omega-srep`, tag `v0.1.3`), with small loly additions; see
-  `contrib/osrep/README.md` for the file list and attribution. No SREP code
-  is included.
+  unmodified from the `osrep-unit-1.3.1.tar.gz` asset of the upstream release
+  (`YadeWira/omega-srep`, tag `osrep-v1.3.1`); see `contrib/osrep/README.md`
+  for the file list and attribution. No SREP code is included.
 - API used:
-  - mode `m6`: `OsrepM6Encode` / `OsrepM6OrigSize` / `OsrepM6Decode` from
-    `osrep_m6.pas` (memory-to-memory `.osr` **v7**, method `-m6`);
-  - modes `m0..m5`: `EncodeToStream` from `osrep_encoder.pas`, `TArchiveReader`
-    from `osrep_decoder.pas` and `BuildDedup` from `osrep_dedup.pas` over
-    in-memory `TStream`/`TBytes` (`.osr` **v6**), with the same vendored
-    units/objects. No external binary, no global state, no temp files.
+  - mode `m6`: `OsrepM6Encode`, `OsrepM6OrigSizeStream`, `OsrepM6InfoStream`
+    and `OsrepM6DecodeStream` from `osrep_m6.pas` (`.osr` **v7**, method
+    `-m6`);
+  - modes `m0..m5`: `OsrepV6Encode`, `OsrepV6OrigSizeStream` and
+    `OsrepV6DecodeStream` from `osrep_v6.pas` (`.osr` **v6**). No external
+    binary and no temporary files of their own.
   Native helper objects are linked by the FPC units (`osrep_lr`,
   `osrep_match`, `osrep_vhash_nh`, `osrep_crc_native`, `osrep_cdc` for Linux
   x86_64/x86/arm64 and Windows x64/x86 in the vendored package; the units
   pick the target object at compile time). The Makefile adds
   `-Fucontrib/osrep` for full, decoder-only, Linux and Windows targets.
+- Format v8 (`-m7`): loly never writes it and `--osrep` has no `mode=m7`.
+  The units read it, so a container whose `m6` entry holds a v8 stream is
+  decoded. loly 0.9.1 and earlier cannot read v8.
 - Mode selection: `mode=m6` is the default (v7 / `-m6`). Old containers
   without a `mode=` key also mean `m6`. The v6 methods are `mode=m0`..`m5`
   (suffix spellings `m0f`..`m5o` and alias `mx` = `m5` are accepted and
@@ -152,18 +154,15 @@ reported as an error (exit 1) and no output is created.
     order; conflicting modes, unknown keys, out-of-range/empty values, empty
     lists, m6-only `align` with m0..m5, v6-only keys with m6 and `dup=off`
     for m1/m2 are usage errors (exit 2).
-- Version metadata stored in OSREP containers: `filter_version = OSREP 0.1.3`
-  (derived from `osrep_format.OsrepProductVersion`) and
-  `filter_params = <canonical params>` for both v7 and v6. Decode selects the
-  stream decoder from the stored metadata: `mode` absent or `m6` uses
-  `OsrepM6OrigSize`/`OsrepM6Decode` on the v7 stream (identical to the 0.3.0
-  path; v6 streams are rejected as not v7); `mode=m0..m5` uses
-  `TArchiveReader` on the v6 stream (a v7 stream is rejected because the
-  metadata selects a v6 mode). The `.osr` header/footer original size is
-  checked against the manifest original size before allocating the original
-  buffer (`TArchiveReader.MaxOutput` is also set to the expected original
-  size); footer/table/block CRC, per-block digest and dup meta checks are
-  performed by OSREP itself.
+- Version metadata stored in OSREP containers: `filter_version = OSREP 1.3.1`
+  (derived from `osrep_format.OsrepProductVersion`; 0.9.1 and earlier wrote
+  `OSREP 0.1.3` or older) and `filter_params = <canonical params>` for both v7
+  and v6. Decode selects the stream decoder from the stored metadata: `mode`
+  absent or `m6` uses the `osrep_m6` unit (v6 streams are rejected);
+  `mode=m0..m5` uses `osrep_v6` (v7 and v8 streams are rejected). The original
+  size the stream declares is checked against the manifest before decoding;
+  footer/table/block CRC, per-block digest and dup meta checks are performed by
+  OSREP itself.
 - Memory and bounds, creating (`a`): the OSREP encoder is memory-to-memory:
   the original file is read into memory and encoded to an in-memory buffer (m6
   sized by `OsrepM6Bound`; v6 bounded by `OsrepV6Bound` using the stored
@@ -171,17 +170,17 @@ reported as an error (exit 1) and no output is created.
 - Memory and bounds, extracting and testing (`x`, `t`, the check after `a`):
   OSREP is undone file to file. The loly stream is decoded to a temporary file,
   capped by the same bound, and OSREP reads it and writes the output file while
-  its SHA-256 is computed. At most about 256 MiB (96 MiB in 32-bit builds) of
-  earlier output is kept in RAM for match sources; matches that reach further
-  back are read again from the file being written.
+  its SHA-256 is computed. Match sources are read back from the file being
+  written; OSREP keeps only a few MiB of it cached.
 - Temporaries (`.loly-tmp-<pid>-<n>`) are made in the output folder and removed
   when the file is done, on errors and on Ctrl+C. `x` needs free space for the
   OSREP stream besides the output; a `--solid` block whose matches reach too far
   back also needs space for the block itself. `t` and `-n` have no output
-  folder: they use `TMPDIR` (else `/var/tmp`; `TEMP` on Windows), and nothing
-  at all for entries under the RAM budget whose matches fit in it. v6 (`-m0`
-  to `-m5`/`-mx`) entries larger than the budget, and all v6 `--solid` blocks,
-  go through the temporary file in `t`.
+  folder: they use `TMPDIR` (else `/var/tmp`; `TEMP` on Windows). They need no
+  temporary for the output when it can be kept in RAM: an entry or block of at
+  most 256 MiB (96 MiB in 32-bit builds), or a v7 stream whose matches reach no
+  further back than that. Otherwise the whole decoded entry or block goes to
+  the temporary (before the filtered data is decoded to one, too).
 - Threads (`a` only; OSREP decoding always uses one thread). `--threads` also
   sets the OSREP encoder's threads, m6 and v6:
 
@@ -320,8 +319,7 @@ reported as an error (exit 1) and no output is created.
   is ever embedded in a raw stream, and `a` output for an unfiltered regular
   file is unchanged.
 - One filter per container (no mixed filters in the same manifest); no
-  `osrep_cli` CLI-scripting surface (the v6 encoder/decoder units are called
-  directly over memory streams). Dedup is per entry (each file independent),
+  `osrep_cli` CLI-scripting surface. Dedup is per entry (each file independent),
   except in solid containers (`a --solid`), where the filter runs once over each
   block and also finds repeats between its files.
 - Filter decoding is memory-based for filtered entries (original + filter

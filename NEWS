@@ -4,6 +4,13 @@ loly NEWS
 Unreleased
 ----------
 
+* Changed: the embedded OSREP is now 1.3.1 (was 0.1.3), unmodified.  --osrep
+  output is the same size as before: on 97 MB of mixed files and every method
+  tried, the archives differ only in the recorded OSREP version.  Archives from
+  earlier releases extract as before, and 0.9.1 reads the new ones.  loly still
+  writes only v6 and v7 streams; it can also read v8 (OSREP -m7), which 0.9.1
+  cannot.  Testing a container whose matches reach further back than the RAM
+  budget now uses a temporary for the decoded data, even if few of them do.
 * Changed: much less memory when extracting or testing `--osrep` containers.
   OSREP is undone from a temporary file straight into the output file, keeping
   at most about 256 MiB (96 MiB on 32-bit) for match sources.  The temporary

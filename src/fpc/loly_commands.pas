@@ -1556,7 +1556,7 @@ type
   protected
     procedure Put(const Buffer; Count: LongInt); override;
   public
-    constructor Create(split: TSolidSplit);
+    constructor Create(split: TSolidSplit; span: QWord);
   end;
 
   { The codec's output (what the filter reads): in a temporary file, or in
@@ -1574,9 +1574,9 @@ type
       out errMsg: string): Boolean;
   end;
 
-constructor TSplitFeedStream.Create(split: TSolidSplit);
+constructor TSplitFeedStream.Create(split: TSolidSplit; span: QWord);
 begin
-  inherited Create(nil, False);
+  inherited CreateWindow(span);
   FSplit := split;
 end;
 
@@ -1653,15 +1653,10 @@ begin
 end;
 
 function RunOsrepInverse(const filter: TFilterInfo; data: TFilteredData;
-  outS: TFilterStream; rawSize: QWord; readBack: Boolean; const dir: string;
-  out needReadBack: Boolean; out errMsg: string): Boolean;
-var
-  d: string;
+  outS: TFilterStream; rawSize: QWord; out errMsg: string): Boolean;
 begin
-  d := dir;
-  if d = '' then d := ScratchDir;
-  Result := OsrepInverseStream(filter, data.Stream, outS, rawSize, readBack,
-    d, @FilterProgressCb, nil, needReadBack, errMsg);
+  Result := OsrepInverseStream(filter, data.Stream, outS, rawSize,
+    @FilterProgressCb, nil, errMsg);
   if (not Result) and (outS.WriteError <> '') then errMsg := outS.WriteError;
 end;
 
@@ -1675,8 +1670,7 @@ var
   data: TFilteredData;
   outS: TFilterStream;
   back: TAtomicOut;
-  needReadBack: Boolean;
-  t0, f0: QWord;
+  span, t0, f0: QWord;
 begin
   Result := False;
   codecUs := 0;
@@ -1693,18 +1687,17 @@ begin
     ProgressRange(0.7, 0.9, UpperCase(FilterName(filter.Kind)));
     GFilterKind := filter.Kind;
     f0 := MonoUs;
-    outS := TFilterStream.Create(target, True);
-    Result := RunOsrepInverse(filter, data, outS, e.Size, target <> nil,
-      workDir, needReadBack, errMsg);
-    if (not Result) and needReadBack then
+    if target <> nil then
+      outS := TFilterStream.Create(target, True)
+    else if OsrepReadBackSpan(data.Stream, e.Size, span) then
+      outS := TFilterStream.CreateWindow(span)
+    else
     begin
       { checking only, and the matches reach too far back to keep in RAM }
-      FreeAndNil(outS);
       if not BeginFilterTemp(back, workDir, errMsg) then Exit;
       outS := TFilterStream.Create(@back, True);
-      Result := RunOsrepInverse(filter, data, outS, e.Size, True, workDir,
-        needReadBack, errMsg);
     end;
+    Result := RunOsrepInverse(filter, data, outS, e.Size, errMsg);
     writeUs := outS.WriteUs;
     codecUs := MonoUs - t0 - writeUs;
     Inc(GFilterUs, MonoUs - f0 - writeUs);
@@ -1819,9 +1812,8 @@ var
   data: TFilteredData;
   outS: TFilterStream;
   back: TAtomicOut;
-  needReadBack: Boolean;
   buf: array of Byte;
-  done, n, t0, f0, w0: QWord;
+  span, done, n, t0, f0, w0: QWord;
 begin
   Result := False;
   FillChar(back, SizeOf(back), 0);
@@ -1836,16 +1828,16 @@ begin
     GFilterKind := filter.Kind;
     f0 := MonoUs;
     w0 := split.WriteUs;
-    outS := TSplitFeedStream.Create(split);
-    Result := RunOsrepInverse(filter, data, outS, raw, False, workDir,
-      needReadBack, errMsg);
-    if (not Result) and needReadBack then
+    if OsrepReadBackSpan(data.Stream, raw, span) then
     begin
-      FreeAndNil(outS);
+      outS := TSplitFeedStream.Create(split, span);
+      Result := RunOsrepInverse(filter, data, outS, raw, errMsg);
+    end
+    else
+    begin
       if not BeginFilterTemp(back, workDir, errMsg) then Exit;
       outS := TFilterStream.Create(@back, False);
-      if not RunOsrepInverse(filter, data, outS, raw, True, workDir,
-        needReadBack, errMsg) then Exit;
+      if not RunOsrepInverse(filter, data, outS, raw, errMsg) then Exit;
       outS.Position := 0;
       SetLength(buf, CHUNK);
       done := 0;
@@ -7543,7 +7535,6 @@ var
   cv: string;
   p: PAnsiChar;
   tmpPid, tmpSeq: QWord;
-  budget: QWord;
   errTmp: string;
   optTmp: TOptions;
 
@@ -7726,6 +7717,41 @@ var
       not ParseXattrBlob('abc', attrs, err), err);
   end;
 
+  { filt decodes to inp keeping only OsrepReadBackSpan bytes; a budget
+    smaller than the input and its match distances asks for a file. }
+  function WindowDecodes(const f: TFilterInfo; const filt, inp: string): Boolean;
+  var
+    inS: TStringStream;
+    outS, refS: TFilterStream;
+    span, budget: QWord;
+    got, want: TSha256Digest;
+    err: string;
+  begin
+    Result := False;
+    outS := nil;
+    refS := TFilterStream.Create(nil, True);
+    inS := TStringStream.Create(filt);
+    try
+      budget := OsrepWindowBudget;
+      OsrepWindowBudget := 4096;
+      Result := not OsrepReadBackSpan(inS, QWord(Length(inp)), span);
+      OsrepWindowBudget := budget;
+      if not (Result and OsrepReadBackSpan(inS, QWord(Length(inp)), span)) then
+        Exit(False);
+      outS := TFilterStream.CreateWindow(span);
+      Result := OsrepInverseStream(f, inS, outS, QWord(Length(inp)), nil, nil,
+        err);
+      refS.Write(inp[1], Length(inp));
+      outS.Digest(got);
+      refS.Digest(want);
+      Result := Result and DigestsEqual(got, want);
+    finally
+      inS.Free;
+      outS.Free;
+      refS.Free;
+    end;
+  end;
+
   procedure FilterChecks;
   var
     f: TFilterInfo;
@@ -7739,7 +7765,7 @@ var
       (FilterName(FILTER_OSREP) = 'osrep') and
       (FilterName(FILTER_SREP) = 'srep'), 'filter names');
     Check('osrep version text',
-      (OsrepVersionString = 'OSREP 0.1.3'), OsrepVersionString);
+      (OsrepVersionString = 'OSREP 1.3.1'), OsrepVersionString);
 
     Check('osrep default filter', MakeOsrepFilter('', False, f, err) and
       (f.Kind = FILTER_OSREP) and
@@ -7813,24 +7839,16 @@ var
         Check('osrep m6 threads 1 = 4', okAll, err)
       else
         Check('osrep v6 threads 1 = 4', okAll, err);
-      { a budget smaller than the match distance: sources are read back }
+      { without a file, sources are read back from a window of the output }
       if okAll then
-      begin
-        budget := OsrepWindowBudget;
-        OsrepWindowBudget := 4096;
-        err := '';
-        okAll := ApplyFilterInverse(f, filt, '', QWord(Length(inp)), outp,
-          err) and (outp = inp);
-        OsrepWindowBudget := budget;
         if k = 0 then
-          Check('osrep m6 read back', okAll, err)
+          Check('osrep m6 window', WindowDecodes(f, filt, inp), 'window')
         else
-          Check('osrep v6 read back', okAll, err);
-      end;
+          Check('osrep v6 window', WindowDecodes(f, filt, inp), 'window');
       { the same stream marked as a later format: the error says so }
       if okAll then
       begin
-        filt[4] := '8';
+        filt[4] := '9';
         err := '';
         okAll := not ApplyFilterInverse(f, filt, '', QWord(Length(inp)),
           outp, err) and (Pos('newer OSREP', err) > 0);
