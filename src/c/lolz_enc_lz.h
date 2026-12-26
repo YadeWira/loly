@@ -94,7 +94,8 @@ typedef struct lolz_enc_matcher {
     uint64_t *hist;
     int32_t *head3;
     int32_t *head2;
-    int32_t *prev3;
+    int32_t *prev3;      /* ring of prev_size entries, position mod size */
+    size_t prev_size;
     size_t inserted;
     size_t chunk_start;
     size_t chunk_end;
@@ -114,8 +115,9 @@ typedef struct lolz_enc_matcher {
 #define LOLZ_ENC_MAX_CANDS 1026u
 
 int lolz_enc_matcher_init(lolz_enc_matcher *m, const uint8_t *data,
-                          size_t n, uint64_t dict_bytes, uint32_t max_chain,
-                          int no_lz, uint64_t *hist, lolz_ctx *c);
+                          size_t n, uint64_t dict_bytes, uint32_t chunk_max,
+                          uint32_t max_chain, int no_lz, uint64_t *hist,
+                          lolz_ctx *c);
 void lolz_enc_matcher_free(lolz_enc_matcher *m);
 int lolz_enc_matcher_enable_rolz(lolz_enc_matcher *m, lolz_ctx *c);
 

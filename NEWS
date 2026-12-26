@@ -4,6 +4,11 @@ loly NEWS
 Unreleased
 ----------
 
+* Changed: less memory while compressing.  The match finder's table of
+  previous positions is now a ring the size of the dictionary plus one chunk,
+  instead of 4 bytes per input byte.  It saves memory only when a stream is
+  longer than its dictionary (at level 5, inputs over 1 GiB per stream).
+  Compressed output is unchanged.
 * Changed: the constant tables (src/c/lolz_tables.c) are no longer a copy of
   bytes of the original unpacker.  Tables that follow a formula are computed
   from it, unused ones are gone, and what is left as literal values is the

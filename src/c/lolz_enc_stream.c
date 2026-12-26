@@ -1410,7 +1410,7 @@ static int encode_thread_stream(lolz_ctx *c, const uint8_t *input, size_t len,
         goto done;
     }
     if (!lolz_enc_matcher_init(&m, input, len, st.dict_bytes,
-                               cfg->max_chain, cfg->no_lz, st.hist, c) ||
+                               cfg->chunk_max, cfg->max_chain, cfg->no_lz, st.hist, c) ||
         (cfg->rolz_rd >= 0 && !lolz_enc_matcher_enable_rolz(&m, c))) {
         goto done;
     }
@@ -2021,7 +2021,7 @@ static int encode_mtt1_one_block(lolz_ctx *c, const uint8_t *bdata,
         goto done;
     }
     if (!lolz_enc_matcher_init(&m, bdata, blen, st.dict_bytes,
-                               cfg->max_chain, cfg->no_lz, st.hist, c) ||
+                               cfg->chunk_max, cfg->max_chain, cfg->no_lz, st.hist, c) ||
         (cfg->rolz_rd >= 0 && !lolz_enc_matcher_enable_rolz(&m, c))) {
         goto done;
     }

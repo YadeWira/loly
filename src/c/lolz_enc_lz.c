@@ -426,8 +426,9 @@ static uint32_t hash3(const uint8_t *p)
 }
 
 int lolz_enc_matcher_init(lolz_enc_matcher *m, const uint8_t *data,
-                          size_t n, uint64_t dict_bytes, uint32_t max_chain,
-                          int no_lz, uint64_t *hist, lolz_ctx *c)
+                          size_t n, uint64_t dict_bytes, uint32_t chunk_max,
+                          uint32_t max_chain, int no_lz, uint64_t *hist,
+                          lolz_ctx *c)
 {
     memset(m, 0, sizeof(*m));
     if ((uint64_t)n > 0x7FFFFFF0ULL) {
@@ -452,7 +453,19 @@ int lolz_enc_matcher_init(lolz_enc_matcher *m, const uint8_t *data,
     m->head3 = (int32_t *)malloc((size_t)LOLZ_ENC_H3_BUCKETS *
                                  sizeof(int32_t));
     m->head2 = (int32_t *)malloc(65536u * sizeof(int32_t));
-    m->prev3 = (n > 0u) ? (int32_t *)malloc(n * sizeof(int32_t)) : NULL;
+    /*
+     * A search at pos only follows candidates >= pos - m->dict_bytes, and
+     * every position inserted so far (trials included) lies before the end
+     * of the chunk holding pos.  So a ring of window + one chunk entries
+     * never overwrites an entry that can still be read.
+     */
+    {
+        uint64_t ring = m->dict_bytes + (uint64_t)chunk_max;
+        m->prev_size = ((uint64_t)n < ring) ? n : (size_t)ring;
+    }
+    m->prev3 = (n > 0u)
+                   ? (int32_t *)malloc(m->prev_size * sizeof(int32_t))
+                   : NULL;
     if (m->head3 == NULL || m->head2 == NULL ||
         (n > 0u && m->prev3 == NULL)) {
         lolz_enc_matcher_free(m);
@@ -552,7 +565,8 @@ void lolz_enc_msnap_restore_rolz(lolz_enc_matcher *m,
 }
 
 /* prev3[] is not saved: a trial only writes entries at or after
- * snap->inserted, and those are written again when reinserted. */
+ * snap->inserted, and those are written again when reinserted.  The ring
+ * slots it took over belong to positions already out of the window. */
 void lolz_enc_msnap_restore(lolz_enc_matcher *m, const lolz_enc_msnap *snap)
 {
     memcpy(m->head3, snap->head3,
@@ -567,13 +581,18 @@ static void matcher_insert_until(lolz_enc_matcher *m, size_t limit)
     const uint8_t *data = m->data;
     size_t n = m->n;
     size_t i = m->inserted;
+    size_t slot;
     if (limit > n) {
         limit = n;
     }
+    if (i >= limit) {
+        return;
+    }
+    slot = i % m->prev_size;
     while (i < limit) {
         if (i + 3u <= n) {
             uint32_t hb = hash3(data + i);
-            m->prev3[i] = m->head3[hb];
+            m->prev3[slot] = m->head3[hb];
             m->head3[hb] = (int32_t)i;
         }
         if (i + 2u <= n) {
@@ -581,6 +600,9 @@ static void matcher_insert_until(lolz_enc_matcher *m, size_t limit)
             m->head2[k2] = (int32_t)i;
         }
         i++;
+        if (++slot == m->prev_size) {
+            slot = 0u;
+        }
     }
     m->inserted = i;
 }
@@ -668,10 +690,13 @@ int lolz_enc_matcher_candidates(lolz_enc_matcher *m, size_t pos,
         uint8_t d0 = data[pos];
         uint8_t d1 = data[pos + 1u];
         uint8_t d2 = data[pos + 2u];
+        size_t ring = m->prev_size;
+        size_t pos_slot = pos % ring;
         cand = m->head3[hb];
         while (cand >= 0 && steps < m->max_chain) {
             size_t c = (size_t)cand;
             uint64_t dist;
+            size_t slot;
             size_t l;
 
             steps++;
@@ -682,14 +707,19 @@ int lolz_enc_matcher_candidates(lolz_enc_matcher *m, size_t pos,
             if (dist > win) {
                 break;
             }
+            /* c mod ring, from dist <= win < ring or ring == n */
+            slot = pos_slot - (size_t)dist;
+            if (pos_slot < (size_t)dist) {
+                slot += ring;
+            }
             if (data[c] != d0 || data[c + 1u] != d1 ||
                 data[c + 2u] != d2) {
-                cand = m->prev3[cand];
+                cand = m->prev3[slot];
                 continue;
             }
             if (bestlen > 0u &&
                 data[pos + bestlen] != data[c + bestlen]) {
-                cand = m->prev3[cand];
+                cand = m->prev3[slot];
                 continue;
             }
             l = matcher_lcp_start(data, pos, c, (size_t)maxlen_cap, 3u);
@@ -707,7 +737,7 @@ int lolz_enc_matcher_candidates(lolz_enc_matcher *m, size_t pos,
                     }
                 }
             }
-            cand = m->prev3[cand];
+            cand = m->prev3[slot];
         }
     }
     return nres;
