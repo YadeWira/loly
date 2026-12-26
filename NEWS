@@ -16,6 +16,9 @@ unreleased
   else in TMPDIR or /var/tmp; the libraries use TMPDIR or /var/tmp.
 * New error: an input file that changes while it is being compressed this way.
 * --osrep, --srep and --solid still hold their data in memory.
+* Fixed: with --lmode=1 on several threads, a failed or cancelled encode read
+  its error message from freed memory; a program using the library could
+  crash when cancelling.
 
 0.10.0 (2026-12-26) — less memory, shared libraries
 ---------------------------------------------------
