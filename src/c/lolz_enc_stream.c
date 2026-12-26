@@ -1146,7 +1146,8 @@ static int enc_build_chunk_arrays(size_t len, uint64_t block_target,
 /* ------------------------------------------------------------------------- */
 
 typedef struct enc_record {
-    uint8_t *data;
+    uint8_t *data;        /* NULL when spooled */
+    uint64_t off;         /* in the temporary of the result */
     size_t len;
 } enc_record;
 
@@ -1161,6 +1162,7 @@ typedef struct enc_thread_result {
     int ldmf_needed;
     uint64_t max_record;
     enc_run_stats rs;
+    lolz_tmp *tmp;        /* not owned; records go there when set */
 } enc_thread_result;
 
 static void enc_thread_result_init(enc_thread_result *r)
@@ -1201,7 +1203,16 @@ static int enc_thread_result_add_rec(enc_thread_result *r, uint8_t *data,
         r->rec_cap = ncap;
     }
     r->recs[r->nrecs].data = data;
+    r->recs[r->nrecs].off = 0u;
     r->recs[r->nrecs].len = len;
+    if (r->tmp != NULL) {
+        if (!lolz_tmp_append(r->tmp, data, len, &r->recs[r->nrecs].off)) {
+            return lolz_fail(c, LOLY_ERR_FILE,
+                             "cannot write the encoder temporary (disk full?)");
+        }
+        free(data);
+        r->recs[r->nrecs].data = NULL;
+    }
     r->nrecs++;
     return 1;
 }
@@ -1806,6 +1817,7 @@ static int encode_mtt0(const lolz_enc_src *src, const lolz_enc_cfg *cfg_in,
     block_target = layout.block_target;
     ldmf_on = (cfg.ldmf && cfg.lmode == 0) ? 1 : 0;
     for (t = 0; t < S; t++) {
+        res[t].tmp = out->tmp;
         tbuf[t] = (S == 1) ? src->data : src->stream[t];
     }
 
@@ -1968,7 +1980,10 @@ static int encode_mtt0(const lolz_enc_src *src, const lolz_enc_cfg *cfg_in,
                     goto done;
                 }
                 if (!out_u32(out, (uint32_t)rec->len, c) ||
-                    !lolz_enc_out_take(out, &rec->data, rec->len, c)) {
+                    !((rec->data != NULL)
+                          ? lolz_enc_out_take(out, &rec->data, rec->len, c)
+                          : lolz_enc_out_spooled(out, rec->off, rec->len,
+                                                 c))) {
                     goto done;
                 }
             }
@@ -2007,9 +2022,11 @@ done:
 typedef struct mtt1_block {
     uint8_t *H;
     size_t Hlen;
-    uint8_t *rec;
+    uint8_t *rec;         /* NULL when spooled */
+    uint64_t recoff;
     size_t reclen;
     enc_run_stats rs;
+    lolz_tmp *tmp;        /* not owned; the record goes there when set */
 } mtt1_block;
 
 static void mtt1_block_free(mtt1_block *b)
@@ -2103,10 +2120,21 @@ static int encode_mtt1_one_block(lolz_ctx *c, const uint8_t *bdata,
         fail_buf(c, &rec, "record allocation failed");
         goto done;
     }
+    if (out->tmp != NULL) {
+        if (!lolz_tmp_append(out->tmp, rec.p, rec.len, &out->recoff)) {
+            lolz_fail(c, LOLY_ERR_FILE,
+                      "cannot write the encoder temporary (disk full?)");
+            goto done;
+        }
+        out->rec = NULL;
+        out->reclen = rec.len;
+        buf_free(&rec);
+    } else {
+        out->rec = rec.p;
+        out->reclen = rec.len;
+    }
     out->H = H;
     out->Hlen = Hlen;
-    out->rec = rec.p;
-    out->reclen = rec.len;
     out->rs = rs;
     H = NULL;
     rec.p = NULL;
@@ -2261,6 +2289,9 @@ static int encode_mtt1(const uint8_t *input, size_t len,
         if (results == NULL) {
             lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
             goto done;
+        }
+        for (i = 0u; i < nblocks; i++) {
+            results[i].tmp = out->tmp;
         }
     }
 
@@ -2434,7 +2465,11 @@ static int encode_mtt1(const uint8_t *input, size_t len,
         if (!lolz_enc_out_copy(out, vbuf, 4u, c) ||
             !lolz_enc_out_take(out, &results[i].H, results[i].Hlen, c) ||
             !lolz_enc_out_copy(out, lbuf, 4u, c) ||
-            !lolz_enc_out_take(out, &results[i].rec, results[i].reclen, c)) {
+            !((results[i].rec != NULL)
+                  ? lolz_enc_out_take(out, &results[i].rec,
+                                      results[i].reclen, c)
+                  : lolz_enc_out_spooled(out, results[i].recoff,
+                                         results[i].reclen, c))) {
             goto done;
         }
     }
@@ -2463,6 +2498,11 @@ static int encode_core(const lolz_enc_src *src,
                        lolz_enc_out *out, uint64_t *blocks_out,
                        enc_run_stats *rs)
 {
+    /* Without a temporary everything stays in memory: same output.  The
+     * results of a failed encode stay in out->tmp until out is freed. */
+    if (cfg->stream && out->tmp == NULL) {
+        out->tmp = lolz_tmp_create();
+    }
     if (cfg->lmode == 1) {
         return encode_mtt1(src->data, src->len, cfg, c, out, blocks_out, rs);
     }

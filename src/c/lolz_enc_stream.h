@@ -48,6 +48,7 @@ typedef struct lolz_enc_cfg {
     int model_pass;       /* 1 = AUTO also tries fewer model contexts     */
     int raw_detect;       /* 1 = also try raw models and row widths      */
     int rolz_rd;          /* -1 = off, else header rd with rt=1           */
+    int stream;           /* 1 = keep what grows with the input on disk  */
 } lolz_enc_cfg;
 
 #define LOLZ_ENC_MAX_STREAMS 16

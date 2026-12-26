@@ -69,6 +69,9 @@ typedef struct enc_preset {
     uint32_t chunk_max;
 } enc_preset;
 
+/* Inputs from this size on are encoded without holding them in memory. */
+#define LOLZ_ENC_STREAM_MIN ((uint64_t)256u << 20)
+
 static const enc_preset enc_presets[5] = {
     /* level 1: greedy, fast hash chain, small chunks */
     { 16u * ENC_MIB, 16u * ENC_MIB, 1, 0, 0,
@@ -432,12 +435,18 @@ static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
     cfg->parallel = (options->threads != 1) ? 1 : 0;
     cfg->rolz_rd = ((options->flags & LOLY_ENC_F_ROLZ) != 0u)
                        ? LOLZ_ENC_ROLZ_RD : -1;
+    /* Small inputs stay in memory.  Either way gives the same output. */
+    cfg->stream = ((uint64_t)len >= LOLZ_ENC_STREAM_MIN) ? 1 : 0;
     /* Internal verification hooks (not part of the public CLI/ABI).  The
        libraries are built without them: a caller's environment must not
        change what they write. */
 #ifndef LOLY_NO_ENV_HOOKS
     {
         const char *v;
+        v = getenv("LOLY_ENC_STREAM"); /* tests: 0 never, 1 always */
+        if (v != NULL && *v != '\0') {
+            cfg->stream = (atoi(v) != 0) ? 1 : 0;
+        }
         v = getenv("LOLY_ENC_FORCE_TYPE");
         if (v != NULL && *v != '\0') {
             cfg->force_type = atoi(v);

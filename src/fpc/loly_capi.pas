@@ -175,6 +175,9 @@ function loly_inspect_stream(read_fn: TlolyStreamReadFn; user_data: Pointer;
   total_size: QWord; info: PlolyStreamInfo; error: PlolyError): cint; cdecl; external;
 function loly_encode(input: PlolyInput; sink: PlolySink; options: PlolyEncOptions;
   stats: PlolyCodecStats; error: PlolyError): cint; cdecl; external;
+{ Directory for the encoder temporaries (UTF-8; empty = the default).  Not
+  part of the library ABI. }
+procedure lolz_tmp_set_dir(dir: PAnsiChar); cdecl; external;
 
 { Helpers. }
 procedure InitError(var e: TlolyError);
