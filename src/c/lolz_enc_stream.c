@@ -1824,6 +1824,8 @@ void lolz_enc_src_free(lolz_enc_src *src)
     }
     free(src->sums);
     src->sums = NULL;
+    lolz_tmp_free(src->spool);
+    src->spool = NULL;
     for (t = 0; t < ENC_MAX_STREAMS; t++) {
         free(src->stream[t]);
         src->stream[t] = NULL;

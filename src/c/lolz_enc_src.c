@@ -6,6 +6,7 @@
 #include "lolz_enc_src.h"
 #include "lolz_sha256.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -16,6 +17,131 @@
 #include <errno.h>
 #include <unistd.h>
 #endif
+
+/* Read size while a pipe goes to a temporary. */
+#define SRC_SPOOL_IO ((size_t)1u << 20)
+
+/* Up to len bytes of a stream; 0 at its end, -1 on error. */
+static int64_t stream_read(FILE *fp, int fd, uint8_t *dst, size_t len)
+{
+    if (fp != NULL) {
+        size_t n = fread(dst, 1u, len, fp);
+        return (n == 0u && ferror(fp)) ? -1 : (int64_t)n;
+    }
+#ifdef _WIN32
+    return _read(fd, dst,
+                 (len > 0x7FFFFFFFu) ? 0x7FFFFFFFu : (unsigned int)len);
+#else
+    {
+        ssize_t n;
+        do {
+            n = read(fd, dst, len);
+        } while (n < 0 && errno == EINTR);
+        return n;
+    }
+#endif
+}
+
+int lolz_enc_src_spool(const loly_input_t *in, uint64_t min, uint8_t **buf,
+                       lolz_tmp **spool, size_t *len, loly_status_t *st,
+                       char *msg)
+{
+    FILE *fp = NULL;
+    FILE *opened = NULL;
+    int fd = -1;
+    uint8_t *acc = NULL;
+    size_t cap = 0u;
+    size_t used = 0u;    /* bytes in acc */
+    uint64_t total = 0u; /* bytes taken in */
+    lolz_tmp *t = NULL;
+    int no_tmp = 0;
+    const char *why = NULL;
+
+    *buf = NULL;
+    *spool = NULL;
+    *len = 0u;
+    *st = LOLY_ERR_FILE;
+    if (in->kind == LOLY_IN_PATH) {
+        opened = fp = fopen(in->path, "rb");
+        if (fp == NULL) {
+            snprintf(msg, 256, "cannot open input file");
+            return 0;
+        }
+    } else if (in->kind == LOLY_IN_FILE) {
+        fp = in->fp;
+    } else {
+        fd = in->fd;
+    }
+    for (;;) {
+        int64_t n;
+        if (t == NULL && !no_tmp && total >= min) {
+            /* Large: from here on it goes to disk. */
+            t = lolz_tmp_create();
+            if (t == NULL) {
+                no_tmp = 1;
+            } else {
+                uint64_t off;
+                if (used > 0u && !lolz_tmp_append(t, acc, used, &off)) {
+                    why = "cannot write the encoder temporary (disk full?)";
+                    break;
+                }
+                used = 0u;
+                free(acc);
+                acc = NULL;
+                cap = 0u;
+            }
+        }
+        if (used == cap) {
+            size_t ncap = (t != NULL) ? SRC_SPOOL_IO
+                          : (cap == 0u) ? 65536u
+                          : (cap <= (size_t)-1 / 2u) ? cap * 2u : 0u;
+            uint8_t *na = (ncap > used) ? (uint8_t *)realloc(acc, ncap) : NULL;
+            if (na == NULL) {
+                why = "out of memory";
+                *st = LOLY_ERR_INTERNAL;
+                break;
+            }
+            acc = na;
+            cap = ncap;
+        }
+        n = stream_read(fp, fd, acc + used, cap - used);
+        if (n < 0) {
+            why = "failed to read input";
+            break;
+        }
+        if (n == 0) {
+            break;
+        }
+        total += (uint64_t)n;
+        if (t != NULL) {
+            uint64_t off;
+            if (!lolz_tmp_append(t, acc, (size_t)n, &off)) {
+                why = "cannot write the encoder temporary (disk full?)";
+                break;
+            }
+        } else {
+            used += (size_t)n;
+        }
+    }
+    if (opened != NULL) {
+        fclose(opened);
+    }
+    if (why != NULL) {
+        snprintf(msg, 256, "%s", why);
+        free(acc);
+        lolz_tmp_free(t);
+        return 0;
+    }
+    if (t != NULL) {
+        free(acc);
+        *spool = t;
+    } else {
+        *buf = acc;
+    }
+    *len = (size_t)total;
+    *st = LOLY_OK;
+    return 1;
+}
 
 /* The file is checked in pieces of this size. */
 #define SRC_PIECE ((size_t)64u * 1024u)
@@ -120,6 +246,9 @@ static int paged_read(const lolz_enc_src *src, uint64_t off, uint8_t *dst,
 {
     uint8_t *tmp = NULL;
     uint8_t sum[SRC_SUM];
+    if (src->spool != NULL) { /* our own private copy: nothing to check */
+        return lolz_tmp_read(src->spool, off, dst, len) ? 1 : changed(c);
+    }
     while (len > 0u) {
         uint64_t idx = off / SRC_PIECE;
         uint64_t first = idx * SRC_PIECE;

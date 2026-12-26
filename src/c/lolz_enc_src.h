@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include "lolz_common.h"
+#include "lolz_tmp.h"
 
 #define LOLZ_ENC_MAX_STREAMS 16
 
@@ -27,6 +28,7 @@ typedef struct lolz_enc_src {
     int paged;
     lolz_input_file file; /* paged: owned, closed by lolz_enc_src_free */
     uint8_t *sums;        /* paged: SHA-256 state of each piece of the file */
+    lolz_tmp *spool;      /* paged, instead of file: owned copy of a pipe */
     /* How mtt0 deals the input out to its streams. */
     uint64_t block_target;
     uint64_t full_rounds;
@@ -49,6 +51,16 @@ typedef struct lolz_enc_view {
  */
 int lolz_enc_src_page(lolz_enc_src *src, const lolz_input_file *file,
                       lolz_ctx *c);
+
+/*
+ * Take in an input of unknown length (a pipe, a FILE*).  Below min bytes, or
+ * when no temporary can be created, it comes back in *buf (malloc'd) with
+ * *spool NULL; else in *spool with *buf NULL.  Returns 1 with *len set, or 0
+ * with *st and msg (256 bytes) set.
+ */
+int lolz_enc_src_spool(const loly_input_t *in, uint64_t min, uint8_t **buf,
+                       lolz_tmp **spool, size_t *len, loly_status_t *st,
+                       char *msg);
 
 /* The bytes [off, off+len) of one stream.  0 on failure, recorded in c. */
 int lolz_enc_view_read(const lolz_enc_view *v, uint64_t off, uint8_t *dst,

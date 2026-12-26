@@ -72,6 +72,17 @@ typedef struct enc_preset {
 /* Inputs from this size on are encoded without holding them in memory. */
 #define LOLZ_ENC_STREAM_MIN ((uint64_t)256u << 20)
 
+static uint64_t enc_stream_min(void)
+{
+#ifndef LOLY_NO_ENV_HOOKS
+    const char *v = getenv("LOLY_ENC_STREAM"); /* tests: 0 never, 1 always */
+    if (v != NULL && *v != '\0') {
+        return (atoi(v) != 0) ? 0u : UINT64_MAX;
+    }
+#endif
+    return LOLZ_ENC_STREAM_MIN;
+}
+
 static const enc_preset enc_presets[5] = {
     /* level 1: greedy, fast hash chain, small chunks */
     { 16u * ENC_MIB, 16u * ENC_MIB, 1, 0, 0,
@@ -436,17 +447,13 @@ static int resolve_enc_cfg(const loly_enc_options_t *options, size_t len,
     cfg->rolz_rd = ((options->flags & LOLY_ENC_F_ROLZ) != 0u)
                        ? LOLZ_ENC_ROLZ_RD : -1;
     /* Small inputs stay in memory.  Either way gives the same output. */
-    cfg->stream = ((uint64_t)len >= LOLZ_ENC_STREAM_MIN) ? 1 : 0;
+    cfg->stream = ((uint64_t)len >= enc_stream_min()) ? 1 : 0;
     /* Internal verification hooks (not part of the public CLI/ABI).  The
        libraries are built without them: a caller's environment must not
        change what they write. */
 #ifndef LOLY_NO_ENV_HOOKS
     {
         const char *v;
-        v = getenv("LOLY_ENC_STREAM"); /* tests: 0 never, 1 always */
-        if (v != NULL && *v != '\0') {
-            cfg->stream = (atoi(v) != 0) ? 1 : 0;
-        }
         v = getenv("LOLY_ENC_FORCE_TYPE");
         if (v != NULL && *v != '\0') {
             cfg->force_type = atoi(v);
@@ -567,9 +574,11 @@ static int load_source(const loly_input_t *input,
 {
     lolz_input_file file;
     size_t len = 0u;
+    int regular = 0; /* a file whose size is known */
 
     if (lolz_input_file_open(input, &file)) {
         int r = 0;
+        regular = 1;
         resolve_enc_cfg(options, file.len, cfg);
         lolz_enc_src_init(src, cfg, file.len);
         if (cfg->stream) {
@@ -601,7 +610,25 @@ static int load_source(const loly_input_t *input,
             return r == 1;
         }
     }
-    if (!lolz_input_load(input, buf, &len, allocated, st, msg)) {
+    if (!regular &&
+        (input->kind == LOLY_IN_FD || input->kind == LOLY_IN_FILE ||
+         input->kind == LOLY_IN_PATH)) {
+        /* length unknown: a large one goes to a temporary as it comes */
+        lolz_tmp *spool = NULL;
+        if (!lolz_enc_src_spool(input, enc_stream_min(), buf, &spool, &len,
+                                st, msg)) {
+            return 0;
+        }
+        *allocated = (*buf != NULL) ? 1 : 0;
+        if (spool != NULL) {
+            resolve_enc_cfg(options, len, cfg);
+            lolz_enc_src_init(src, cfg, len);
+            src->spool = spool;
+            src->paged = 1;
+            cfg->stream = 1;
+            return lolz_enc_src_map(src, cfg, c);
+        }
+    } else if (!lolz_input_load(input, buf, &len, allocated, st, msg)) {
         return 0;
     }
     resolve_enc_cfg(options, len, cfg);
