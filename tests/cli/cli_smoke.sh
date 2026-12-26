@@ -166,12 +166,12 @@ expect_stdout_has "usage: loly a" "-h"
 
 run --version
 expect_rc 0 "--version"
-expect_stdout_has "loly 0.9.1" "--version"
+expect_stdout_has "loly 0.10.0" "--version"
 expect_stdout_has "lolz v22c4b" "--version"
 
 run -V
 expect_rc 0 "-V"
-expect_stdout_has "loly 0.9.1" "-V"
+expect_stdout_has "loly 0.10.0" "-V"
 
 # --- no args / usage errors ----------------------------------------------
 run

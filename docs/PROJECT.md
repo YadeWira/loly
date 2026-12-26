@@ -55,6 +55,8 @@ Decisions (Wira, 2026-12-20):
 - 0.9.0 (2026-12-25): new terminal progress block and summary, `--no-color`/`NO_COLOR`.
 - 0.9.1 (2026-12-25): `a` of a folder no longer leaves files out silently; what cannot be
   archived is an error.
+- 0.10.0 (2026-12-26): much less memory (compression, extraction, `--osrep`), shared
+  libraries (`libloly.so`, `loly.dll`), OSREP 1.3.1; output unchanged.
 - Future ideas/backlog (after 0.8.0): see `docs/ROADMAP.md` (encoder/decoder tuning, CLS Windows/VM matrix, verification follow-ups, optional
   non-v22c4b extensions).
 - File extension policy (Wira, 2026-12-21): loly's default compressed-output extension

@@ -691,7 +691,7 @@ static int decode_mtt1(lolz_ctx *c, const lolz_params *p,
 
 const char *loly_codec_version(void)
 {
-    return "0.9.1";
+    return "0.10.0";
 }
 
 loly_u32 loly_codec_capabilities(void)
