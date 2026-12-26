@@ -22,7 +22,8 @@ function RunCommand(const opts: TOptions): Integer;
 implementation
 
 uses
-  ctypes, Classes, loly_sha256, loly_filter, loly_parts;
+  ctypes, Classes, {$ifdef UNIX}BaseUnix,{$endif} loly_sha256, loly_filter,
+  loly_parts;
 
 type
   TStrArray = array of string;
@@ -1597,6 +1598,10 @@ begin
   FillChar(a, SizeOf(a), 0);
   a.Fd := -1;
   Result := AtomicBegin(a, JoinPath(d, 'filter'), errMsg);
+  {$ifdef UNIX}
+  { it holds archive data, and ScratchDir is shared with other users }
+  if Result then FpChmod(a.TmpPath, &600);
+  {$endif}
 end;
 
 constructor TFilteredData.Create;
@@ -1650,9 +1655,13 @@ end;
 function RunOsrepInverse(const filter: TFilterInfo; data: TFilteredData;
   outS: TFilterStream; rawSize: QWord; readBack: Boolean; const dir: string;
   out needReadBack: Boolean; out errMsg: string): Boolean;
+var
+  d: string;
 begin
+  d := dir;
+  if d = '' then d := ScratchDir;
   Result := OsrepInverseStream(filter, data.Stream, outS, rawSize, readBack,
-    dir, @FilterProgressCb, nil, needReadBack, errMsg);
+    d, @FilterProgressCb, nil, needReadBack, errMsg);
   if (not Result) and (outS.WriteError <> '') then errMsg := outS.WriteError;
 end;
 
