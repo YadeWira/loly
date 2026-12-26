@@ -160,6 +160,10 @@ function AtomicWrite(var a: TAtomicOut; const data; len: csize_t;
 function AtomicCommit(var a: TAtomicOut; force, noSync: Boolean;
   out errMsg: string): Boolean;
 procedure AtomicAbort(var a: TAtomicOut);
+{ Read len bytes at offset of the temporary being written; the next
+  AtomicWrite still appends. }
+function AtomicReadAt(var a: TAtomicOut; offset: QWord; var data; len: csize_t;
+  out errMsg: string): Boolean;
 
 { Publish an already fsynced/closed regular file `src` to `dest`: with
   `force` replace an existing regular file/symlink atomically, otherwise
@@ -2281,7 +2285,7 @@ begin
     name := '.loly-tmp-' + IntToStr(fpGetPid) + '-' + IntToStr(seq);
     full := JoinPath(dir, name);
     repeat
-      fd := fpOpen(PChar(full), O_WRONLY or O_CREAT or O_EXCL or O_CLOEXEC_, &666);
+      fd := fpOpen(PChar(full), O_RDWR or O_CREAT or O_EXCL or O_CLOEXEC_, &666);
       if fd >= 0 then Break;
       err := fpgeterrno;
       if err = ESysEINTR then Continue;
@@ -2339,7 +2343,7 @@ begin
     name := '.loly-tmp-' + IntToStr(CurrentPid) + '-' + IntToStr(seq);
     full := JoinPath(dir, name);
     w := PathW(full);
-    h := CreateFileW(PWideChar(w), GENERIC_WRITE,
+    h := CreateFileW(PWideChar(w), GENERIC_READ or GENERIC_WRITE,
       FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE,
       nil, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, 0);
     if h <> INVALID_HANDLE_VALUE then
@@ -2594,6 +2598,53 @@ begin
   Result := True;
 end;
 {$endif}
+
+function AtomicReadAt(var a: TAtomicOut; offset: QWord; var data; len: csize_t;
+  out errMsg: string): Boolean;
+var
+  p: PByte;
+  h: THandle;
+  want, n: LongInt;
+begin
+  Result := False;
+  errMsg := '';
+  {$ifdef WINDOWS}
+  h := a.Handle;
+  if (not a.Active) or (h = 0) then
+  {$else}
+  h := a.Fd;
+  if (not a.Active) or (h < 0) then
+  {$endif}
+  begin
+    errMsg := 'temporary output is not open';
+    Exit;
+  end;
+  if FileSeek(h, Int64(offset), fsFromBeginning) <> Int64(offset) then
+  begin
+    errMsg := 'seek failed: ' + SysErrorMessage(GetLastOSError);
+    Exit;
+  end;
+  p := @data;
+  while len > 0 do
+  begin
+    want := $40000000;
+    if len < csize_t(want) then want := LongInt(len);
+    n := FileRead(h, p^, want);
+    if n <= 0 then
+    begin
+      errMsg := 'read back of temporary output failed';
+      Exit;
+    end;
+    Inc(p, n);
+    Dec(len, n);
+  end;
+  if FileSeek(h, Int64(0), fsFromEnd) < 0 then
+  begin
+    errMsg := 'seek failed: ' + SysErrorMessage(GetLastOSError);
+    Exit;
+  end;
+  Result := True;
+end;
 
 procedure AtomicAbort(var a: TAtomicOut);
 begin

@@ -8,7 +8,7 @@ lolz v22c4b; filters run only inside a `.llyc` container pipeline:
 ```
 create (a):  original bytes -> forward filter -> loly v22c4b stream -> .llyc payload
 extract (x): .llyc payload -> loly decode -> inverse filter -> size/SHA-256 check -> publish
-test (t):    same as extract, to a discarding sink, writing nothing
+test (t):    same as extract, to a discarding sink, no output (OSREP may use a temporary)
 ```
 
 The container records one filter per container and per regular-file entry:
@@ -164,14 +164,24 @@ reported as an error (exit 1) and no output is created.
   buffer (`TArchiveReader.MaxOutput` is also set to the expected original
   size); footer/table/block CRC, per-block digest and dup meta checks are
   performed by OSREP itself.
-- Memory and bounds: OSREP is memory-to-memory. Filtering reads the original
-  file into memory, encodes to an in-memory output buffer (m6 sized by
-  `OsrepM6Bound`; v6 bounded by `OsrepV6Bound` using the stored block/minlen/
-  digest parameters), and the resulting bytes go to loly; extraction decodes
-  the loly stream to memory bounded by the same bound, then decodes OSREP
-  in memory into the original size (m6 in place; v6 via `DecodeToBytes` with
-  the expected-size cap). `dup`/m1/m2 buffer the input body and DUPR meta.
-  See "Threads" below.
+- Memory and bounds, creating (`a`): the OSREP encoder is memory-to-memory:
+  the original file is read into memory and encoded to an in-memory buffer (m6
+  sized by `OsrepM6Bound`; v6 bounded by `OsrepV6Bound` using the stored
+  block/minlen/digest parameters), and the resulting bytes go to loly.
+- Memory and bounds, extracting and testing (`x`, `t`, the check after `a`):
+  OSREP is undone file to file. The loly stream is decoded to a temporary file,
+  capped by the same bound, and OSREP reads it and writes the output file while
+  its SHA-256 is computed. At most about 256 MiB (96 MiB in 32-bit builds) of
+  earlier output is kept in RAM for match sources; matches that reach further
+  back are read again from the file being written.
+- Temporaries (`.loly-tmp-<pid>-<n>`) are made in the output folder and removed
+  when the file is done, on errors and on Ctrl+C. `x` needs free space for the
+  OSREP stream besides the output; a `--solid` block whose matches reach too far
+  back also needs space for the block itself. `t` and `-n` have no output
+  folder: they use `TMPDIR` (else `/var/tmp`; `TEMP` on Windows), and nothing
+  at all for entries under the RAM budget whose matches fit in it. v6 (`-m0`
+  to `-m5`/`-mx`) entries larger than the budget, and all v6 `--solid` blocks,
+  go through the temporary file in `t`.
 - Threads (`a` only; OSREP decoding always uses one thread). `--threads` also
   sets the OSREP encoder's threads, m6 and v6:
 

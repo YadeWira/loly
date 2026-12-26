@@ -35,6 +35,11 @@ Local loly additions (MIT-compatible, kept small, no effect on archives):
   `osrep_decoder.pas` call them at safe points (256 KiB finder pieces, block
   boundaries, decode chunks), always on the calling thread; `osrep_m6.pas`
   maps code 7 to `OSREP_M6_E_CANCELLED`.
+- `osrep_decoder.pas`: `TArchiveReader.ReadBack` (off by default). With it,
+  `DecodeToStream`'s output must be readable and seekable, and `MemLimit` is
+  the most earlier output kept in RAM for match sources instead of a refusal:
+  v7 keeps no pages when it would need more, the v6 streaming path trims its
+  window, and both read those sources back from the output.
 - Windows XP: `osrep_tempfile.pas` (linked by the decoder) and `osrep_cli.pas`
   call `SysUtils.GetTickCount64`; `unit Windows`'s is a Vista+ import.
 

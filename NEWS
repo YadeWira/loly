@@ -4,6 +4,11 @@ loly NEWS
 Unreleased
 ----------
 
+* Changed: much less memory when extracting or testing `--osrep` containers.
+  OSREP is undone from a temporary file straight into the output file, keeping
+  at most about 256 MiB (96 MiB on 32-bit) for match sources.  The temporary
+  needs free disk space next to the output (`t` and `-n`: in `TMPDIR`, else
+  `/var/tmp`, only for large entries or far matches); see docs/SREP.md.
 * New: shared libraries, `libloly.so` and `loly.dll` (`make lib-shared`):
   x86_64 with the full codec, x86 decoder-only.  They export the public API
   only.  The release archives include them and the C headers.

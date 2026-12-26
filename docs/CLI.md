@@ -96,7 +96,7 @@ use LF on both platforms.
 ```
 loly a [options] FILE|DIR...   compress: FILE -> FILE.lly; DIR/filtered FILE -> .llyc container
 loly x [options] FILE...       decompress: raw .lly/.loly/.lolz -> FILE; .llyc -> DIR (else .out)
-loly t [options] FILE...       test: decode and verify (containers: every entry + filter), write nothing
+loly t [options] FILE...       test: decode and verify (containers: every entry + filter), no output (large OSREP entries use a temporary, see SREP.md)
 loly info FILE...              inspect each raw stream header or container summary
 loly list FILE...              one-line raw stream summary or container entries
 loly bench [options] FILE...   time encode and decode N runs (raw streams)

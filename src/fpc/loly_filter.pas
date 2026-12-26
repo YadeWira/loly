@@ -15,7 +15,7 @@ unit loly_filter;
 interface
 
 uses
-  SysUtils, loly_defs, osrep_m6;
+  Classes, SysUtils, loly_defs, loly_sys, loly_sha256, osrep_m6;
 
 const
   SREP_DEFAULT_PARAMS = '-m3';
@@ -41,6 +41,51 @@ type
     Seed: QWord;           { v6 only }
     Dup: Boolean;          { v6 only: -dup pre-pass (implicit for m1/m2) }
   end;
+
+type
+  { A sequential output that can be read back: over a temporary being written
+    (Atomic <> nil) or nowhere.  Writes go at the end only. }
+  TFilterStream = class(TStream)
+  private
+    FAtomic: ^TAtomicOut;
+    FPos, FSize: Int64;
+    FHash: Boolean;
+    FCtx: TSha256Ctx;
+  protected
+    procedure Fail(const msg: string);
+    { where appended bytes go }
+    procedure Put(const Buffer; Count: LongInt); virtual;
+  public
+    WriteError: string;   { why a read or write failed }
+    WriteUs: QWord;
+    constructor Create(atomic: Pointer; hash: Boolean);
+    { an already written temporary of `size` bytes, to read }
+    constructor CreateReader(atomic: Pointer; len: QWord);
+    function Read(var Buffer; Count: LongInt): LongInt; override;
+    function Write(const Buffer; Count: LongInt): LongInt; override;
+    function Seek(const Offset: Int64; Origin: TSeekOrigin): Int64; override;
+    procedure Digest(out d: TSha256Digest);
+  end;
+
+  { A string read in place, without a copy. }
+  TStringReadStream = class(TCustomMemoryStream)
+  public
+    constructor CreateFromString(const s: string);
+    function Write(const Buffer; Count: LongInt): LongInt; override;
+  end;
+
+var
+  { RAM kept for match sources before they are read back from the output. }
+  OsrepWindowBudget: QWord = {$ifdef CPU64} 256 {$else} 96 {$endif} * 1024 * 1024;
+
+{ Undo the OSREP filter from a seekable stream to a sequential one, in bounded
+  memory.  With readBack, outS must be readable (TFilterStream over a file).
+  Without it nothing is read back: when that cannot be done in the budget,
+  the result is False with needReadBack set and nothing written. }
+function OsrepInverseStream(const filter: TFilterInfo; inS, outS: TStream;
+  expectedSize: QWord; readBack: Boolean; const workDir: string;
+  Progress: TFilterProgressProc; User: Pointer; out needReadBack: Boolean;
+  out errMsg: string): Boolean;
 
 function FilterName(kind: LongWord): string;
 function OsrepVersionString: string;
@@ -86,7 +131,7 @@ function FilterDecodeCap(const filter: TFilterInfo; origSize: QWord;
 implementation
 
 uses
-  Classes, ctypes, loly_util, loly_sys, osrep_format, osrep_encoder,
+  ctypes, loly_util, osrep_format, osrep_encoder,
   osrep_decoder, osrep_dedup, dynlibs
   {$ifdef UNIX}, BaseUnix {$endif}
   {$ifdef WINDOWS}, Windows {$endif};
@@ -1760,75 +1805,7 @@ begin
     'embedded ' + OsrepVersionString + ' (use a newer loly)';
 end;
 
-{ A later .osr format: magic OSR8/OSR9, or a higher version byte. }
-function IsNewerOsrepStream(const input: string): Boolean;
-begin
-  Result := (Length(input) >= 5) and (Copy(input, 1, 3) = 'OSR') and
-    ((input[4] in ['8', '9']) or
-     ((input[4] in ['6', '7']) and (Ord(input[5]) > Ord(input[4]) - Ord('0'))));
-end;
-
-function OsrepDecodeBytes(const input: string; expectedSize: QWord;
-  out output: string; out errMsg: string): Boolean;
-var
-  srcLen, orig: QWord;
-  r: LongInt;
-  srcPtr, dstPtr: PByte;
-begin
-  Result := False;
-  output := '';
-  errMsg := '';
-  srcLen := QWord(Length(input));
-  if srcLen > QWord(High(PtrInt)) then
-  begin
-    errMsg := 'OSREP stream is too large for this build';
-    Exit;
-  end;
-  if srcLen > 0 then srcPtr := PByte(PAnsiChar(input)) else srcPtr := nil;
-  r := OsrepM6OrigSize(srcPtr, srcLen, orig);
-  if r <> OSREP_M6_OK then
-  begin
-    if (r = OSREP_M6_E_VERSION) and IsNewerOsrepStream(input) then
-      errMsg := OsrepNewerText
-    else
-    begin
-      errMsg := 'OSREP stream is invalid: ' + OsrepM6ErrorText(r);
-      if OsrepM6LastError <> '' then
-        errMsg := errMsg + ' (' + OsrepM6LastError + ')';
-    end;
-    Exit;
-  end;
-  if orig <> expectedSize then
-  begin
-    errMsg := 'OSREP original size mismatch (expected ' +
-      IntToStr(expectedSize) + ' B, stream declares ' + IntToStr(orig) + ' B)';
-    Exit;
-  end;
-  if orig > QWord(High(SizeInt)) then
-  begin
-    errMsg := 'OSREP output is too large for this build';
-    Exit;
-  end;
-  SetLength(output, SizeInt(orig));
-  if orig > 0 then dstPtr := PByte(PAnsiChar(output)) else dstPtr := nil;
-  r := OsrepM6Decode(srcPtr, srcLen, dstPtr, orig);
-  if r <> OSREP_M6_OK then
-  begin
-    errMsg := 'OSREP decode failed: ' + OsrepM6ErrorText(r);
-    if OsrepM6LastError <> '' then
-      errMsg := errMsg + ' (' + OsrepM6LastError + ')';
-    output := '';
-    Exit;
-  end;
-  Result := True;
-end;
-
 type
-  TStringReadStream = class(TCustomMemoryStream)
-  public
-    constructor CreateFromString(const s: string);
-    function Write(const Buffer; Count: LongInt): LongInt; override;
-  end;
   TBytesReadStream = class(TCustomMemoryStream)
   public
     constructor CreateFromBytes(const b: TBytes);
@@ -2007,110 +1984,238 @@ begin
   end;
 end;
 
-function IsOsrepV7Stream(const input: string): Boolean;
+constructor TFilterStream.Create(atomic: Pointer; hash: Boolean);
 begin
-  Result := (Length(input) >= 4) and (input[1] = 'O') and (input[2] = 'S') and
-    (input[3] = 'R') and (input[4] = '7');
+  inherited Create;
+  FAtomic := atomic;
+  FHash := hash;
+  if hash then Sha256Init(FCtx);
 end;
 
-function OsrepDecodeV6Bytes(const input: string; expectedSize: QWord;
-  out output, errMsg: string): Boolean;
+constructor TFilterStream.CreateReader(atomic: Pointer; len: QWord);
+begin
+  Create(atomic, False);
+  FSize := Int64(len);
+end;
+
+procedure TFilterStream.Fail(const msg: string);
+begin
+  if WriteError = '' then WriteError := msg;
+  raise EStreamError.Create(msg);
+end;
+
+procedure TFilterStream.Put(const Buffer; Count: LongInt);
 var
-  InS: TStringReadStream;
+  err: string;
+  t0: QWord;
+begin
+  if FAtomic = nil then Exit;
+  t0 := MonoUs;
+  if not AtomicWrite(FAtomic^, Buffer, Count, err) then Fail(err);
+  Inc(WriteUs, MonoUs - t0);
+end;
+
+function TFilterStream.Read(var Buffer; Count: LongInt): LongInt;
+var
+  err: string;
+begin
+  if Count > FSize - FPos then Count := LongInt(FSize - FPos);
+  if Count <= 0 then Exit(0);
+  if FAtomic = nil then Fail('internal error: nothing to read back');
+  if not AtomicReadAt(FAtomic^, QWord(FPos), Buffer, Count, err) then
+    Fail(err);
+  Inc(FPos, Count);
+  Result := Count;
+end;
+
+function TFilterStream.Write(const Buffer; Count: LongInt): LongInt;
+begin
+  if Count <= 0 then Exit(0);
+  if FPos <> FSize then Fail('internal error: write is not at the end');
+  if StopRequested then Fail('interrupted');
+  Put(Buffer, Count);
+  if FHash then Sha256Update(FCtx, @Buffer, QWord(Count));
+  Inc(FPos, Count);
+  FSize := FPos;
+  Result := Count;
+end;
+
+function TFilterStream.Seek(const Offset: Int64; Origin: TSeekOrigin): Int64;
+begin
+  case Origin of
+    soBeginning: FPos := Offset;
+    soCurrent: Inc(FPos, Offset);
+    soEnd: FPos := FSize + Offset;
+  end;
+  Result := FPos;
+end;
+
+procedure TFilterStream.Digest(out d: TSha256Digest);
+begin
+  Sha256Final(FCtx, d);
+end;
+
+{ A later .osr format: magic OSR8/OSR9, or a higher version byte. }
+function IsNewerOsrepStream(const input: string): Boolean;
+begin
+  Result := (Length(input) >= 5) and (Copy(input, 1, 3) = 'OSR') and
+    ((input[4] in ['8', '9']) or
+     ((input[4] in ['6', '7']) and (Ord(input[5]) > Ord(input[4]) - Ord('0'))));
+end;
+
+function OsrepInverseStream(const filter: TFilterInfo; inS, outS: TStream;
+  expectedSize: QWord; readBack: Boolean; const workDir: string;
+  Progress: TFilterProgressProc; User: Pointer; out needReadBack: Boolean;
+  out errMsg: string): Boolean;
+var
+  P: TOsrepParams;
+  canon: string;
+  ctx: TFilterHookCtx;
   R: TArchiveReader;
   Info: TArchiveInfo;
-  Data: TBytes;
-  isDup: Boolean;
+  magic: string;
+  declared: QWord;
+  m6, v7: Boolean;
+
+  function Invalid(const code: LongInt; const detail: string): string;
+  begin
+    Result := OsrepM6ErrorText(code);
+    if detail <> '' then Result := Result + ' (' + detail + ')';
+  end;
+
+  function ErrorCode(E: Exception): LongInt;
+  begin
+    if E is EOutOfMemory then Exit(OSREP_M6_E_MEM);
+    if not (E is EOsrepError) then Exit(OSREP_M6_E_INTERNAL);
+    if (E is EOsrepVersionError) or
+       (Pos('unsupported version', E.Message) > 0) then
+      Exit(OSREP_M6_E_VERSION);
+    case EOsrepError(E).Code of
+      2: Result := OSREP_M6_E_ARG;
+      6: Result := OSREP_M6_E_DST;
+      OsrepErrorCancelled: Result := OSREP_M6_E_CANCELLED;
+    else
+      Result := OSREP_M6_E_DATA;
+    end;
+  end;
+
+  procedure HeaderFailed(E: Exception);
+  begin
+    if not m6 then
+    begin
+      if E is EOsrepVersionError then errMsg := OsrepNewerText
+      else errMsg := 'OSREP decode failed: ' + E.Message;
+    end
+    else if (ErrorCode(E) = OSREP_M6_E_VERSION) and
+            IsNewerOsrepStream(magic) then
+      errMsg := OsrepNewerText
+    else
+      errMsg := 'OSREP stream is invalid: ' + Invalid(ErrorCode(E), E.Message);
+  end;
+
 begin
   Result := False;
-  output := '';
+  needReadBack := False;
   errMsg := '';
-  InS := TStringReadStream.CreateFromString(input);
+  if not ParseOsrepFilterParams(filter.Params, P, canon, errMsg) then
+  begin
+    errMsg := 'invalid OSREP parameters: ' + errMsg;
+    Exit;
+  end;
+  m6 := P.Mode = 6;
+  SetLength(magic, 5);
+  inS.Position := 0;
+  SetLength(magic, inS.Read(magic[1], 5));
+  inS.Position := 0;
+  v7 := Copy(magic, 1, 4) = 'OSR7';
+  if (not m6) and v7 then
+  begin
+    errMsg := 'OSREP stream is v7 (-m6) but the filter metadata selects ' +
+      'mode=m' + IntToStr(P.Mode);
+    Exit;
+  end;
+  { only a v7 stream is refused before anything is written }
+  if (not readBack) and (not v7) then
+  begin
+    needReadBack := True;
+    Exit;
+  end;
+  OsrepHooksInstall(ctx, Progress, User);
   R := nil;
   try
+    if Assigned(Progress) then Progress(User, 1, 1, 0, expectedSize);
     try
-      R := TArchiveReader.CreateFromStream(InS, False);
+      R := TArchiveReader.CreateFromStream(inS, False);
+      if m6 and (Copy(magic, 1, 4) = 'OSR6') then
+      begin
+        errMsg := 'OSREP stream is invalid: ' + Invalid(OSREP_M6_E_VERSION,
+          'a v6 stream: this unit reads v7 (-m6) only');
+        Exit;
+      end;
       R.ReadInfo(Info);
-      isDup := (Info.Flags and 1) <> 0;
-      if isDup then
+      if m6 and (R.Header.Version <> OsrepVersionV7) then
       begin
-        if Info.OutputSize <> expectedSize then
-        begin
-          errMsg := 'OSREP original size mismatch (expected ' +
-            IntToStr(expectedSize) + ' B, stream declares ' +
-            IntToStr(Info.OutputSize) + ' B)';
-          Exit;
-        end;
-        if Info.OriginalSize > expectedSize then
-        begin
-          errMsg := 'OSREP stream body is larger than the original size';
-          Exit;
-        end;
-      end
-      else if Info.OriginalSize <> expectedSize then
-      begin
-        errMsg := 'OSREP original size mismatch (expected ' +
-          IntToStr(expectedSize) + ' B, stream declares ' +
-          IntToStr(Info.OriginalSize) + ' B)';
+        errMsg := 'OSREP stream is invalid: ' + Invalid(OSREP_M6_E_VERSION,
+          'not a v7 stream');
         Exit;
       end;
-      if expectedSize > QWord(High(SizeInt)) then
-      begin
-        errMsg := 'OSREP output is too large for this build';
-        Exit;
-      end;
-      if expectedSize > 0 then R.MaxOutput := expectedSize
-      else R.MaxOutput := 0;
-      R.DecodeToBytes(Data);
-      if QWord(Length(Data)) <> expectedSize then
-      begin
-        errMsg := 'OSREP decoded size mismatch (expected ' +
-          IntToStr(expectedSize) + ' B, got ' +
-          IntToStr(Length(Data)) + ' B)';
-        output := '';
-        Exit;
-      end;
-      SetLength(output, Length(Data));
-      if Length(Data) > 0 then
-        Move(Data[0], PAnsiChar(output)^, Length(Data));
-      Result := True;
     except
-      on E: EOsrepVersionError do
-      begin
-        errMsg := OsrepNewerText;
-        output := '';
-        Result := False;
-      end;
       on E: Exception do
       begin
-        errMsg := 'OSREP decode failed: ' + E.Message;
-        output := '';
-        Result := False;
+        HeaderFailed(E);
+        Exit;
+      end;
+    end;
+    if (not m6) and ((Info.Flags and 1) <> 0) then
+    begin
+      declared := Info.OutputSize;
+      if (declared = expectedSize) and (Info.OriginalSize > expectedSize) then
+      begin
+        errMsg := 'OSREP stream body is larger than the original size';
+        Exit;
+      end;
+    end
+    else
+      declared := Info.OriginalSize;
+    if declared <> expectedSize then
+    begin
+      errMsg := 'OSREP original size mismatch (expected ' +
+        IntToStr(expectedSize) + ' B, stream declares ' +
+        IntToStr(declared) + ' B)';
+      Exit;
+    end;
+    try
+      R.MaxOutput := expectedSize;
+      R.MemLimit := OsrepWindowBudget;
+      R.ReadBack := readBack;
+      R.TempDir := workDir;
+      R.DecodeToStream(outS);
+      if QWord(outS.Position) <> expectedSize then
+      begin
+        errMsg := 'OSREP decoded size mismatch (expected ' +
+          IntToStr(expectedSize) + ' B, got ' + IntToStr(outS.Position) + ' B)';
+        Exit;
+      end;
+      Result := True;
+      if (not m6) and Assigned(Progress) then
+        Progress(User, 1, 1, expectedSize, expectedSize);
+    except
+      on E: EOsrepVersionError do
+        errMsg := OsrepNewerText;
+      on E: Exception do
+      begin
+        if (not readBack) and (E is EOsrepError) and
+           (EOsrepError(E).Code = 3) and (outS.Position = 0) then
+          needReadBack := True;
+        if m6 then
+          errMsg := 'OSREP decode failed: ' + Invalid(ErrorCode(E), E.Message)
+        else
+          errMsg := 'OSREP decode failed: ' + E.Message;
       end;
     end;
   finally
     R.Free;
-    InS.Free;
-  end;
-end;
-
-function OsrepDecodeAnyBytes(const input: string; expectedSize: QWord;
-  const P: TOsrepParams; out output, errMsg: string): Boolean;
-begin
-  Result := False;
-  output := '';
-  errMsg := '';
-  if P.Mode = 6 then
-    Result := OsrepDecodeBytes(input, expectedSize, output, errMsg)
-  else
-  begin
-    if IsOsrepV7Stream(input) then
-    begin
-      errMsg := 'OSREP stream is v7 (-m6) but the filter metadata selects ' +
-        'mode=m' + IntToStr(P.Mode);
-      Exit;
-    end;
-    Result := OsrepDecodeV6Bytes(input, expectedSize, output, errMsg);
+    OsrepClearHooks;
   end;
 end;
 
@@ -2231,9 +2336,10 @@ function ApplyFilterInverseEx(const filter: TFilterInfo; const input: string;
   srepPath: string; expectedSize: QWord; Progress: TFilterProgressProc;
   User: Pointer; out output: string; out errMsg: string): Boolean;
 var
-  P: TOsrepParams;
   canon, resolved, ver, workDir: string;
-  ctx: TFilterHookCtx;
+  inS: TStream;
+  outS: TStringStream;
+  needReadBack: Boolean;
 begin
   Result := False;
   output := '';
@@ -2252,19 +2358,21 @@ begin
       end;
     FILTER_OSREP:
       begin
-        if not ParseOsrepFilterParams(filter.Params, P, canon, errMsg) then
+        if expectedSize > QWord(High(SizeInt)) then
         begin
-          errMsg := 'invalid OSREP parameters: ' + errMsg;
+          errMsg := 'OSREP output is too large for this build';
           Exit;
         end;
-        OsrepHooksInstall(ctx, Progress, User);
+        inS := TStringReadStream.CreateFromString(input);
+        outS := TStringStream.Create('');
         try
-          if Assigned(Progress) then Progress(User, 1, 1, 0, expectedSize);
-          Result := OsrepDecodeAnyBytes(input, expectedSize, P, output, errMsg);
-          if Result and (P.Mode <> 6) and Assigned(Progress) then
-            Progress(User, 1, 1, expectedSize, expectedSize);
+          { a memory stream can be read back like a file }
+          Result := OsrepInverseStream(filter, inS, outS, expectedSize, True,
+            '', Progress, User, needReadBack, errMsg);
+          if Result then output := outS.DataString;
         finally
-          OsrepClearHooks;
+          inS.Free;
+          outS.Free;
         end;
       end;
     FILTER_SREP:

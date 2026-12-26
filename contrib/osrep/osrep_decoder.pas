@@ -51,6 +51,7 @@ type
     FMaxOutput: QWord;
     FMemLimit: QWord;
     FTempDir: string;
+    FReadBack: Boolean;
     FHeader: TArchiveHeader;
     FFooter: TArchiveFooter;
     FSeed: TBytes;
@@ -112,6 +113,10 @@ type
     { where DecodeToStream puts the body of a large -dup archive while it
       restores it ('' = the system's temporary directory) }
     property TempDir: string read FTempDir write FTempDir;
+    { DecodeToStream only: the output stream can also be read and seeked.
+      MemLimit is then not a refusal but the most kept in RAM for match
+      sources; what does not fit is read back from the output. }
+    property ReadBack: Boolean read FReadBack write FReadBack;
   end;
 
 implementation
@@ -717,6 +722,8 @@ var
   K, Run, LitPos, SrcOff, DstOff, L, Chunk, Off: SizeInt;
   BlockEnds: array of QWord;
   NextProg: QWord;
+  Reread: Boolean;          { sources are read back from OutStream }
+  OutBase: Int64;
 
   { the decode below, without the data: the most bytes it holds at once
     (pages kept for later matches, the block, the page and bucket arrays) }
@@ -782,6 +789,10 @@ begin
   OsrepCheckCancel;
   OsrepReportProgress(1, 1, 0, FHeader.OriginalSize);
   Data := nil;
+  Reread := False;
+  OutBase := 0;
+  if FReadBack and (OutStream <> nil) then
+    OutBase := OutStream.Position;
   { Before any allocation sized by the header's original_size: the block
     headers must add up to it and fit in the block area, and the literals
     and matches must cover it exactly, so a forged size cannot make the
@@ -896,7 +907,21 @@ begin
     end;
   FreeBucket := 0;
   if (FMemLimit > 0) and (Target = nil) then
-    CheckMem(V7PeakMemory);
+  begin
+    if not (FReadBack and (OutStream <> nil)) then
+      CheckMem(V7PeakMemory)
+    else if V7PeakMemory > FMemLimit then
+    begin
+      { keep no pages at all: every earlier source is in the output }
+      Reread := True;
+      PageRel := nil;
+      PagePtr := nil;
+      PageNext := nil;
+      BucketHead := nil;
+      NPages := 0;
+      NBuckets := 0;
+    end;
+  end;
 
   Lit := TV7Column.Create(FStream, 0, 0);
   It := nil;
@@ -990,6 +1015,18 @@ begin
             Inc(DstOff, Chunk);
             Dec(L, Chunk);
           end;
+          { read the part before this block back from the output }
+          if Reread and (L > 0) and (SrcAbs < BlockStart) then
+          begin
+            Chunk := L;
+            if QWord(Chunk) > BlockStart - SrcAbs then
+              Chunk := SizeInt(BlockStart - SrcAbs);
+            OutStream.Position := OutBase + Int64(SrcAbs);
+            StreamReadAll(OutStream, @BlkP[DstOff], Chunk);
+            Inc(SrcAbs, QWord(Chunk));
+            Inc(DstOff, Chunk);
+            Dec(L, Chunk);
+          end;
           { the part of the source before this block comes from the pages }
           while (L > 0) and (SrcAbs < BlockStart) do
           begin
@@ -1056,13 +1093,17 @@ begin
       if (BH.OrigSize > 0) and (Target = nil) then
       begin
         if OutStream <> nil then
-          StreamWriteAll(OutStream, @Blk[0], BH.OrigSize)
+        begin
+          if Reread then
+            OutStream.Position := OutBase + Int64(BlockStart);
+          StreamWriteAll(OutStream, @Blk[0], BH.OrigSize);
+        end
         else
           Move(Blk[0], Data[SizeInt(BlockStart)], BH.OrigSize);
       end;
 
       { store the pages of this block that a later block still needs }
-      if (BH.OrigSize > 0) and (Target = nil) then
+      if (BH.OrigSize > 0) and (Target = nil) and not Reread then
       begin
         PgA := SizeInt(BlockStart shr PageShift);
         PgB := SizeInt((BlockEnd - 1) shr PageShift);
@@ -1804,6 +1845,8 @@ var
   WinBase, WinLen, P, RunEnd, SrcAbs, SinceCompact: QWord;
   K, A, L, Run, LitPos, LitStart, SrcOff, DstOff: SizeInt;
   M: PMatch;
+  Reread: Boolean;          { old sources may be read back from OutStream }
+  OutBase: Int64;
 
   procedure CompactWindow;
   var
@@ -1864,6 +1907,10 @@ begin
   WinLen := 0;
   Pos := FBlocksStart;
   BlockStart := 0;
+  Reread := FReadBack and (OutStream <> nil) and (FMemLimit > 0);
+  OutBase := 0;
+  if Reread then
+    OutBase := OutStream.Position;
   try
     OsrepReportProgress(1, 1, 0, FHeader.OriginalSize);
     for I := 1 to FHeader.BlockCount do
@@ -1968,7 +2015,17 @@ begin
             Run := 1;
           SrcAbs := M^.Src + (P - M^.Dst);
           if SrcAbs < WinBase then
-            DataError('match source is outside the decode window');
+          begin
+            if not Reread then
+              DataError('match source is outside the decode window');
+            { dropped from the window: it is already in the output }
+            if QWord(Run) > WinBase - SrcAbs then
+              Run := SizeInt(WinBase - SrcAbs);
+            OutStream.Position := OutBase + Int64(SrcAbs);
+            StreamReadAll(OutStream, @Win[SizeInt(WinLen) + K], Run);
+            Inc(K, Run);
+            Continue;
+          end;
           SrcOff := SizeInt(SrcAbs - WinBase);
           DstOff := SizeInt(WinLen) + K;
           if DstOff - SrcOff >= Run then
@@ -1993,7 +2050,11 @@ begin
       if BH.OrigSize > 0 then
       begin
         if OutStream <> nil then
-          StreamWriteAll(OutStream, @Win[SizeInt(WinLen)], BH.OrigSize)
+        begin
+          if Reread then
+            OutStream.Position := OutBase + Int64(BlockStart);
+          StreamWriteAll(OutStream, @Win[SizeInt(WinLen)], BH.OrigSize);
+        end
         else
           Move(Win[SizeInt(WinLen)], Data[SizeInt(BlockStart)], BH.OrigSize);
       end;
@@ -2010,6 +2071,17 @@ begin
         SinceCompact := 0;
         if QWord(Length(Win)) > WinLen then
           SetLength(Win, MemLen(WinLen));
+      end;
+      if Reread and (WinLen > FMemLimit) then
+      begin
+        { over the budget: keep only the newest half of it }
+        SinceCompact := WinLen - FMemLimit div 2;
+        Move(Win[SizeInt(SinceCompact)], Win[0],
+          SizeInt(WinLen - SinceCompact));
+        Inc(WinBase, SinceCompact);
+        Dec(WinLen, SinceCompact);
+        SinceCompact := 0;
+        SetLength(Win, MemLen(WinLen));
       end;
 
       Inc(FSumOrig, QWord(BH.OrigSize));
@@ -2194,7 +2266,7 @@ end;
 
 procedure TArchiveReader.CheckMem(Need: QWord);
 begin
-  if (FMemLimit > 0) and (Need > FMemLimit) then
+  if (not FReadBack) and (FMemLimit > 0) and (Need > FMemLimit) then
     raise EOsrepError.Create(3, Format('decoding needs %d bytes of memory, ' +
       'more than the limit (-M) of %d', [Need, FMemLimit]));
 end;

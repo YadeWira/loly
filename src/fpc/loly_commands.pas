@@ -969,6 +969,18 @@ begin
   {$endif}
 end;
 
+{ Where filter temporaries go when there is no output folder (t, -n): they
+  can be large, so on Unix without TMPDIR prefer /var/tmp, which is on disk,
+  to a /tmp that is often RAM. }
+function ScratchDir: string;
+begin
+  {$ifdef UNIX}
+  if (EnvStr('TMPDIR') = '') and DirectoryExists('/var/tmp') then
+    Exit('/var/tmp');
+  {$endif}
+  Result := SystemTempDir;
+end;
+
 procedure PerformCleanTemps(const opts: TOptions; var state: TRunState);
 var
   dirs: TStrArray;
@@ -1532,28 +1544,210 @@ begin
   Result := stC;
 end;
 
+{ ------------------------------------------------------------------------- }
+{ Undoing OSREP, from a temporary file to a file, in bounded memory          }
+{ ------------------------------------------------------------------------- }
+type
+  { The output of the filter cut back into the files of a solid block. }
+  TSplitFeedStream = class(TFilterStream)
+  private
+    FSplit: TSolidSplit;
+  protected
+    procedure Put(const Buffer; Count: LongInt); override;
+  public
+    constructor Create(split: TSolidSplit);
+  end;
+
+  { The codec's output (what the filter reads): in a temporary file, or in
+    memory for a small one with no output folder to put it in. }
+  TFilteredData = class
+  private
+    FTmp: TAtomicOut;
+    FData: string;
+  public
+    Stream: TStream;
+    constructor Create;
+    destructor Destroy; override;
+    function Load(const src: TContainerSource; offset, size, cap: QWord;
+      threads: Integer; const dir: string; inMemory: Boolean;
+      out errMsg: string): Boolean;
+  end;
+
+constructor TSplitFeedStream.Create(split: TSolidSplit);
+begin
+  inherited Create(nil, False);
+  FSplit := split;
+end;
+
+procedure TSplitFeedStream.Put(const Buffer; Count: LongInt);
+var
+  err: string;
+begin
+  if not FSplit.Feed(PByte(@Buffer), QWord(Count), err) then Fail(err);
+end;
+
+{ A temporary next to the output; '' = no output, ScratchDir. }
+function BeginFilterTemp(var a: TAtomicOut; const dir: string;
+  out errMsg: string): Boolean;
+var
+  d: string;
+begin
+  d := dir;
+  if d = '' then d := ScratchDir;
+  FillChar(a, SizeOf(a), 0);
+  a.Fd := -1;
+  Result := AtomicBegin(a, JoinPath(d, 'filter'), errMsg);
+end;
+
+constructor TFilteredData.Create;
+begin
+  inherited Create;
+  FillChar(FTmp, SizeOf(FTmp), 0);
+  FTmp.Fd := -1;
+end;
+
+destructor TFilteredData.Destroy;
+begin
+  Stream.Free;
+  if FTmp.Active then AtomicAbort(FTmp);
+  inherited Destroy;
+end;
+
+function TFilteredData.Load(const src: TContainerSource; offset, size,
+  cap: QWord; threads: Integer; const dir: string; inMemory: Boolean;
+  out errMsg: string): Boolean;
+var
+  outCount: QWord;
+  digest: TSha256Digest;
+  stats: TlolyCodecStats;
+  stC: cint;
+begin
+  Result := False;
+  if inMemory then
+    stC := DecodeStreamToMemory(src, offset, size, threads, cap, FData,
+      outCount, errMsg, stats)
+  else
+  begin
+    if not BeginFilterTemp(FTmp, dir, errMsg) then Exit;
+    stC := DecodeStreamData(src, offset, size, threads, cap, smAtomic, @FTmp,
+      False, outCount, digest, errMsg, stats);
+  end;
+  if stC <> LOLY_OK then Exit;
+  if stats.output_bytes <> outCount then
+  begin
+    errMsg := 'codec reported decoded size ' + IntToStr(stats.output_bytes) +
+      ' B, sink got ' + IntToStr(outCount) + ' B';
+    Exit;
+  end;
+  if inMemory then
+    Stream := TStringReadStream.CreateFromString(FData)
+  else
+    Stream := TFilterStream.CreateReader(@FTmp, outCount);
+  errMsg := '';
+  Result := True;
+end;
+
+function RunOsrepInverse(const filter: TFilterInfo; data: TFilteredData;
+  outS: TFilterStream; rawSize: QWord; readBack: Boolean; const dir: string;
+  out needReadBack: Boolean; out errMsg: string): Boolean;
+begin
+  Result := OsrepInverseStream(filter, data.Stream, outS, rawSize, readBack,
+    dir, @FilterProgressCb, nil, needReadBack, errMsg);
+  if (not Result) and (outS.WriteError <> '') then errMsg := outS.WriteError;
+end;
+
+{ Undo OSREP for one stored entry: into target, or only checked when target
+  is nil.  digest is that of the restored bytes. }
+function OsrepEntry(const e: TContainerEntry; const filter: TFilterInfo;
+  const src: TContainerSource; cap: QWord; threads: Integer;
+  const workDir: string; target: TAtomicOutPtr; out digest: TSha256Digest;
+  out errMsg: string; out codecUs, writeUs: QWord): Boolean;
+var
+  data: TFilteredData;
+  outS: TFilterStream;
+  back: TAtomicOut;
+  needReadBack: Boolean;
+  t0, f0: QWord;
+begin
+  Result := False;
+  codecUs := 0;
+  writeUs := 0;
+  FillChar(digest, SizeOf(digest), 0);
+  FillChar(back, SizeOf(back), 0);
+  back.Fd := -1;
+  outS := nil;
+  data := TFilteredData.Create;
+  try
+    t0 := MonoUs;
+    if not data.Load(src, e.StoredOffset, e.StoredSize, cap, threads, workDir,
+      (workDir = '') and (e.Size <= OsrepWindowBudget), errMsg) then Exit;
+    ProgressRange(0.7, 0.9, UpperCase(FilterName(filter.Kind)));
+    GFilterKind := filter.Kind;
+    f0 := MonoUs;
+    outS := TFilterStream.Create(target, True);
+    Result := RunOsrepInverse(filter, data, outS, e.Size, target <> nil,
+      workDir, needReadBack, errMsg);
+    if (not Result) and needReadBack then
+    begin
+      { checking only, and the matches reach too far back to keep in RAM }
+      FreeAndNil(outS);
+      if not BeginFilterTemp(back, workDir, errMsg) then Exit;
+      outS := TFilterStream.Create(@back, True);
+      Result := RunOsrepInverse(filter, data, outS, e.Size, True, workDir,
+        needReadBack, errMsg);
+    end;
+    writeUs := outS.WriteUs;
+    codecUs := MonoUs - t0 - writeUs;
+    Inc(GFilterUs, MonoUs - f0 - writeUs);
+    if Result then
+    begin
+      outS.Digest(digest);
+      ProgressRange(0.9, 1.0);
+      ProgressSet(1.0);
+    end;
+  finally
+    outS.Free;
+    data.Free;
+    if back.Active then AtomicAbort(back);
+  end;
+end;
+
+{ A filtered entry: restored into target, or only checked when target is nil.
+  workDir: where temporaries may go ('' = there is no output folder). }
 function DecodeFilteredEntry(const e: TContainerEntry;
   const src: TContainerSource;
-  threads: Integer; srepPath: string; out output: string; out errMsg: string;
-  out codecUs: QWord): Boolean;
+  threads: Integer; srepPath: string; const workDir: string;
+  target: TAtomicOutPtr; out errMsg: string;
+  out codecUs, writeUs: QWord): Boolean;
 var
   filter: TFilterInfo;
   cap, outCount: QWord;
-  filtered, derr, filterErr: string;
+  filtered, output, derr, filterErr: string;
   stC: cint;
   stats: TlolyCodecStats;
   digest: TSha256Digest;
   t0: QWord;
 begin
   Result := False;
-  output := '';
   errMsg := '';
   codecUs := 0;
+  writeUs := 0;
   filter.Kind := e.FilterKind;
   filter.Params := e.FilterParams;
   filter.Version := e.FilterVersion;
   ProgressRange(0.0, 0.7);
   if not FilterDecodeCap(filter, e.Size, cap, errMsg) then Exit;
+  if filter.Kind = FILTER_OSREP then
+  begin
+    if not OsrepEntry(e, filter, src, cap, threads, workDir, target, digest,
+      errMsg, codecUs, writeUs) then Exit;
+    if not DigestsEqual(digest, e.Sha256) then
+    begin
+      errMsg := 'SHA-256 checksum mismatch';
+      Exit;
+    end;
+    Exit(True);
+  end;
   t0 := MonoUs;
   stC := DecodeStreamToMemory(src, e.StoredOffset, e.StoredSize, threads, cap,
     filtered, outCount, derr, stats);
@@ -1577,7 +1771,6 @@ begin
   begin
     Inc(codecUs, MonoUs - t0);
     errMsg := filterErr;
-    if StopRequested then HaltIfStopped;
     Exit;
   end;
   Inc(codecUs, MonoUs - t0);
@@ -1586,22 +1779,98 @@ begin
   begin
     errMsg := 'decoded size mismatch (expected ' + IntToStr(e.Size) +
       ' B, got ' + IntToStr(Length(output)) + ' B)';
-    output := '';
     Exit;
   end;
   ProgressRange(0.9, 1.0);
-  if not HashStringAndProgress(output, digest, errMsg) then
-  begin
-    output := '';
-    Exit;
-  end;
+  if not HashStringAndProgress(output, digest, errMsg) then Exit;
   if not DigestsEqual(digest, e.Sha256) then
   begin
     errMsg := 'SHA-256 checksum mismatch';
-    output := '';
     Exit;
   end;
+  if (target <> nil) and (Length(output) > 0) then
+  begin
+    t0 := MonoUs;
+    if not AtomicWrite(target^, output[1], csize_t(Length(output)),
+      errMsg) then Exit;
+    writeUs := MonoUs - t0;
+  end;
   Result := True;
+end;
+
+{ Undo OSREP for one solid block and feed the split.  Goes straight to the
+  split while the match sources fit in RAM, else through a temporary file. }
+function OsrepSolidBlock(const filter: TFilterInfo;
+  const src: TContainerSource; offset, size, raw, cap: QWord;
+  threads: Integer; const workDir: string; split: TSolidSplit;
+  var codecUs: QWord; out errMsg: string): Boolean;
+const
+  CHUNK = 1 shl 20;
+var
+  data: TFilteredData;
+  outS: TFilterStream;
+  back: TAtomicOut;
+  needReadBack: Boolean;
+  buf: array of Byte;
+  done, n, t0, f0, w0: QWord;
+begin
+  Result := False;
+  FillChar(back, SizeOf(back), 0);
+  back.Fd := -1;
+  outS := nil;
+  data := TFilteredData.Create;
+  try
+    t0 := MonoUs;
+    if not data.Load(src, offset, size, cap, threads, workDir,
+      (workDir = '') and (raw <= OsrepWindowBudget), errMsg) then Exit;
+    ProgressRange(0.7, 0.9, UpperCase(FilterName(filter.Kind)));
+    GFilterKind := filter.Kind;
+    f0 := MonoUs;
+    w0 := split.WriteUs;
+    outS := TSplitFeedStream.Create(split);
+    Result := RunOsrepInverse(filter, data, outS, raw, False, workDir,
+      needReadBack, errMsg);
+    if (not Result) and needReadBack then
+    begin
+      FreeAndNil(outS);
+      if not BeginFilterTemp(back, workDir, errMsg) then Exit;
+      outS := TFilterStream.Create(@back, False);
+      if not RunOsrepInverse(filter, data, outS, raw, True, workDir,
+        needReadBack, errMsg) then Exit;
+      outS.Position := 0;
+      SetLength(buf, CHUNK);
+      done := 0;
+      while done < raw do
+      begin
+        if StopRequested then
+        begin
+          errMsg := 'interrupted';
+          Exit;
+        end;
+        n := raw - done;
+        if n > CHUNK then n := CHUNK;
+        if outS.Read(buf[0], LongInt(n)) <> LongInt(n) then
+        begin
+          errMsg := 'read back of temporary output failed';
+          Exit;
+        end;
+        if not split.Feed(@buf[0], n, errMsg) then Exit;
+        Inc(done, n);
+      end;
+      Result := True;
+    end;
+    Inc(codecUs, MonoUs - t0 - (split.WriteUs - w0));
+    Inc(GFilterUs, MonoUs - f0 - (split.WriteUs - w0));
+    if Result then
+    begin
+      ProgressRange(0.9, 1.0);
+      ProgressSet(1.0);
+    end;
+  finally
+    outS.Free;
+    data.Free;
+    if back.Active then AtomicAbort(back);
+  end;
 end;
 
 { --threads for the OSREP filter: without it, auto (0).  Unlike the codec's
@@ -1709,7 +1978,8 @@ end;
   being tested or extracted), verifying each such file; with `staging` set the
   files are also written there.  Empty files belong to no block. }
 function DecodeSolidBlocks(const src: TContainerSource;
-  const cont, view: TContainer; const opts: TOptions; const staging: string;
+  const cont, view: TContainer; const opts: TOptions;
+  const staging, workDir: string;
   var codecUs, writeUs: QWord; out errMsg: string): Boolean;
 var
   b, i, j, n, count: Integer;
@@ -1837,41 +2107,59 @@ begin
           errMsg := 'solid block ' + IntToStr(b) + ': ' + err2;
           Exit;
         end;
-        t0 := MonoUs;
-        stC := DecodeStreamToMemory(src, cont.Blocks[b].Offset,
-          cont.Blocks[b].StoredSize, opts.Threads, cap, filtered, outCount,
-          err2, stats);
-        if stC <> LOLY_OK then
+        if filter.Kind = FILTER_OSREP then
         begin
-          errMsg := 'solid block ' + IntToStr(b) + ': ' + err2;
-          Exit;
-        end;
-        ProgressRange(0.7, 0.9, UpperCase(FilterName(filter.Kind)));
-        GFilterKind := filter.Kind;
-        f0 := MonoUs;
-        if not ApplyFilterInverseEx(filter, filtered, opts.SrepPath, raw,
-          @FilterProgressCb, nil, output, err2) then
+          if not OsrepSolidBlock(filter, src, cont.Blocks[b].Offset,
+            cont.Blocks[b].StoredSize, raw, cap, opts.Threads, workDir, split,
+            codecUs, err2) then
+          begin
+            if StopRequested then
+            begin
+              FreeAndNil(split);
+              HaltIfStopped;
+            end;
+            errMsg := 'solid block ' + IntToStr(b) + ': ' + err2;
+            Exit;
+          end;
+        end
+        else
         begin
-          if StopRequested then HaltIfStopped;
-          errMsg := 'solid block ' + IntToStr(b) + ': ' + err2;
-          Exit;
+          t0 := MonoUs;
+          stC := DecodeStreamToMemory(src, cont.Blocks[b].Offset,
+            cont.Blocks[b].StoredSize, opts.Threads, cap, filtered, outCount,
+            err2, stats);
+          if stC <> LOLY_OK then
+          begin
+            errMsg := 'solid block ' + IntToStr(b) + ': ' + err2;
+            Exit;
+          end;
+          ProgressRange(0.7, 0.9, UpperCase(FilterName(filter.Kind)));
+          GFilterKind := filter.Kind;
+          f0 := MonoUs;
+          if not ApplyFilterInverseEx(filter, filtered, opts.SrepPath, raw,
+            @FilterProgressCb, nil, output, err2) then
+          begin
+            if StopRequested then HaltIfStopped;
+            errMsg := 'solid block ' + IntToStr(b) + ': ' + err2;
+            Exit;
+          end;
+          Inc(codecUs, MonoUs - t0);
+          Inc(GFilterUs, MonoUs - f0);
+          filtered := '';
+          if QWord(Length(output)) <> raw then
+          begin
+            errMsg := 'solid block ' + IntToStr(b) + ': decoded size mismatch (expected ' +
+              IntToStr(raw) + ' B, got ' + IntToStr(Length(output)) + ' B)';
+            Exit;
+          end;
+          ProgressRange(0.9, 1.0);
+          if not split.Feed(PByte(PAnsiChar(output)), raw, err2) then
+          begin
+            errMsg := err2;
+            Exit;
+          end;
+          output := '';
         end;
-        Inc(codecUs, MonoUs - t0);
-        Inc(GFilterUs, MonoUs - f0);
-        filtered := '';
-        if QWord(Length(output)) <> raw then
-        begin
-          errMsg := 'solid block ' + IntToStr(b) + ': decoded size mismatch (expected ' +
-            IntToStr(raw) + ' B, got ' + IntToStr(Length(output)) + ' B)';
-          Exit;
-        end;
-        ProgressRange(0.9, 1.0);
-        if not split.Feed(PByte(PAnsiChar(output)), raw, err2) then
-        begin
-          errMsg := err2;
-          Exit;
-        end;
-        output := '';
       end;
       if not split.Complete then
       begin
@@ -1892,7 +2180,8 @@ end;
 { Verify the files of `view`, a selection of the entries of `cont` (both the
   same for t and for verification). }
 function CheckSolidEntries(const src: TContainerSource;
-  const cont, view: TContainer; const opts: TOptions; maxTotal: QWord;
+  const cont, view: TContainer; const opts: TOptions;
+  const workDir: string; maxTotal: QWord;
   out totalOut, codecUs: QWord; out errMsg: string): Boolean;
 var
   writeUs: QWord;
@@ -1907,8 +2196,8 @@ begin
     errMsg := '--max-output exceeded';
     Exit;
   end;
-  Result := DecodeSolidBlocks(src, cont, view, opts, '', codecUs, writeUs,
-    errMsg);
+  Result := DecodeSolidBlocks(src, cont, view, opts, '', workDir, codecUs,
+    writeUs, errMsg);
   if Result then
     for i := 0 to Length(view.Entries) - 1 do
       if view.Entries[i].Kind = CONTAINER_KIND_HARDLINK then
@@ -1919,13 +2208,13 @@ begin
 end;
 
 function CheckContainerEntries(const src: TContainerSource; const cont: TContainer;
-  const opts: TOptions; maxTotal: QWord; out totalOut, codecUs: QWord;
+  const opts: TOptions; const workDir: string; maxTotal: QWord; out totalOut, codecUs: QWord;
   out errMsg: string): Boolean;
 var
   i: Integer;
   e: TContainerEntry;
-  derr, tmpOut: string;
-  cap, outCount, entryUs: QWord;
+  derr: string;
+  cap, outCount, entryUs, entryWriteUs: QWord;
   digest: TSha256Digest;
   stats: TlolyCodecStats;
   stC: cint;
@@ -1936,8 +2225,8 @@ begin
   codecUs := 0;
   errMsg := '';
   if cont.Version = CONTAINER_VERSION_SOLID then
-    Exit(CheckSolidEntries(src, cont, cont, opts, maxTotal, totalOut, codecUs,
-      errMsg));
+    Exit(CheckSolidEntries(src, cont, cont, opts, workDir, maxTotal, totalOut,
+      codecUs, errMsg));
   for i := 0 to Length(cont.Entries) - 1 do
   begin
     if StopRequested then
@@ -1973,13 +2262,13 @@ begin
     if e.FilterKind <> FILTER_NONE then
     begin
       if not DecodeFilteredEntry(e, src, opts.Threads, opts.SrepPath,
-        tmpOut, derr, entryUs) then
+        workDir, nil, derr, entryUs, entryWriteUs) then
       begin
+        if StopRequested then HaltIfStopped;
         errMsg := 'entry "' + e.Name + '": ' + derr;
         Exit;
       end;
       Inc(codecUs, entryUs);
-      tmpOut := '';
     end
     else
     begin
@@ -2024,8 +2313,14 @@ begin
   Result := True;
 end;
 
+function DirOrDot(const path: string): string;
+begin
+  Result := ExtractFileDir(path);
+  if Result = '' then Result := '.';
+end;
+
 function VerifyContainerSource(const src: TContainerSource; const opts: TOptions;
-  out errMsg: string): Boolean;
+  const workDir: string; out errMsg: string): Boolean;
 var
   totalOut, codecUs: QWord;
   cont: TContainer;
@@ -2038,7 +2333,8 @@ begin
     errMsg := derr;
     Exit;
   end;
-  if not CheckContainerEntries(src, cont, opts, 0, totalOut, codecUs, derr) then
+  if not CheckContainerEntries(src, cont, opts, workDir, 0, totalOut, codecUs,
+    derr) then
   begin
     errMsg := derr;
     Exit;
@@ -2047,7 +2343,7 @@ begin
 end;
 
 function VerifyContainerFile(const path: string; const opts: TOptions;
-  out errMsg: string): Boolean;
+  out errMsg: string): Boolean;   { temporaries go next to path }
 var
   fd: cint;
   size: QWord;
@@ -2059,7 +2355,7 @@ begin
   if not OpenInputFile(path, fd, size, errMsg) then Exit;
   try
     src := ContainerSourceFromFd(fd, size);
-    Result := VerifyContainerSource(src, opts, errMsg);
+    Result := VerifyContainerSource(src, opts, DirOrDot(path), errMsg);
   finally
     if fd >= 0 then CloseFd(fd);
   end;
@@ -4333,7 +4629,7 @@ begin
         end;
         try
           if not VerifyContainerSource(ContainerSourceFromParts(verifyReader),
-            opts, errMsg) then
+            opts, DirOrDot(splitW.BasePath), errMsg) then
           begin
             AbortOutput;
             res.ErrorMsg := 'verification failed: ' + errMsg;
@@ -4635,8 +4931,8 @@ var
   cerr: TlolyError;
   digest: TSha256Digest;
   stC: cint;
-  t0, entryUs: QWord;
-  srcPath, dstPath, origData, canonPath, key: string;
+  t0, entryUs, entryWriteUs: QWord;
+  srcPath, dstPath, canonPath, key: string;
   canonMap: TStringList;
 begin
   res.IsContainer := True;
@@ -4708,10 +5004,10 @@ begin
   if opts.DryRun then
   begin
     if cont.Version = CONTAINER_VERSION_SOLID then
-      created := CheckSolidEntries(src, whole, cont, opts, opts.MaxOutput,
+      created := CheckSolidEntries(src, whole, cont, opts, '', opts.MaxOutput,
         outTotal, cUs, errMsg)
     else
-      created := CheckContainerEntries(src, cont, opts, opts.MaxOutput,
+      created := CheckContainerEntries(src, cont, opts, '', opts.MaxOutput,
         outTotal, cUs, errMsg);
     if not created then
     begin
@@ -4790,8 +5086,8 @@ begin
           Exit;
         end;
       end;
-      if not DecodeSolidBlocks(src, whole, cont, opts, staging, res.CodecUs,
-        res.WriteUs, errMsg) then
+      if not DecodeSolidBlocks(src, whole, cont, opts, staging, staging,
+        res.CodecUs, res.WriteUs, errMsg) then
       begin
         res.ErrorMsg := errMsg;
         Exit;
@@ -4819,14 +5115,6 @@ begin
       end;
       if e.FilterKind <> FILTER_NONE then
       begin
-        if not DecodeFilteredEntry(e, src, opts.Threads, opts.SrepPath,
-          origData, errMsg, entryUs) then
-        begin
-          res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
-          Exit;
-        end;
-        Inc(res.CodecUs, entryUs);
-        if StopRequested then HaltIfStopped;
         FillChar(fa, SizeOf(fa), 0);
         fa.Fd := -1;
         if not AtomicBegin(fa, target, errMsg) then
@@ -4835,14 +5123,16 @@ begin
           Exit;
         end;
         try
-          if Length(origData) > 0 then
-            if not AtomicWrite(fa, origData[1], csize_t(Length(origData)),
-              errMsg) then
-            begin
-              AtomicAbort(fa);
-              res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
-              Exit;
-            end;
+          if not DecodeFilteredEntry(e, src, opts.Threads, opts.SrepPath,
+            staging, @fa, errMsg, entryUs, entryWriteUs) then
+          begin
+            AtomicAbort(fa);
+            if StopRequested then HaltIfStopped;
+            res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
+            Exit;
+          end;
+          Inc(res.CodecUs, entryUs);
+          Inc(res.WriteUs, entryWriteUs);
           if StopRequested then
           begin
             AtomicAbort(fa);
@@ -4860,7 +5150,6 @@ begin
         end;
         Inc(res.OutBytes, e.Size);
         ProgressEndUnit;
-        origData := '';
         Continue;
       end;
       FillChar(fa, SizeOf(fa), 0);
@@ -5151,7 +5440,7 @@ begin
     res.ErrorMsg := errMsg;
     Exit;
   end;
-  if not CheckContainerEntries(src, cont, opts, opts.MaxOutput, outTotal,
+  if not CheckContainerEntries(src, cont, opts, '', opts.MaxOutput, outTotal,
     cUs, errMsg) then
   begin
     res.ErrorMsg := errMsg;
@@ -7245,6 +7534,7 @@ var
   cv: string;
   p: PAnsiChar;
   tmpPid, tmpSeq: QWord;
+  budget: QWord;
   errTmp: string;
   optTmp: TOptions;
 
@@ -7514,6 +7804,20 @@ var
         Check('osrep m6 threads 1 = 4', okAll, err)
       else
         Check('osrep v6 threads 1 = 4', okAll, err);
+      { a budget smaller than the match distance: sources are read back }
+      if okAll then
+      begin
+        budget := OsrepWindowBudget;
+        OsrepWindowBudget := 4096;
+        err := '';
+        okAll := ApplyFilterInverse(f, filt, '', QWord(Length(inp)), outp,
+          err) and (outp = inp);
+        OsrepWindowBudget := budget;
+        if k = 0 then
+          Check('osrep m6 read back', okAll, err)
+        else
+          Check('osrep v6 read back', okAll, err);
+      end;
       { the same stream marked as a later format: the error says so }
       if okAll then
       begin
