@@ -607,6 +607,21 @@ static void matcher_insert_until(lolz_enc_matcher *m, size_t limit)
     m->inserted = i;
 }
 
+void lolz_enc_matcher_advance(lolz_enc_matcher *m, size_t limit)
+{
+    /* Inserting and recording are otherwise done as late as the next search,
+     * which may be far behind: both would then read bytes no longer held.
+     * Nothing at or after limit is touched, so doing it early changes
+     * nothing that a search can see. */
+    if (!m->no_lz) {
+        matcher_insert_until(m, limit);
+    }
+    if (m->rolz != NULL) {
+        /* a position is recorded under the byte before it */
+        lolz_enc_rolz_sync(m->rolz, m->data, limit + 1u);
+    }
+}
+
 static size_t matcher_lcp_start(const uint8_t *data, size_t pos,
                                 size_t src, size_t maxlen, size_t start)
 {

@@ -572,7 +572,20 @@ static int load_source(const loly_input_t *input,
         int r = 0;
         resolve_enc_cfg(options, file.len, cfg);
         lolz_enc_src_init(src, cfg, file.len);
-        if (src->streams > 1) {
+        if (cfg->stream) {
+            /* The file stays open and is read as the encoder goes. */
+            r = lolz_enc_src_page(src, &file, c);
+            if (r == 1 && !lolz_input_file_at_end(&src->file)) {
+                /* longer than it said: take it whole, as below */
+                src->paged = 0;
+                free(src->sums);
+                src->sums = NULL;
+                r = 0;
+            }
+            if (r == 1) {
+                return lolz_enc_src_map(src, cfg, c);
+            }
+        } else if (src->streams > 1) {
             r = lolz_enc_src_split(src, cfg, read_file_input, &file, c);
             if (r == 1 && !lolz_input_file_at_end(&file)) {
                 lolz_enc_src_free(src);
@@ -593,6 +606,11 @@ static int load_source(const loly_input_t *input,
     }
     resolve_enc_cfg(options, len, cfg);
     lolz_enc_src_init(src, cfg, len);
+    if (cfg->stream && !*allocated) {
+        /* the caller's buffer serves every stream: no copies */
+        src->data = *buf;
+        return lolz_enc_src_map(src, cfg, c);
+    }
     if (src->streams > 1) {
         const uint8_t *p = *buf;
         if (lolz_enc_src_split(src, cfg, read_memory_input, &p, c) != 1) {

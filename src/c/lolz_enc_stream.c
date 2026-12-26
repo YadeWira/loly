@@ -1351,7 +1351,83 @@ static int enc_resolve_threads(int requested, size_t len)
 /* mtt0: one logical stream/state per thread, round-major record layout      */
 /* ------------------------------------------------------------------------- */
 
-static int encode_thread_stream(lolz_ctx *c, const uint8_t *input, size_t len,
+/*
+ * The bytes of one stream as the match finder and the models see them: all of
+ * them, or a window holding the dictionary and the current block.  data is
+ * then where byte 0 would be; only [base, end) may be read through it.
+ */
+typedef struct enc_feed {
+    const lolz_enc_view *view;
+    const uint8_t *data;
+    uint8_t *buf;         /* the window; NULL when all is in memory */
+    size_t base;
+    size_t end;
+    size_t keep;          /* bytes kept before the current block */
+} enc_feed;
+
+/* Read past the block end by the match finder's hashes; rounded up. */
+#define ENC_FEED_AHEAD 16u
+/* More than the decoder's window reaches back, plus the byte before. */
+#define ENC_FEED_BEHIND 64u
+
+static int enc_feed_init(enc_feed *f, const lolz_enc_view *v,
+                         uint64_t dict_bytes, uint64_t block_target,
+                         lolz_ctx *c)
+{
+    uint64_t cap;
+    memset(f, 0, sizeof(*f));
+    f->view = v;
+    f->data = v->mem;
+    if (v->mem != NULL || v->len == 0u) {
+        return 1;
+    }
+    f->keep = (size_t)dict_bytes + ENC_FEED_BEHIND;
+    cap = (uint64_t)f->keep + block_target + ENC_FEED_AHEAD;
+    if (cap > (uint64_t)v->len) {
+        cap = (uint64_t)v->len;
+    }
+    f->buf = (uint8_t *)malloc((size_t)cap);
+    if (f->buf == NULL) {
+        return lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+    }
+    f->data = f->buf;
+    return 1;
+}
+
+/* Make [off - keep, off + blen + ENC_FEED_AHEAD) readable; off and blen only
+ * grow.  m, when given, reads through the window. */
+static int enc_feed_block(enc_feed *f, uint64_t off, uint64_t blen,
+                          lolz_enc_matcher *m, lolz_ctx *c)
+{
+    size_t len = f->view->len;
+    size_t base;
+    size_t want;
+    if (f->buf == NULL) {
+        return 1;
+    }
+    base = ((size_t)off > f->keep) ? (size_t)off - f->keep : 0u;
+    want = (size_t)(off + blen);
+    want = (len - want > ENC_FEED_AHEAD) ? want + ENC_FEED_AHEAD : len;
+    if (base > f->base) {
+        lolz_enc_matcher_advance(m, base);
+        memmove(f->buf, f->buf + (base - f->base), f->end - base);
+        f->base = base;
+    }
+    if (want > f->end) {
+        if (!lolz_enc_view_read(f->view, (uint64_t)f->end,
+                                f->buf + (f->end - f->base), want - f->end,
+                                c)) {
+            return 0;
+        }
+        f->end = want;
+    }
+    /* Through an integer: the result points before the buffer. */
+    f->data = (const uint8_t *)((uintptr_t)f->buf - (uintptr_t)f->base);
+    m->data = f->data;
+    return 1;
+}
+
+static int encode_thread_stream(lolz_ctx *c, const lolz_enc_view *view,
                                 const lolz_enc_cfg *cfg, int ldmf_on,
                                 uint64_t block_target,
                                 enc_thread_result *out)
@@ -1378,7 +1454,10 @@ static int encode_thread_stream(lolz_ctx *c, const uint8_t *input, size_t len,
     size_t chunk_idx = 0u;
     uint64_t saved_upto = 0u;
     enc_run_stats rs;
+    enc_feed feed;
+    size_t len = view->len;
 
+    memset(&feed, 0, sizeof(feed));
     rs.chunks = 0u;
     rs.raw_chunks = 0u;
     lolz_enc_evvec_init(&chunk_ev);
@@ -1402,7 +1481,7 @@ static int encode_thread_stream(lolz_ctx *c, const uint8_t *input, size_t len,
                                     c)) {
             goto done;
         }
-        if (!lolz_enc_ldmf_plan_build(input, len, st.dict_bytes,
+        if (!lolz_enc_ldmf_plan_build(view, st.dict_bytes,
                                       cfg->ldmf_min_len, cfg->ldmf_parser,
                                       cfg->ldmf_memory, chunk_starts,
                                       chunk_ends, nchunks, &plan, c)) {
@@ -1421,7 +1500,10 @@ static int encode_thread_stream(lolz_ctx *c, const uint8_t *input, size_t len,
     if (!lolz_enc_snap_init(&snap, cfg->rolz_rd >= 0, c)) {
         goto done;
     }
-    if (!lolz_enc_matcher_init(&m, input, len, st.dict_bytes,
+    if (!enc_feed_init(&feed, view, st.dict_bytes, block_target, c)) {
+        goto done;
+    }
+    if (!lolz_enc_matcher_init(&m, feed.data, len, st.dict_bytes,
                                cfg->chunk_max, cfg->max_chain, cfg->no_lz, st.hist, c) ||
         (cfg->rolz_rd >= 0 && !lolz_enc_matcher_enable_rolz(&m, c))) {
         goto done;
@@ -1448,6 +1530,9 @@ static int encode_thread_stream(lolz_ctx *c, const uint8_t *input, size_t len,
         uint64_t blen = (remain < block_target) ? remain : block_target;
         uint64_t pos = 0u;
         enc_buf rec;
+        if (!enc_feed_block(&feed, off, blen, &m, c)) {
+            goto done;
+        }
         buf_init(&rec);
         while (pos < blen) {
             uint64_t left = blen - pos;
@@ -1481,7 +1566,7 @@ static int encode_thread_stream(lolz_ctx *c, const uint8_t *input, size_t len,
             m.chunk_start = abs_off;
             m.chunk_end = abs_off + (size_t)clen;
             if (!encode_one_chunk(&rec, &st, &m, &snap, &msnap, &chunk_ev,
-                                  &hdr_ev, &hs, input + abs_off, clen, cfg,
+                                  &hdr_ev, &hs, feed.data + abs_off, clen, cfg,
                                   cspans, cnspans, raw_allowed, &raw_used,
                                   &rs, c)) {
                 buf_free(&rec);
@@ -1562,6 +1647,7 @@ done:
     lolz_enc_matcher_free(&m);
     lolz_enc_snap_free(&snap);
     lolz_enc_state_free(&st);
+    free(feed.buf);
     if (!ok && !c->failed) {
         lolz_fail(c, LOLY_ERR_INTERNAL, "encode failed");
     }
@@ -1572,8 +1658,7 @@ typedef struct enc_mtt0_job {
     enc_shared_ctl *ctl;
     lolz_ctx *wctx;
     const lolz_enc_cfg *cfg;
-    const uint8_t *data;
-    size_t len;
+    const lolz_enc_view *view;
     uint64_t block_target;
     int ldmf_on;
     enc_thread_result *res;
@@ -1583,7 +1668,7 @@ typedef struct enc_mtt0_job {
 static void *enc_mtt0_worker(void *arg)
 {
     enc_mtt0_job *j = (enc_mtt0_job *)arg;
-    j->ok = encode_thread_stream(j->wctx, j->data, j->len, j->cfg,
+    j->ok = encode_thread_stream(j->wctx, j->view, j->cfg,
                                  j->ldmf_on, j->block_target, j->res);
     if (!j->ok) {
         enc_shared_cancel(j->ctl);
@@ -1709,9 +1794,36 @@ void lolz_enc_src_init(lolz_enc_src *src, const lolz_enc_cfg *cfg, size_t len)
     src->streams = (cfg->lmode == 1) ? 1 : enc_mtt0_streams(cfg, len);
 }
 
+int lolz_enc_src_map(lolz_enc_src *src, const lolz_enc_cfg *cfg, lolz_ctx *c)
+{
+    enc_layout l;
+    uint64_t at;
+    int t;
+    if (src->streams <= 1) {
+        return 1;
+    }
+    if (!enc_mtt0_layout(&l, cfg, src->len, src->streams, c)) {
+        return 0;
+    }
+    src->block_target = l.block_target;
+    src->full_rounds = l.full_rounds;
+    at = l.full_rounds * l.block_target * (uint64_t)src->streams;
+    for (t = 0; t < src->streams; t++) {
+        src->tail_off[t] = at;
+        at += l.share[t];
+    }
+    return 1;
+}
+
 void lolz_enc_src_free(lolz_enc_src *src)
 {
     int t;
+    if (src->paged) {
+        (void)lolz_input_file_close(&src->file, 0);
+        src->paged = 0;
+    }
+    free(src->sums);
+    src->sums = NULL;
     for (t = 0; t < ENC_MAX_STREAMS; t++) {
         free(src->stream[t]);
         src->stream[t] = NULL;
@@ -1781,7 +1893,7 @@ static int encode_mtt0(const lolz_enc_src *src, const lolz_enc_cfg *cfg_in,
     int ldmf_on;
     uint64_t block_target;
     enc_layout layout;
-    const uint8_t *tbuf[ENC_MAX_STREAMS];
+    lolz_enc_view view[ENC_MAX_STREAMS];
     enc_thread_result res[ENC_MAX_STREAMS];
     lolz_ctx *wctx = NULL; /* 64 KiB each: not on the caller's stack */
     enc_mtt0_job jobs[ENC_MAX_STREAMS];
@@ -1800,7 +1912,7 @@ static int encode_mtt0(const lolz_enc_src *src, const lolz_enc_cfg *cfg_in,
     rs_total.chunks = 0u;
     rs_total.raw_chunks = 0u;
     memset(wprog, 0, sizeof(wprog));
-    memset(tbuf, 0, sizeof(tbuf));
+    memset(view, 0, sizeof(view));
     memset(jobs, 0, sizeof(jobs));
     for (t = 0; t < ENC_MAX_STREAMS; t++) {
         enc_thread_result_init(&res[t]);
@@ -1818,19 +1930,21 @@ static int encode_mtt0(const lolz_enc_src *src, const lolz_enc_cfg *cfg_in,
     ldmf_on = (cfg.ldmf && cfg.lmode == 0) ? 1 : 0;
     for (t = 0; t < S; t++) {
         res[t].tmp = out->tmp;
-        tbuf[t] = (S == 1) ? src->data : src->stream[t];
+        view[t].src = src;
+        view[t].stream = t;
+        view[t].len = layout.tlen[t];
+        view[t].mem = (S == 1) ? src->data : src->stream[t];
     }
 
     if (S == 1) {
         jobs[0].ctl = NULL;
         jobs[0].wctx = c;
         jobs[0].cfg = &cfg;
-        jobs[0].data = tbuf[0];
-        jobs[0].len = layout.tlen[0];
+        jobs[0].view = &view[0];
         jobs[0].block_target = block_target;
         jobs[0].ldmf_on = ldmf_on;
         jobs[0].res = &res[0];
-        jobs[0].ok = encode_thread_stream(c, tbuf[0], layout.tlen[0], &cfg,
+        jobs[0].ok = encode_thread_stream(c, &view[0], &cfg,
                                           ldmf_on, block_target, &res[0]);
         if (!jobs[0].ok) {
             goto done;
@@ -1852,8 +1966,7 @@ static int encode_mtt0(const lolz_enc_src *src, const lolz_enc_cfg *cfg_in,
             jobs[t].ctl = &ctl;
             jobs[t].wctx = &wctx[t];
             jobs[t].cfg = &cfg;
-            jobs[t].data = tbuf[t];
-            jobs[t].len = layout.tlen[t];
+            jobs[t].view = &view[t];
             jobs[t].block_target = block_target;
             jobs[t].ldmf_on = ldmf_on;
             jobs[t].res = &res[t];
@@ -2155,13 +2268,42 @@ done:
     return ok;
 }
 
+/* One block, read into a buffer of its own when the input is not in memory. */
+static int encode_mtt1_view_block(lolz_ctx *c, const lolz_enc_view *v,
+                                  uint64_t off, size_t blen,
+                                  const lolz_enc_cfg *cfg,
+                                  lolz_enc_snap *snap,
+                                  lolz_enc_evvec *chunk_ev,
+                                  uint16_t *hdr_model, mtt1_block *out)
+{
+    uint8_t *buf = NULL;
+    const uint8_t *data;
+    int ok;
+    if (v->mem != NULL) {
+        data = v->mem + (size_t)off;
+    } else {
+        buf = (uint8_t *)malloc(blen);
+        if (buf == NULL) {
+            return lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+        }
+        if (!lolz_enc_view_read(v, off, buf, blen, c)) {
+            free(buf);
+            return 0;
+        }
+        data = buf;
+    }
+    ok = encode_mtt1_one_block(c, data, blen, cfg, snap, chunk_ev, hdr_model,
+                               out);
+    free(buf);
+    return ok;
+}
+
 typedef struct enc_mtt1_common {
     enc_shared_ctl ctl;
     lolz_mutex next_lock;
     size_t next;
     size_t nblocks;
-    const uint8_t *input;
-    size_t len;
+    const lolz_enc_view *view;
     uint64_t block_target;
     const lolz_enc_cfg *cfg;
     mtt1_block *results;
@@ -2211,11 +2353,12 @@ static void *enc_mtt1_worker(void *arg)
             break;
         }
         off = (uint64_t)i * co->block_target;
-        blen = (size_t)(((uint64_t)co->len - off < co->block_target) ?
-                            ((uint64_t)co->len - off) : co->block_target);
-        if (!encode_mtt1_one_block(&wa->wctx, co->input + (size_t)off,
-                                   blen, co->cfg, &snap, &chunk_ev,
-                                   hdr_model, &co->results[i])) {
+        blen = (size_t)(((uint64_t)co->view->len - off < co->block_target) ?
+                            ((uint64_t)co->view->len - off) :
+                            co->block_target);
+        if (!encode_mtt1_view_block(&wa->wctx, co->view, off, blen, co->cfg,
+                                    &snap, &chunk_ev, hdr_model,
+                                    &co->results[i])) {
             ok = 0;
             break;
         }
@@ -2236,11 +2379,12 @@ done:
     return NULL;
 }
 
-static int encode_mtt1(const uint8_t *input, size_t len,
+static int encode_mtt1(const lolz_enc_view *view,
                        const lolz_enc_cfg *cfg, lolz_ctx *c,
                        lolz_enc_out *out, uint64_t *blocks_out,
                        enc_run_stats *rs)
 {
+    size_t len = view->len;
     uint64_t block_target = ((uint64_t)cfg->blockbyte + 1u) * ENC_TWO_MIB;
     uint64_t nblocks64;
     size_t nblocks;
@@ -2318,9 +2462,8 @@ static int encode_mtt1(const uint8_t *input, size_t len,
             uint64_t off = (uint64_t)i * block_target;
             size_t blen = (size_t)(((uint64_t)len - off < block_target) ?
                                       ((uint64_t)len - off) : block_target);
-            if (!encode_mtt1_one_block(c, input + (size_t)off, blen, cfg,
-                                       &snap, &chunk_ev, hdr_model,
-                                       &results[i])) {
+            if (!encode_mtt1_view_block(c, view, off, blen, cfg, &snap,
+                                        &chunk_ev, hdr_model, &results[i])) {
                 free(hdr_model);
                 lolz_enc_evvec_free(&chunk_ev);
                 lolz_enc_snap_free(&snap);
@@ -2367,8 +2510,7 @@ static int encode_mtt1(const uint8_t *input, size_t len,
         }
         common.next = 0u;
         common.nblocks = nblocks;
-        common.input = input;
-        common.len = len;
+        common.view = view;
         common.block_target = block_target;
         common.cfg = cfg;
         common.results = results;
@@ -2504,7 +2646,12 @@ static int encode_core(const lolz_enc_src *src,
         out->tmp = lolz_tmp_create();
     }
     if (cfg->lmode == 1) {
-        return encode_mtt1(src->data, src->len, cfg, c, out, blocks_out, rs);
+        lolz_enc_view v;
+        v.mem = src->data;
+        v.len = src->len;
+        v.src = src;
+        v.stream = 0;
+        return encode_mtt1(&v, cfg, c, out, blocks_out, rs);
     }
     return encode_mtt0(src, cfg, c, out, blocks_out, rs);
 }

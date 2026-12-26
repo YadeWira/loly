@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "lolz_common.h"
+#include "lolz_enc_src.h"
 
 /* Longest descriptor piece.  The format allows 65535, but the original
  * decoder reads pieces it has swapped out to its temp file through a 32 KiB
@@ -64,7 +65,7 @@ void lolz_enc_ldmf_plan_free(lolz_enc_ldmf_plan *plan);
  * budget (16 MiB << min(level,4)).  Work and memory are bounded.  Returns 1 on
  * success (possibly zero matches) and 0 on error/cancel (ctx filled).
  */
-int lolz_enc_ldmf_find_matches(const uint8_t *data, size_t len,
+int lolz_enc_ldmf_find_matches(const lolz_enc_view *view,
                                uint64_t dict_bytes, uint32_t min_len,
                                uint32_t parser_level, uint32_t memory_level,
                                lolz_enc_ldmf_match **out,
@@ -74,7 +75,7 @@ int lolz_enc_ldmf_find_matches(const uint8_t *data, size_t len,
  * Build the complete pieces and per-chunk skip spans for the given chunk
  * layout (chunk_starts/ends sorted, contiguous, covering [0, len)).
  */
-int lolz_enc_ldmf_plan_build(const uint8_t *data, size_t len,
+int lolz_enc_ldmf_plan_build(const lolz_enc_view *view,
                              uint64_t dict_bytes, uint32_t min_len,
                              uint32_t parser_level, uint32_t memory_level,
                              const uint64_t *chunk_starts,
