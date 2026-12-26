@@ -723,12 +723,17 @@ begin
   Result := 0;
   if (user_data = nil) or (len = 0) then Exit;
   ps := TPartReader(user_data);
-  if not ps.ReadSeq(data, len, got, errMsg) then
-  begin
+  try
+    if not ps.ReadSeq(data, len, got, errMsg) then
+    begin
+      Result := -1;
+      Exit;
+    end;
+    Result := Int64(got);
+  except
+    { C frames above: the exception stops here }
     Result := -1;
-    Exit;
   end;
-  Result := Int64(got);
 end;
 
 end.

@@ -1505,6 +1505,7 @@ static int decode_record(lolz_dec_state *st, const uint8_t *record,
         if (typ == 0x3F) {
             uint64_t b64 = (uint64_t)B;
             if (B == 0u) {
+                st->ended = 1;
                 break;
             }
             if (b64 > (uint64_t)(record_len - rec_pos)) {
@@ -1560,6 +1561,27 @@ static int decode_record(lolz_dec_state *st, const uint8_t *record,
         }
     }
     c->blocks++;
+    return 1;
+}
+
+int lolz_state_check_end(lolz_dec_state *st, lolz_ctx *c)
+{
+    int typ = 0;
+    uint32_t A = 0u;
+    uint32_t B = 0u;
+    uint32_t C = 0u;
+    /* A stream whose last block is short has read its mark already; after a
+       full last block it is the next chunk header.  Without this a file cut
+       at a record boundary and padded with zeros would pass as complete. */
+    if (st->ended) {
+        return 1;
+    }
+    decode_chunk(st, &typ, &A, &B, &C);
+    if (st->hdr_r.error || typ != 0x3F || B != 0u) {
+        return lolz_fail(c, LOLY_ERR_FILE,
+                         "truncated stream: data records are missing");
+    }
+    st->ended = 1;
     return 1;
 }
 

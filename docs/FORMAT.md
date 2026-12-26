@@ -79,6 +79,11 @@ u32 0                           terminator
 - loly stops at the zero length and ignores anything after it. After at least one
   record, it also accepts a terminator cut short to 1-3 zero bytes. A missing
   terminator is an error in this layout.
+- At the terminator every stream must have reached its end mark, a raw chunk of
+  size 0 in its header stream (below).  A stream whose last block was short has
+  read it as the end of that record; after a full last block it is the next
+  chunk header.  loly and lolz write it in every stream; without the check a
+  file cut at a record boundary and padded with zeros would pass as complete.
 - Each stream keeps its dictionary, models, header stream and long-distance state
   from one record to the next. Streams share nothing.
 
@@ -93,8 +98,11 @@ repeat:
 u32 0                           terminator
 ```
 
-Every block starts from a fresh state. There is no long-distance data. loly also
-stops if the input ends where the next block's `V` should be.
+Every block starts from a fresh state. There is no long-distance data.  As in
+`mtt` = 0, loly also accepts a terminator cut short to 1-3 zero bytes after a
+block and rejects a missing one.  A file with no block is accepted only when the
+buffer size is 0 (empty input).  There is no end mark beyond that: a file cut
+after a whole block and followed by zeros cannot be told from a complete one.
 
 ## Blocks, records and chunks
 

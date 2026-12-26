@@ -1201,7 +1201,12 @@ begin
     cap := 2 * Length(m^.Data);
     if cap < need then cap := need;
     if cap > m^.Max then cap := m^.Max;
-    SetLength(m^.Data, cap);
+    try
+      SetLength(m^.Data, cap);
+    except
+      { C frames above: the exception stops here }
+      Exit(cint(LOLY_ERR_FILE));
+    end;
   end;
   Move(data^, m^.Data[m^.Len + 1], len);
   m^.Len := need;

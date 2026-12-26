@@ -391,8 +391,7 @@ static int decode_mtt0(lolz_ctx *c, const lolz_params *p,
             goto done;
         }
         if (mt > 0) {
-            ret = 1;
-            goto done;
+            goto check_end;
         }
     }
     for (idx = 0u;; idx++) {
@@ -414,6 +413,12 @@ static int decode_mtt0(lolz_ctx *c, const lolz_params *p,
         free(rec_owned);
         lolz_progress_set_processed(c, lolz_reader_pos(rd));
         if (!lolz_progress(c, LOLY_STAGE_DECODE)) {
+            goto done;
+        }
+    }
+check_end:
+    for (t = 0; t < S; t++) {
+        if (!lolz_state_check_end(&states[t], c)) {
             goto done;
         }
     }
@@ -439,6 +444,8 @@ static int decode_mtt1(lolz_ctx *c, const lolz_params *p,
 {
     uint8_t tmp[4];
     size_t got;
+    uint64_t blocks;
+    uint32_t a16;
     rd->io_error = 0;
     got = dr_read_fixed(rd, tmp, 2u);
     if (rd->io_error) {
@@ -448,6 +455,8 @@ static int decode_mtt1(lolz_ctx *c, const lolz_params *p,
     if (got < 2u) {
         return lolz_fail(c, LOLY_ERR_FILE, "truncated mtt1 global A");
     }
+    a16 = lolz_le16(tmp);
+    blocks = 0u;
     while (1) {
         uint32_t V;
         const uint8_t *H;
@@ -463,10 +472,24 @@ static int decode_mtt1(lolz_ctx *c, const lolz_params *p,
             return 0;
         }
         if (got < 4u) {
-            break;
+            /* As in mtt0: a partial zero terminator is tolerated after a
+               block, a missing one is a cut file. */
+            size_t k = 0u;
+            while (k < got && tmp[k] == 0u) {
+                k++;
+            }
+            if (blocks > 0u && got > 0u && k == got) {
+                break;
+            }
+            return lolz_fail(c, LOLY_ERR_FILE, "truncated stream terminator");
         }
         V = lolz_le32(tmp);
         if (V == 0u) {
+            /* only an empty file, whose header says so, has no block */
+            if (blocks == 0u && a16 != 0u) {
+                return lolz_fail(c, LOLY_ERR_FILE,
+                                 "truncated stream: data blocks are missing");
+            }
             break;
         }
         H = dr_take(rd, (size_t)V, &h_owned, c, "truncated mtt1 H");
@@ -510,6 +533,7 @@ static int decode_mtt1(lolz_ctx *c, const lolz_params *p,
         lolz_state_free(&st);
         free(h_owned);
         free(rec_owned);
+        blocks++;
         lolz_progress_set_processed(c, lolz_reader_pos(rd));
         if (!lolz_progress(c, LOLY_STAGE_DECODE)) {
             return 0;

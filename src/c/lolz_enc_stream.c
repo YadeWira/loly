@@ -1599,7 +1599,7 @@ static int encode_mtt0(const uint8_t *input, size_t len,
     uint8_t *tbuf[ENC_MAX_STREAMS];
     size_t tlen[ENC_MAX_STREAMS];
     enc_thread_result res[ENC_MAX_STREAMS];
-    lolz_ctx wctx[ENC_MAX_STREAMS];
+    lolz_ctx *wctx = NULL; /* 64 KiB each: not on the caller's stack */
     enc_mtt0_job jobs[ENC_MAX_STREAMS];
     lolz_thread pth[ENC_MAX_STREAMS];
     int started[ENC_MAX_STREAMS];
@@ -1786,6 +1786,11 @@ static int encode_mtt0(const uint8_t *input, size_t len,
             goto done;
         }
         ctl_inited = 1;
+        wctx = (lolz_ctx *)malloc((size_t)S * sizeof(*wctx));
+        if (wctx == NULL) {
+            lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+            goto done;
+        }
         memset(started, 0, sizeof(started));
         for (t = 0; t < S; t++) {
             enc_worker_ctx_init(&wctx[t], c, &ctl, &wprog[t]);
@@ -1950,6 +1955,7 @@ done:
     for (t = 0; t < ENC_MAX_STREAMS; t++) {
         enc_thread_result_free(&res[t]);
     }
+    free(wctx);
     if (!ok && !c->failed) {
         lolz_fail(c, LOLY_ERR_INTERNAL, "encode failed");
     }
@@ -2438,35 +2444,41 @@ static int capture_run(const uint8_t *input, size_t len,
                        enc_buf *out, uint64_t *blocks_out,
                        enc_run_stats *rs)
 {
-    lolz_ctx tc;
+    lolz_ctx *tc;
     int ok;
 
     buf_init(out);
-    lolz_err_init(&tc);
-    tc.in = c->in;
-    tc.in_len = c->in_len;
-    lolz_out_init(&tc, capture_write, out, 0, 0u, c->progress,
+    tc = (lolz_ctx *)malloc(sizeof(*tc));
+    if (tc == NULL) {
+        return lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+    }
+    lolz_err_init(tc);
+    tc->in = c->in;
+    tc->in_len = c->in_len;
+    lolz_out_init(tc, capture_write, out, 0, 0u, c->progress,
                   c->progress_user);
-    tc.total_input = c->total_input;
-    tc.processed_input = 0u;
-    tc.progress_pass = c->progress_pass;
-    tc.progress_pass_count = c->progress_pass_count;
-    ok = encode_core(input, len, cfg, &tc, blocks_out, rs);
-    c->degraded |= tc.degraded;
+    tc->total_input = c->total_input;
+    tc->processed_input = 0u;
+    tc->progress_pass = c->progress_pass;
+    tc->progress_pass_count = c->progress_pass_count;
+    ok = encode_core(input, len, cfg, tc, blocks_out, rs);
+    c->degraded |= tc->degraded;
     if (ok) {
-        ok = lolz_out_flush(&tc);
+        ok = lolz_out_flush(tc);
     }
     if (!ok) {
-        if (tc.failed) {
-            lolz_fail(c, tc.status, "%s", tc.err);
+        if (tc->failed) {
+            lolz_fail(c, tc->status, "%s", tc->err);
         } else if (out->failed) {
             lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
         } else {
             lolz_fail(c, LOLY_ERR_INTERNAL, "encode failed");
         }
         buf_free(out);
+        free(tc);
         return 0;
     }
+    free(tc);
     return 1;
 }
 
@@ -2717,21 +2729,30 @@ static int enc_main_pass(enc_job *jobs, int n, const uint8_t *input,
                          size_t len, const lolz_enc_cfg *cfg, lolz_ctx *c,
                          enc_buf *out, uint64_t *blocks, enc_run_stats *rs)
 {
-    lolz_ctx probe = *c;
+    lolz_ctx *probe;
     int i;
     int helpers = 0;
     for (i = 0; i < n; i++) {
         helpers += jobs[i].running;
     }
-    probe.degraded = 0;
-    if (capture_run(input, len, cfg, &probe, out, blocks, rs)) {
-        if (helpers == 0 || !probe.degraded) {
+    probe = (lolz_ctx *)malloc(sizeof(*probe));
+    if (probe == NULL) {
+        return lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+    }
+    *probe = *c;
+    probe->degraded = 0;
+    if (capture_run(input, len, cfg, probe, out, blocks, rs)) {
+        if (helpers == 0 || !probe->degraded) {
+            free(probe);
             return 1;
         }
         buf_free(out);
-    } else if (helpers == 0 || probe.status == LOLY_ERR_CANCELLED) {
-        return lolz_fail(c, probe.status, "%s", probe.err);
+    } else if (helpers == 0 || probe->status == LOLY_ERR_CANCELLED) {
+        (void)lolz_fail(c, probe->status, "%s", probe->err);
+        free(probe);
+        return 0;
     }
+    free(probe);
     for (i = 0; i < n; i++) {
         enc_job_join(&jobs[i]);
     }
@@ -2761,13 +2782,17 @@ int lolz_enc_stream_encode(const uint8_t *input, size_t len,
     }
     {
         enc_par par;
-        enc_job jobs[4];
+        enc_job *jobs; /* each holds a 64 KiB context */
         int ok;
-        memset(jobs, 0, sizeof(jobs));
+        jobs = (enc_job *)calloc(4u, sizeof(*jobs));
+        if (jobs == NULL) {
+            return lolz_fail(c, LOLY_ERR_INTERNAL, "out of memory");
+        }
         enc_par_init(&par, cfg, len);
         ok = enc_auto_passes(input, len, cfg, c, blocks_out, &par, jobs);
         enc_jobs_drop(jobs, 4);
         enc_par_destroy(&par);
+        free(jobs);
         return ok;
     }
 }

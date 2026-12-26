@@ -2227,17 +2227,15 @@ begin
     Result := 1;
 end;
 
-function CompatSinkWriteCb(user_data: Pointer; data: PByte;
-  len: csize_t): cint; cdecl;
+function CompatWriteToSink(st: PCompatSinkState; data: PByte;
+  len: csize_t): cint;
 var
-  st: PCompatSinkState;
   tmpBuf: array[0..4095] of Byte;
   done, chunk, got: csize_t;
   k: Integer;
   off: SizeInt;
   readErr: string;
 begin
-  st := PCompatSinkState(user_data);
   if StopRequested then
   begin
     st^.ErrMsg := 'interrupted';
@@ -2297,6 +2295,29 @@ begin
       end;
   else
     Result := cint(LOLY_ERR_INTERNAL);
+  end;
+end;
+
+{ Called from C frames: no exception may leave it. }
+function CompatSinkWriteCb(user_data: Pointer; data: PByte;
+  len: csize_t): cint; cdecl;
+var
+  st: PCompatSinkState;
+begin
+  st := PCompatSinkState(user_data);
+  try
+    Result := CompatWriteToSink(st, data, len);
+  except
+    on E: EOutOfMemory do
+    begin
+      st^.ErrMsg := 'out of memory';
+      Result := cint(LOLY_ERR_FILE);
+    end;
+    on E: Exception do
+    begin
+      st^.ErrMsg := 'internal error: ' + E.ClassName + ': ' + E.Message;
+      Result := cint(LOLY_ERR_INTERNAL);
+    end;
   end;
 end;
 
@@ -2421,7 +2442,7 @@ begin
     InitInput(inp);
     inp.kind := LOLY_IN_FD;
     inp.fd := tmpFd;
-    inp.size := tmpSize;
+    inp.size := SizeHint(tmpSize);
     if expectedSize < High(QWord) then
       maxCap := expectedSize + 1
     else
@@ -2502,7 +2523,7 @@ var
   cerr: TlolyError;
   st: cint;
   levelVal, threadsVal, verifyThreads: Integer;
-  levelGiven, threadsGiven, force: Boolean;
+  levelGiven, threadsGiven, force, internal: Boolean;
 begin
   ValidateLegacyOutput(output);
   if input = '' then
@@ -2547,7 +2568,7 @@ begin
     InitInput(inp);
     inp.kind := LOLY_IN_FD;
     inp.fd := inFd;
-    inp.size := inSize;
+    inp.size := SizeHint(inSize);
     FillCompatEncOptions(cfg, levelVal, levelGiven, threadsGiven, threadsVal, encOpts);
     InitStats(stats);
     InitError(cerr);
@@ -2555,12 +2576,13 @@ begin
     if st <> LOLY_OK then
     begin
       errMsg := CompatCErrorText(cerr, st, sinkState.ErrMsg);
-      if st = LOLY_ERR_INTERNAL then
+      internal := (st = LOLY_ERR_INTERNAL) and not IsOutOfMemory(errMsg);
+      if internal then
         errMsg := 'internal error: ' + errMsg;
       AtomicAbort(a);
       if StopRequested then
         HaltIfStopped;
-      Exit(FailCompatFile(input, errMsg, opts.Quiet, st = LOLY_ERR_INTERNAL));
+      Exit(FailCompatFile(input, errMsg, opts.Quiet, internal));
     end;
     if StopRequested then
     begin
@@ -2620,7 +2642,7 @@ var
   cerr: TlolyError;
   st: cint;
   threadsVal: Integer;
-  force: Boolean;
+  force, internal: Boolean;
 begin
   ValidateLegacyOutput(output);
   if input = '' then
@@ -2647,7 +2669,7 @@ begin
     InitInput(inp);
     inp.kind := LOLY_IN_FD;
     inp.fd := inFd;
-    inp.size := inSize;
+    inp.size := SizeHint(inSize);
     FillCompatDecOptions(maxOut, threadsVal, decOpts);
     InitStats(stats);
     InitError(cerr);
@@ -2655,12 +2677,13 @@ begin
     if st <> LOLY_OK then
     begin
       errMsg := CompatCErrorText(cerr, st, sinkState.ErrMsg);
-      if st = LOLY_ERR_INTERNAL then
+      internal := (st = LOLY_ERR_INTERNAL) and not IsOutOfMemory(errMsg);
+      if internal then
         errMsg := 'internal error: ' + errMsg;
       AtomicAbort(a);
       if StopRequested then
         HaltIfStopped;
-      Exit(FailCompatFile(input, errMsg, opts.Quiet, st = LOLY_ERR_INTERNAL));
+      Exit(FailCompatFile(input, errMsg, opts.Quiet, internal));
     end;
     if StopRequested then
     begin

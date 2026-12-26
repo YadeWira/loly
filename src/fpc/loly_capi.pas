@@ -182,6 +182,14 @@ function ErrorMessageOf(const e: TlolyError): string;
 function StatusText(st: cint): string;
 function StatusExitCode(st: cint): Integer;
 
+{ True when an error message reports a failed allocation: the machine (or a
+  32-bit address space) is too small, which is not a bug. }
+function IsOutOfMemory(const msg: string): Boolean;
+
+{ The optional size hint of a file or descriptor input: 0 (unknown) when a
+  32-bit size_t cannot hold the size. }
+function SizeHint(size: QWord): csize_t;
+
 procedure InitInput(var inp: TlolyInput);
 procedure InitSink(var s: TlolySink);
 procedure InitStats(var s: TlolyCodecStats);
@@ -221,6 +229,19 @@ begin
   else
     Result := 'unknown status ' + IntToStr(st);
   end;
+end;
+
+function SizeHint(size: QWord): csize_t;
+begin
+  if size > QWord(High(csize_t)) then
+    Result := 0
+  else
+    Result := csize_t(size);
+end;
+
+function IsOutOfMemory(const msg: string): Boolean;
+begin
+  Result := Pos('out of memory', msg) > 0;
 end;
 
 function StatusExitCode(st: cint): Integer;

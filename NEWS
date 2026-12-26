@@ -9,6 +9,19 @@ Unreleased
   from it, unused ones are gone, and what is left as literal values is the
   format parameters with no formula, taken from the original.  Streams and
   decoding do not change.
+* Fixed: a cut `.lly`/lolz stream that ends at a record boundary and is padded
+  with zeros was reported OK with data missing: every stream must now reach
+  the end mark of its header stream (lolz and older loly write it).  With
+  `--lmode=1` (mtt1) a missing terminator or a file with no block is now an
+  error, but a cut after a whole block followed by zeros still cannot be told
+  from the end: the format has no such mark.  `.llyc` archives were not
+  affected.
+* Fixed (32-bit builds): a segmentation fault instead of an error when memory
+  ran out while extracting a filtered entry with several threads, and
+  "ERangeError" for inputs of 4 GiB or more.  Running out of memory is now
+  reported as such (exit 1), not as an internal error.
+* Fixed (library): `loly_encode` needed more than 1 MiB of the caller's stack
+  and crashed on threads with less.  It now runs with 384 KiB.
 
 0.9.1 (2026-12-25) — folder archiving no longer drops files
 -----------------------------------------------------------

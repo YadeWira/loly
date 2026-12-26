@@ -343,14 +343,17 @@ begin
     Exit;
   end;
   if (progress <> nil) and ProgressEnabled then
-    UpdateProgress(progress);
+    try
+      UpdateProgress(progress);
+    except
+      { only the progress display is lost }
+    end;
 end;
 
-function SinkWriteCb(user_data: Pointer; data: PByte; len: csize_t): cint; cdecl;
+function WriteToSink(st: PSinkState; data: PByte; len: csize_t): cint;
 const
   MEM_SINK_FIRST = 1 shl 20;
 var
-  st: PSinkState;
   tmpBuf: array[0..4095] of Byte;
   done, chunk, got: csize_t;
   k: Integer;
@@ -358,7 +361,6 @@ var
   errMsg: string;
   off: SizeInt;
 begin
-  st := PSinkState(user_data);
   if StopRequested then
   begin
     st^.ErrMsg := 'interrupted';
@@ -501,6 +503,29 @@ begin
       end;
   else
     Result := cint(LOLY_ERR_INTERNAL);
+  end;
+end;
+
+{ The codec calls this through C frames, possibly with worker threads running:
+  an exception must not unwind through them. }
+function SinkWriteCb(user_data: Pointer; data: PByte; len: csize_t): cint; cdecl;
+var
+  st: PSinkState;
+begin
+  st := PSinkState(user_data);
+  try
+    Result := WriteToSink(st, data, len);
+  except
+    on E: EOutOfMemory do
+    begin
+      st^.ErrMsg := 'out of memory';
+      Result := cint(LOLY_ERR_FILE);
+    end;
+    on E: Exception do
+    begin
+      st^.ErrMsg := 'internal error: ' + E.ClassName + ': ' + E.Message;
+      Result := cint(LOLY_ERR_INTERNAL);
+    end;
   end;
 end;
 
@@ -717,7 +742,7 @@ end;
 
 procedure SetCodecFailure(var res: TFileResult; st: cint; const msg: string);
 begin
-  if st = LOLY_ERR_INTERNAL then
+  if (st = LOLY_ERR_INTERNAL) and not IsOutOfMemory(msg) then
   begin
     res.Bug := True;
     res.ErrorMsg := 'internal error: ' + msg;
@@ -1058,7 +1083,7 @@ begin
     InitInput(inp);
     inp.kind := LOLY_IN_FD;
     inp.fd := tmpFd;
-    inp.size := tmpSize;
+    inp.size := SizeHint(tmpSize);
     if expectedSize < High(QWord) then
       maxCap := expectedSize + 1
     else
@@ -1447,7 +1472,10 @@ begin
   InitError(cerr);
   stC := loly_decode(@inp, @sink, @decOpts, @stats, @cerr);
   outCount := st.OutCount;
-  SetLength(st.MemOut, SizeInt(outCount));
+  if stC = LOLY_OK then
+    SetLength(st.MemOut, SizeInt(outCount))
+  else
+    st.MemOut := '';
   decoded := st.MemOut;
   st.MemOut := '';
   if stC = LOLY_OK then
@@ -3258,7 +3286,7 @@ var
       begin
         inp.kind := LOLY_IN_FD;
         inp.fd := fd;
-        inp.size := size;
+        inp.size := SizeHint(size);
       end
       else
       begin
@@ -3524,7 +3552,7 @@ var
       begin
         inp.kind := LOLY_IN_FD;
         inp.fd := fd;
-        inp.size := raw;
+        inp.size := SizeHint(raw);
         ProgressRange(0.02, 1.0);
       end
       else
@@ -5341,7 +5369,7 @@ begin
       InitInput(inp);
       inp.kind := LOLY_IN_FD;
       inp.fd := inFd;
-      inp.size := inSize;
+      inp.size := SizeHint(inSize);
       FillEncOptions(opts, encOpts);
       InitStats(stats);
       InitError(cerr);
@@ -5382,7 +5410,7 @@ begin
         InitInput(inp);
         inp.kind := LOLY_IN_FD;
         inp.fd := inFd;
-        inp.size := inSize;
+        inp.size := SizeHint(inSize);
         FillEncOptions(opts, encOpts);
         InitStats(stats);
         InitError(cerr);
@@ -5461,7 +5489,7 @@ begin
     InitInput(inp);
     inp.kind := LOLY_IN_FD;
     inp.fd := inFd;
-    inp.size := inSize;
+    inp.size := SizeHint(inSize);
     FillEncOptions(opts, encOpts);
     InitStats(stats);
     InitError(cerr);
@@ -5648,7 +5676,7 @@ begin
     InitInput(inp);
     inp.kind := LOLY_IN_FD;
     inp.fd := inFd;
-    inp.size := inSize;
+    inp.size := SizeHint(inSize);
     InitStats(stats);
     InitError(cerr);
     { The original size of a raw stream is unknown: the codec enforces the
@@ -5787,7 +5815,7 @@ begin
     InitInput(inp);
     inp.kind := LOLY_IN_FD;
     inp.fd := inFd;
-    inp.size := inSize;
+    inp.size := SizeHint(inSize);
     FillDecOptions(opts.Threads, True, opts.MaxOutput, decOpts);
     InitStats(stats);
     InitError(cerr);
@@ -5849,7 +5877,7 @@ begin
     InitInput(inp);
     inp.kind := LOLY_IN_FD;
     inp.fd := inFd;
-    inp.size := inSize;
+    inp.size := SizeHint(inSize);
     InitStreamInfo(info);
     InitError(cerr);
     t0 := MonoUs;
@@ -5926,7 +5954,7 @@ begin
       InitInput(inp);
       inp.kind := LOLY_IN_FD;
       inp.fd := inFd;
-      inp.size := inSize;
+      inp.size := SizeHint(inSize);
       FillEncOptions(opts, encOpts);
       InitStats(stats);
       InitError(cerr);
@@ -5962,7 +5990,7 @@ begin
         InitInput(inp);
         inp.kind := LOLY_IN_FD;
         inp.fd := tmpFd;
-        inp.size := tmpSize;
+        inp.size := SizeHint(tmpSize);
         FillDecOptions(opts.Threads, False, 0, decOpts);
         InitStats(stats);
         InitError(cerr);
@@ -6466,8 +6494,12 @@ begin
     Result := ' (free some space, or write elsewhere with -o or --output-dir)'
   else if Pos('output directory does not exist', msg) > 0 then
     Result := ' (create it first)'
-  else if (cmd in [cmdAdd, cmdBench]) and (Pos('out of memory', msg) > 0) then
+  else if (SizeOf(Pointer) < 8) and IsOutOfMemory(msg) then
+    Result := ' (this is the 32-bit build, limited to a few GiB: use the 64-bit one)'
+  else if (cmd in [cmdAdd, cmdBench]) and IsOutOfMemory(msg) then
     Result := ' (try a smaller --dict or fewer --threads)'
+  else if IsOutOfMemory(msg) then
+    Result := ' (not enough free memory on this system)'
   else if cmd in [cmdExtract, cmdTest, cmdInfo, cmdList] then
   begin
     if Pos('invalid stream header', msg) > 0 then
@@ -6959,8 +6991,7 @@ begin
     on E: EOutOfMemory do
     begin
       res.Ok := False;
-      res.ErrorMsg := 'out of memory (the input needs or declares more than ' +
-        'this system can provide)';
+      res.ErrorMsg := 'out of memory';
     end;
     on E: Exception do
     begin

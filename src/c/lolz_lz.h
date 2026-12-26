@@ -64,6 +64,7 @@ typedef struct lolz_dec_state {
     uint32_t sh_bll;
     uint32_t sh_blo;
     uint32_t sh_blr;
+    int ended;                /* the H stream's end mark was read */
     lolz_ctx *ctx;
 } lolz_dec_state;
 
@@ -74,6 +75,9 @@ int lolz_state_start_hdr(lolz_dec_state *st, const uint8_t *h, size_t hlen,
                          lolz_ctx *c);
 int lolz_state_init_ldmf(lolz_dec_state *st, const uint8_t *blob, size_t len,
                          lolz_ctx *c);
+/* The data records are over: fail unless this stream reached the end mark
+   that closes its header stream.  Returns 0 after lolz_fail. */
+int lolz_state_check_end(lolz_dec_state *st, lolz_ctx *c);
 int lolz_decode_block(lolz_dec_state *st, const uint8_t *record,
                       size_t record_len, uint64_t block_size, lolz_ctx *c);
 
