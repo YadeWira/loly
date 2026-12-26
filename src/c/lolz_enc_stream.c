@@ -1819,7 +1819,9 @@ void lolz_enc_src_free(lolz_enc_src *src)
 {
     int t;
     if (src->paged) {
-        (void)lolz_input_file_close(&src->file, 0);
+        if (src->spool == NULL) {
+            lolz_enc_src_close_file(src);
+        }
         src->paged = 0;
     }
     free(src->sums);

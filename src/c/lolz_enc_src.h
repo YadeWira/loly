@@ -52,6 +52,9 @@ typedef struct lolz_enc_view {
 int lolz_enc_src_page(lolz_enc_src *src, const lolz_input_file *file,
                       lolz_ctx *c);
 
+/* Done with a paged file: close it, or leave a descriptor at the input's end. */
+void lolz_enc_src_close_file(lolz_enc_src *src);
+
 /*
  * Take in an input of unknown length (a pipe, a FILE*).  Below min bytes, or
  * when no temporary can be created, it comes back in *buf (malloc'd) with

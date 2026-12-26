@@ -233,6 +233,19 @@ int lolz_enc_src_page(lolz_enc_src *src, const lolz_input_file *file,
     return 1;
 }
 
+void lolz_enc_src_close_file(lolz_enc_src *src)
+{
+#ifdef _WIN32
+    /* A positional read moves the file pointer there; leave a caller's
+     * descriptor after the input, as reading it whole does. */
+    if (src->file.fp == NULL) {
+        (void)_lseeki64(src->file.fd, src->file.start + (int64_t)src->len,
+                        SEEK_SET);
+    }
+#endif
+    (void)lolz_input_file_close(&src->file, 0);
+}
+
 static int changed(lolz_ctx *c)
 {
     return lolz_fail(c, LOLY_ERR_FILE,
