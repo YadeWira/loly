@@ -1869,8 +1869,12 @@ begin
   Result.Digest := P.Digest;
   Result.MinLen := P.MinLen;
   Result.BlockSize := P.BlockSize;
+  { the parser takes any 32-bit number; the unit stops at High(LongInt),
+    past which neither value makes a difference }
   Result.ChainDepth := P.ChainDepth;
+  if Result.ChainDepth > High(LongInt) then Result.ChainDepth := High(LongInt);
   Result.Stride := P.Stride;
+  if Result.Stride > High(LongInt) then Result.Stride := High(LongInt);
   Result.Threads := P.Threads;
   Result.Seed := P.Seed;
 end;
