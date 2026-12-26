@@ -956,15 +956,23 @@ static void ldmf_ht_free(ldmf_ht *ht)
 }
 
 /*
- * The stream as the match finder reads it: from memory, or through a few
- * pages of the file.  A page overlaps the next one by 16 bytes, so that a key
- * never straddles two, and the least recently used one goes first: the two
- * pointers of a comparison stay valid.
+ * The stream as the match finder reads it: from memory, or through a cache of
+ * file pages.  A miss costs one checked read of a page, so pages are small.
+ * The cache is set associative and drops the least recently used page of a
+ * set: the two pointers of a comparison stay valid.  A key that straddles two
+ * pages is put together in one of two buffers, used in turn.
  */
-#define LDMF_PAGE_SHIFT 20
+#define LDMF_PAGE_SHIFT 16
 #define LDMF_PAGE ((size_t)1u << LDMF_PAGE_SHIFT)
-#define LDMF_PAGES 24
-#define LDMF_OVERLAP 16u
+#define LDMF_SETS 128
+#define LDMF_WAYS 4
+#define LDMF_KEY 16u
+
+typedef struct ldmf_slot {
+    uint8_t *page;
+    size_t tag;                  /* page number + 1; 0 empty */
+    uint64_t used;
+} ldmf_slot;
 
 typedef struct ldmf_reader {
     const lolz_enc_view *view;
@@ -972,73 +980,110 @@ typedef struct ldmf_reader {
     size_t len;
     lolz_ctx *ctx;
     int failed;
-    int last;
+    ldmf_slot *slots;            /* LDMF_SETS x LDMF_WAYS; NULL in memory */
     uint64_t clock;
-    uint8_t *page[LDMF_PAGES];
-    size_t tag[LDMF_PAGES];      /* page number + 1; 0 empty */
-    uint64_t used[LDMF_PAGES];
-    uint8_t none[LDMF_OVERLAP];  /* handed out after a failure */
+    unsigned turn;
+    uint8_t edge[2][LDMF_KEY];
+    uint8_t none[LDMF_KEY];      /* handed out after a failure */
 } ldmf_reader;
 
-static void ldmf_reader_init(ldmf_reader *r, const lolz_enc_view *view,
-                             lolz_ctx *ctx)
+static int ldmf_reader_init(ldmf_reader *r, const lolz_enc_view *view,
+                            lolz_ctx *ctx)
 {
     memset(r, 0, sizeof(*r));
     r->view = view;
     r->mem = view->mem;
     r->len = view->len;
     r->ctx = ctx;
+    if (r->mem == NULL) {
+        r->slots = (ldmf_slot *)calloc((size_t)LDMF_SETS * LDMF_WAYS,
+                                       sizeof(*r->slots));
+        if (r->slots == NULL) {
+            return lolz_fail(ctx, LOLY_ERR_INTERNAL, "out of memory");
+        }
+    }
+    return 1;
 }
 
 static void ldmf_reader_free(ldmf_reader *r)
 {
-    int i;
-    for (i = 0; i < LDMF_PAGES; i++) {
-        free(r->page[i]);
+    size_t i;
+    if (r->slots != NULL) {
+        for (i = 0u; i < (size_t)LDMF_SETS * LDMF_WAYS; i++) {
+            free(r->slots[i].page);
+        }
+        free(r->slots);
     }
 }
 
-static const uint8_t *ldmf_load(ldmf_reader *r, size_t pos, size_t *span)
+/* The page holding pos, or NULL after a failure. */
+static const uint8_t *ldmf_page(ldmf_reader *r, size_t pos)
 {
     size_t num = pos >> LDMF_PAGE_SHIFT;
     size_t first = num << LDMF_PAGE_SHIFT;
     size_t plen = r->len - first;
+    ldmf_slot *set = r->slots + (num % LDMF_SETS) * LDMF_WAYS;
+    ldmf_slot *s = set;
     int i;
-    int slot = 0;
-    if (plen > LDMF_PAGE + LDMF_OVERLAP) {
-        plen = LDMF_PAGE + LDMF_OVERLAP;
-    }
-    for (i = 0; i < LDMF_PAGES; i++) {
-        if (r->tag[i] == num + 1u) {
-            break;
+    for (i = 0; i < LDMF_WAYS; i++) {
+        if (set[i].tag == num + 1u) {
+            set[i].used = ++r->clock;
+            return set[i].page;
         }
-        if (r->used[i] < r->used[slot]) {
-            slot = i;
+        if (set[i].used < s->used) {
+            s = &set[i];
         }
     }
-    if (i < LDMF_PAGES) {
-        slot = i;
-    } else {
-        if (r->page[slot] == NULL) {
-            r->page[slot] = (uint8_t *)malloc(LDMF_PAGE + LDMF_OVERLAP);
-            if (r->page[slot] == NULL) {
-                (void)lolz_fail(r->ctx, LOLY_ERR_INTERNAL, "out of memory");
-            }
-        }
-        r->tag[slot] = 0u;
-        if (r->failed || r->page[slot] == NULL ||
-            !lolz_enc_view_read(r->view, (uint64_t)first, r->page[slot], plen,
-                                r->ctx)) {
+    if (plen > LDMF_PAGE) {
+        plen = LDMF_PAGE;
+    }
+    if (r->failed) {
+        return NULL;
+    }
+    if (s->page == NULL) {
+        s->page = (uint8_t *)malloc(LDMF_PAGE);
+        if (s->page == NULL) {
+            (void)lolz_fail(r->ctx, LOLY_ERR_INTERNAL, "out of memory");
             r->failed = 1;
-            *span = 1u;
-            return r->none;
+            return NULL;
         }
-        r->tag[slot] = num + 1u;
     }
-    r->last = slot;
-    r->used[slot] = ++r->clock;
-    *span = plen - (pos - first);
-    return r->page[slot] + (pos - first);
+    s->tag = 0u;
+    if (!lolz_enc_view_read(r->view, (uint64_t)first, s->page, plen,
+                            r->ctx)) {
+        r->failed = 1;
+        return NULL;
+    }
+    s->tag = num + 1u;
+    s->used = ++r->clock;
+    return s->page;
+}
+
+static const uint8_t *ldmf_load(ldmf_reader *r, size_t pos, size_t *span)
+{
+    size_t in = pos & (LDMF_PAGE - 1u);
+    size_t here = LDMF_PAGE - in;
+    size_t left = r->len - pos;
+    const uint8_t *p = ldmf_page(r, pos);
+    if (p != NULL && (here >= LDMF_KEY || here >= left)) {
+        *span = (here < left) ? here : left;
+        return p + in;
+    }
+    if (p != NULL) {
+        uint8_t *e = r->edge[r->turn++ & 1u];
+        size_t more = ((left < LDMF_KEY) ? left : LDMF_KEY) - here;
+        const uint8_t *q;
+        memset(e, 0, LDMF_KEY);
+        memcpy(e, p + in, here);
+        q = ldmf_page(r, pos + here);
+        if (q != NULL) {
+            memcpy(e + here, q, more);
+            *span = here + more;
+            return e;
+        }
+    }
+    *span = 1u;
+    return r->none;
 }
 
 /* Bytes from pos; *span of them are contiguous (at least 16, or up to the
@@ -1250,7 +1295,10 @@ int lolz_enc_ldmf_find_matches(const lolz_enc_view *view,
     if (!ldmf_ht_init(&ht, cap)) {
         return lolz_fail(ctx, LOLY_ERR_INTERNAL, "out of memory");
     }
-    ldmf_reader_init(&rd, view, ctx);
+    if (!ldmf_reader_init(&rd, view, ctx)) {
+        ldmf_ht_free(&ht);
+        return 0;
+    }
 
     {
         size_t mask = step - 1u;
