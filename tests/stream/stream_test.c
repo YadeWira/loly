@@ -27,6 +27,7 @@ typedef struct watch {
     long calls;
     long cancel_at;      /* -1: never */
     int truncate_fd;     /* -1: none; cut short at the first encode call */
+    int poke_fd;         /* -1: none; one byte near the end rewritten then */
 } watch;
 
 static loly_status_t take(void *user, const loly_u8 *data, size_t len)
@@ -55,6 +56,12 @@ static int progress(void *user, const loly_codec_progress_t *p)
             return 1;
         }
         w->truncate_fd = -1;
+    }
+    if (w->poke_fd >= 0 && p->stage == LOLY_STAGE_ENCODE) {
+        if (pwrite(w->poke_fd, "x", 1u, (off_t)(BIG - 100u)) != 1) {
+            return 1;
+        }
+        w->poke_fd = -1;
     }
     return w->cancel_at >= 0 && w->calls >= w->cancel_at;
 }
@@ -118,7 +125,7 @@ static void cancel_blocks(void)
     in.data = data;
     in.size = len;
     for (at = 2; at <= 20; at += 3) {
-        watch w = { 0, at, -1 };
+        watch w = { 0, at, -1, -1 };
         loly_status_t r = encode(&in, 8, 1, &w, &out, &err);
         check(r == LOLY_ERR_CANCELLED, "cancel: status", err.message);
         check(strcmp(err.message, "cancelled by progress callback") == 0,
@@ -139,7 +146,7 @@ static void large_file(void)
     out_buf from_mem = { NULL, 0u, 0u };
     loly_input_t in;
     loly_error_t err;
-    watch w = { 0, -1, -1 };
+    watch w = { 0, -1, -1, -1 };
     loly_status_t r;
     size_t i;
     int fd;
@@ -183,6 +190,11 @@ static void large_file(void)
     in.struct_size = (loly_u32)sizeof(in);
     in.kind = LOLY_IN_FD;
     in.fd = fd;
+    check(lseek(fd, 0, SEEK_SET) == 0, "large: rewind", path);
+    w.poke_fd = fd;
+    r = encode(&in, 1, 0, &w, &from_fd, &err);
+    check(r == LOLY_ERR_FILE, "large: rewritten while read", err.message);
+
     check(lseek(fd, 0, SEEK_SET) == 0, "large: rewind", path);
     w.truncate_fd = fd;
     r = encode(&in, 1, 0, &w, &from_fd, &err);

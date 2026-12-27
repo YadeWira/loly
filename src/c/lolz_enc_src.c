@@ -4,7 +4,6 @@
 #endif
 /* lolz_enc_src.c -- positional, checked reads of the encoder's input. */
 #include "lolz_enc_src.h"
-#include "lolz_sha256.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -145,7 +144,6 @@ int lolz_enc_src_spool(const loly_input_t *in, uint64_t min, uint8_t **buf,
 
 /* The file is checked in pieces of this size. */
 #define SRC_PIECE ((size_t)64u * 1024u)
-#define SRC_SUM 32u
 
 static int file_pread(const lolz_input_file *f, uint64_t off, uint8_t *dst,
                       size_t len)
@@ -179,23 +177,44 @@ static int file_pread(const lolz_input_file *f, uint64_t off, uint8_t *dst,
     return 1;
 }
 
-/* Digest of one piece.  Its length follows from its place in the file, so
- * zero padding is unambiguous. */
-static void piece_sum(const uint8_t *p, size_t len, uint8_t sum[SRC_SUM])
+#define SUM_MUL1 0x9E3779B185EBCA87ULL
+#define SUM_MUL2 0xC2B2AE3D4F4EB4FULL
+
+static inline uint64_t sum_round(uint64_t h, uint64_t w)
 {
-    uint32_t state[8] = {
-        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
-        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
-    };
-    size_t whole = len / 64u;
-    lolz_sha256_blocks(state, p, (uint64_t)whole);
-    if (len % 64u != 0u) {
-        uint8_t last[64];
-        memset(last, 0, sizeof(last));
-        memcpy(last, p + whole * 64u, len % 64u);
-        lolz_sha256_blocks(state, last, 1u);
+    h += w * SUM_MUL2;
+    h = (h << 31) | (h >> 33);
+    return h * SUM_MUL1;
+}
+
+/* Checksum of one piece, to notice that the file changed between two reads.
+ * Not cryptographic: it runs on every read of every pass, and whoever can
+ * rewrite the input can as well have given other bytes to begin with.  The
+ * length of a piece follows from its place, so zero padding is unambiguous. */
+static uint64_t piece_sum(const uint8_t *p, size_t len)
+{
+    uint64_t h[4] = { SUM_MUL1, SUM_MUL2, 0u, ~SUM_MUL1 };
+    uint64_t w[4];
+    uint64_t sum = 0u;
+    int i;
+    while (len > 0u) {
+        size_t n = (len < sizeof(w)) ? len : sizeof(w);
+        if (n == sizeof(w)) {
+            memcpy(w, p, sizeof(w));
+        } else {
+            memset(w, 0, sizeof(w));
+            memcpy(w, p, n);
+        }
+        for (i = 0; i < 4; i++) {
+            h[i] = sum_round(h[i], w[i]);
+        }
+        p += n;
+        len -= n;
     }
-    memcpy(sum, state, SRC_SUM);
+    for (i = 0; i < 4; i++) {
+        sum = sum_round(sum, h[i]);
+    }
+    return sum;
 }
 
 int lolz_enc_src_page(lolz_enc_src *src, const lolz_input_file *file,
@@ -204,7 +223,7 @@ int lolz_enc_src_page(lolz_enc_src *src, const lolz_input_file *file,
     lolz_input_file f = *file;
     size_t npieces = file->len / SRC_PIECE + 1u;
     uint8_t *buf = (uint8_t *)malloc(SRC_PIECE);
-    uint8_t *sums = (uint8_t *)malloc(npieces * SRC_SUM);
+    uint64_t *sums = (uint64_t *)malloc(npieces * sizeof(*sums));
     size_t left = file->len;
     size_t i = 0u;
 
@@ -222,7 +241,7 @@ int lolz_enc_src_page(lolz_enc_src *src, const lolz_input_file *file,
             free(sums);
             return 0;
         }
-        piece_sum(buf, n, sums + i * SRC_SUM);
+        sums[i] = piece_sum(buf, n);
         left -= n;
         i++;
     }
@@ -258,7 +277,6 @@ static int paged_read(const lolz_enc_src *src, uint64_t off, uint8_t *dst,
                       size_t len, lolz_ctx *c)
 {
     uint8_t *tmp = NULL;
-    uint8_t sum[SRC_SUM];
     if (src->spool != NULL) { /* our own private copy: nothing to check */
         return lolz_tmp_read(src->spool, off, dst, len) ? 1 : changed(c);
     }
@@ -283,8 +301,7 @@ static int paged_read(const lolz_enc_src *src, uint64_t off, uint8_t *dst,
             free(tmp);
             return changed(c);
         }
-        piece_sum(p, plen, sum);
-        if (memcmp(sum, src->sums + (size_t)idx * SRC_SUM, SRC_SUM) != 0) {
+        if (piece_sum(p, plen) != src->sums[(size_t)idx]) {
             free(tmp);
             return changed(c);
         }

@@ -27,7 +27,7 @@ typedef struct lolz_enc_src {
     uint8_t *stream[LOLZ_ENC_MAX_STREAMS];
     int paged;
     lolz_input_file file; /* paged: owned, closed by lolz_enc_src_free */
-    uint8_t *sums;        /* paged: SHA-256 state of each piece of the file */
+    uint64_t *sums;       /* paged: checksum of each piece of the file */
     lolz_tmp *spool;      /* paged, instead of file: owned copy of a pipe */
     /* How mtt0 deals the input out to its streams. */
     uint64_t block_target;
