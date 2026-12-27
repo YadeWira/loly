@@ -1,4 +1,4 @@
-/* lolz_framing.h -- 9-byte settings header parsing for lolz v22c4b. */
+/* lolz_framing.h -- the fields of the 9-byte settings header. */
 #ifndef LOLZ_FRAMING_H
 #define LOLZ_FRAMING_H
 
@@ -28,9 +28,5 @@ typedef struct lolz_params {
     int ldmf;
     int gm;
 } lolz_params;
-
-void lolz_parse_settings(const uint8_t hdr9[9], lolz_params *p);
-int lolz_settings_validate(const lolz_params *p, char *msg);
-uint64_t lolz_block_size(const lolz_params *p);
 
 #endif /* LOLZ_FRAMING_H */

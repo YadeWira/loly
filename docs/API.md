@@ -259,19 +259,21 @@ Options (`loly_dec_options_t`): `struct_size`, `flags` (`LOLY_DEC_F_NONE` or
 the decoder), `progress`/`progress_user`, `threads` (0 = auto: one per CPU;
 1 = decode on the calling thread alone; see below), `reserved[3]` (must be 0).
 
-A file with several streams (`mtt0`, `info.threads` of 2 or more) is decoded on
-one worker thread per stream, at most `threads` of them (and at most one per
-CPU) running at a time. `sink->write`, `progress` and `read_fn` still run only
-on the calling thread, output order is unchanged, and status and message are
-those of `threads = 1`; after a failure the amount already delivered to the
-sink (and `stats.output_bytes`) may differ. The serial path is used for one
-stream, `mtt1`, one CPU, when the workers cannot be set up, or (POSIX) under a
-finite `RLIMIT_AS` or `RLIMIT_DATA` with less room left than the worst case:
-per stream its dictionary plus 192 MiB, and the buffers. Extra memory:
-output buffers of at most one block per stream and RAM/8 or 512 MiB in total
-(256 or 32 MiB on 32-bit), and with `loly_decode_stream` up to 1/8 of that in
-records read ahead, plus one record. Workers use 1 MiB stacks and block all
-signals. Build with `-DLOLY_NO_THREADS` (on `lolz_dec_mt.c`) to remove them.
+Decoding is done by the core in `src/c/dec/`. With `threads` other than 1 it
+decodes side by side the streams of a file with several streams (`mtt0`, at
+most one thread per stream) or the independent blocks of an `mtt1` file (at
+most 64 threads, 16 on 32-bit), never more than one per CPU. `sink->write`,
+`progress` and `read_fn` run only on the calling thread, one call at a time,
+and output, status and message do not depend on `threads`.
+
+Threads are used only if they cannot make the call fail: with a limited address
+space (32-bit, or `RLIMIT_AS`/`RLIMIT_DATA`) room for them is probed first, and
+if it is not there, fewer or none are started; a file with far copies
+(`info.ldmf`) then uses one thread. Records read ahead, output not yet written
+and the states of `mtt1` jobs stay within 512 MiB (128 MiB on 32-bit). The
+dictionary of a stream is allocated as output is produced, so a small output
+does not cost the declared size. Workers use 512 KiB stacks and, on POSIX,
+block all signals except the fault ones.
 
 Contract: validates arguments (`LOLY_ERR_USAGE`); checks `max_output` both
 against stream-declared sizes and cumulatively against bytes actually
@@ -454,8 +456,9 @@ honours cancellation.
   user data across concurrent calls without your own locking (the library
   does not lock caller structs).
 - Internally the encoder and the decoder can spawn worker threads according to
-  `options->threads`/effective stream count (capped at 16 by the header `mt`
-  field); `lolz_port.h` maps this to POSIX pthreads or Win32 threads. Pass
+  `options->threads` (the encoder at most 16, the header `mt` field; for the
+  decoder see [`loly_decode`](#loly_decode)), on POSIX pthreads or Win32
+  threads. Pass
   `threads = 1` to keep a call on the calling thread. On a libc older than
   glibc 2.34 link with `-lpthread`, for the decoder-only archive too.
 - Callbacks may be invoked from those encoder workers (serialized through an
@@ -559,7 +562,8 @@ end;
 ```
 
 - Compile `loly_capi.pas` (+ `loly_defs.pas`) with `-Fusrc/fpc`, then link
-  the C codec objects (`build/lib-linux-x64/obj/*.o`, or `build/release/obj/*.o`)
+  the C codec objects (`build/lib-linux-x64/obj/*.o` and `obj/dec/*.o`, or the same under
+  `build/release/`)
   with FPC `-k` options. On Unix include the `cthreads` unit first (as
   `loly.lpr` and `examples/loly_pascal_demo.pas` do); it selects the dynamic
   linker/libc and pthread support required by the encoder workers.
