@@ -1090,9 +1090,29 @@ static const uint8_t *ldmf_load(ldmf_reader *r, size_t pos, size_t *span)
  * end). */
 static inline const uint8_t *ldmf_at(ldmf_reader *r, size_t pos, size_t *span)
 {
+    size_t in;
+    size_t num;
+    size_t here;
+    ldmf_slot *set;
+    int i;
     if (r->mem != NULL) {
         *span = r->len - pos;
         return r->mem + pos;
+    }
+    /* A key inside a cached page, the usual case, needs no call. */
+    in = pos & (LDMF_PAGE - 1u);
+    num = pos >> LDMF_PAGE_SHIFT;
+    set = r->slots + (num % LDMF_SETS) * LDMF_WAYS;
+    here = LDMF_PAGE - in;
+    if (here >= LDMF_KEY) {
+        for (i = 0; i < LDMF_WAYS; i++) {
+            if (set[i].tag == num + 1u) {
+                size_t left = r->len - pos;
+                set[i].used = ++r->clock;
+                *span = (here < left) ? here : left;
+                return set[i].page + in;
+            }
+        }
     }
     return ldmf_load(r, pos, span);
 }
@@ -1113,9 +1133,10 @@ static int ldmf_ht_access(ldmf_ht *ht, ldmf_reader *r, size_t pos,
 {
     size_t n = r->len;
     size_t span;
-    uint64_t h = ldmf_hash16(ldmf_at(r, pos, &span));
-    uint32_t tag = (uint32_t)(h >> 32);
-    size_t idx = (size_t)(h & (uint64_t)ht->mask);
+    uint8_t key[LDMF_KEY];
+    uint64_t h;
+    uint32_t tag;
+    size_t idx;
     uint32_t p1_new = (uint32_t)(pos + 1u);
     size_t probes;
     size_t limit = 256u;
@@ -1123,6 +1144,12 @@ static int ldmf_ht_access(ldmf_ht *ht, ldmf_reader *r, size_t pos,
     if (limit > ht->cap) {
         limit = ht->cap;
     }
+    /* a copy: the lookup of a stored position need not be followed by one of
+     * this position again */
+    memcpy(key, ldmf_at(r, pos, &span), LDMF_KEY);
+    h = ldmf_hash16(key);
+    tag = (uint32_t)(h >> 32);
+    idx = (size_t)(h & (uint64_t)ht->mask);
     for (probes = 0u; probes < limit; probes++) {
         uint64_t s = ht->slots[idx];
         uint32_t p1 = (uint32_t)(s & 0xFFFFFFFFu);
@@ -1136,10 +1163,8 @@ static int ldmf_ht_access(ldmf_ht *ht, ldmf_reader *r, size_t pos,
         }
         if (s_tag == tag) {
             size_t stored = (size_t)(p1 - 1u);
-            /* two calls: the reader keeps more than one page */
             if (stored + 16u <= n &&
-                memcmp(ldmf_at(r, stored, &span), ldmf_at(r, pos, &span),
-                       16u) == 0) {
+                memcmp(ldmf_at(r, stored, &span), key, LDMF_KEY) == 0) {
                 if (prev_out != NULL) {
                     *prev_out = stored;
                 }
