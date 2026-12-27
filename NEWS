@@ -1,6 +1,13 @@
 loly NEWS
 =========
 
+0.10.1 (2026-12-26) — cancelled encode
+--------------------------------------
+
+* Fixed: with `--lmode=1` on several threads, a cancelled or failed encode read
+  its error message from freed memory, which could crash a program using the
+  library.  Compressed output is unchanged.
+
 0.10.0 (2026-12-26) — less memory, shared libraries
 ---------------------------------------------------
 

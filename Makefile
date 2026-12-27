@@ -616,12 +616,20 @@ $(TABLES_TEST_BIN): tests/tables/tables_check.c $(C_SRC)/lolz_tables.h $(LIB_ARC
 	@test -d "$(@D)" || mkdir -p "$(@D)"
 	$(CC) -std=c99 -O2 -g $(C_WARN) -Isrc/c $< $(LIB_ARCHIVE) -o $@
 
-check: all examples $(SHARED_CHECK_DEP) $(LIB_ARCHIVE) $(LIB_DEC_ARCHIVE) $(SHA_KAT_BIN) $(MT_TEST_BIN) $(TABLES_TEST_BIN) $(STACK_TEST_BIN)
+# A cancelled encode on several threads must report the cancellation.
+CANCEL_TEST_BIN := $(BUILD)/test-cancel/cancel_test
+
+$(CANCEL_TEST_BIN): tests/cancel/cancel_test.c $(C_SRC)/loly.h $(C_SRC)/loly_dec.h $(LIB_ARCHIVE)
+	@test -d "$(@D)" || mkdir -p "$(@D)"
+	$(CC) -std=c99 -O2 -g $(C_WARN) -Isrc/c $< $(LIB_ARCHIVE) -lpthread -o $@
+
+check: all examples $(SHARED_CHECK_DEP) $(LIB_ARCHIVE) $(LIB_DEC_ARCHIVE) $(SHA_KAT_BIN) $(MT_TEST_BIN) $(TABLES_TEST_BIN) $(STACK_TEST_BIN) $(CANCEL_TEST_BIN)
 	python3 -I tools/gen_price_table.py --check
 	$(TABLES_TEST_BIN)
 	tests/sha256/sha256_smoke.sh $(SHA_KAT_BIN)
 	$(MT_TEST_BIN)
 	$(STACK_TEST_BIN)
+	$(CANCEL_TEST_BIN)
 	tests/cli/cli_smoke.sh
 	tests/cli/container_smoke.sh
 	tests/cli/solid_smoke.sh

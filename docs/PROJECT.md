@@ -57,6 +57,8 @@ Decisions (Wira, 2026-12-20):
   archived is an error.
 - 0.10.0 (2026-12-26): much less memory (compression, extraction, `--osrep`), shared
   libraries (`libloly.so`, `loly.dll`), OSREP 1.3.1; output unchanged.
+- 0.10.1 (2026-12-26): a cancelled or failed `--lmode=1` multithread encode no longer reads
+  freed memory.
 - Future ideas/backlog (after 0.8.0): see `docs/ROADMAP.md` (encoder/decoder tuning, CLS Windows/VM matrix, verification follow-ups, optional
   non-v22c4b extensions).
 - File extension policy (Wira, 2026-12-21): loly's default compressed-output extension

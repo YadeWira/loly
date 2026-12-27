@@ -2382,11 +2382,11 @@ static int encode_mtt1(const uint8_t *input, size_t len,
                 const char *em = (wa[pick].wctx.failed &&
                                   wa[pick].wctx.err[0] != '\0') ?
                                      wa[pick].wctx.err : "encode failed";
+                lolz_fail(c, st, "%s", em); /* em points into wa */
                 lolz_mutex_destroy(&common.next_lock);
                 enc_shared_ctl_destroy(&common.ctl);
                 free(wa);
                 free(pth);
-                lolz_fail(c, st, "%s", em);
                 goto done;
             }
         }
