@@ -256,13 +256,15 @@ loly_status_t loly_decode(const loly_input_t *input,
 Options (`loly_dec_options_t`): `struct_size`, `flags` (`LOLY_DEC_F_NONE` or
 `LOLY_DEC_F_TEST_ONLY`), `max_output` (hard cap in bytes, 0 = unlimited),
 `block_size_hint` (0 = take from stream header; currently reserved/ignored by
-the decoder), `progress`/`progress_user`, `threads` (0 = auto: one per CPU;
-1 = decode on the calling thread alone; see below), `reserved[3]` (must be 0).
+the decoder), `progress`/`progress_user`, `threads` (0 = auto: one per CPU,
+at most 4 for the independent blocks of an `mtt1` file; 1 = decode on the calling thread alone; see below), `reserved[3]` (must be 0).
 
 Decoding is done by the core in `src/c/dec/`. With `threads` other than 1 it
 decodes side by side the streams of a file with several streams (`mtt0`, at
 most one thread per stream) or the independent blocks of an `mtt1` file (at
-most 64 threads, 16 on 32-bit), never more than one per CPU. `sink->write`,
+most 64 threads, 16 on 32-bit), never more than one per CPU. Each `mtt1`
+thread holds a whole block, so with `threads = 0` there are at most 4, and
+for a buffer input no more than it has blocks. `sink->write`,
 `progress` and `read_fn` run only on the calling thread, one call at a time,
 and output, status and message do not depend on `threads`.
 

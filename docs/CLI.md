@@ -630,7 +630,8 @@ A stream made with several threads holds that many independent streams
 
 - `--threads=N` lets at most `N` of them decode at the same time, never more
   than one per CPU; the calling thread also works (it reads, writes and hashes).
-  Without `--threads`, or with 0: one per CPU.
+  Without `--threads`, or with 0: one per CPU, and at most 4 for `--lmode=1`
+  streams, whose threads each hold a whole block (give `--threads` for more).
 - `--threads=1` decodes on the calling thread alone, as 0.8.2 and older did.
 - Files with two or more streams gain (at most 16), and so do `--lmode=1`
   streams of several blocks. One-stream files do not: levels 4-5 without

@@ -431,7 +431,8 @@ static void test_stream(const char *name, const uint8_t *data, size_t n,
         same(&ref, &got, "full", (long)counts[i]);
         if (jobs < 0) {
             /* independent blocks: their number is not known in advance */
-            CHECK(threads_made <= threads_for(counts[i], 1 << 20) &&
+            CHECK(threads_made <= threads_for(counts[i] ? counts[i] : 4u,
+                                              1 << 20) &&
                       (threads_made > 0 ||
                        threads_for(counts[i], 1 << 20) == 0),
                   "%s: threads=%u made %d threads", name, counts[i],
@@ -520,6 +521,44 @@ static void test_stream(const char *name, const uint8_t *data, size_t n,
     }
 
     free(ref.out.p);
+    free(got.out.p);
+}
+
+/* Independent blocks with automatic threads: at most 4, and from a buffer no
+   more than there are blocks; an explicit count is kept. */
+static void test_block_threads(const uint8_t *data)
+{
+    static const struct {
+        unsigned blocks, threads;
+        int use_stream;
+        int want; /* threads the decoder may use */
+    } cases[] = { { 9u, 0u, 0, 4 }, { 9u, 0u, 1, 4 }, { 2u, 0u, 0, 2 },
+                  { 1u, 0u, 0, 1 }, { 9u, 8u, 0, 8 }, { 9u, 8u, 1, 8 },
+                  { 2u, 6u, 0, 6 } };
+    const size_t block = (size_t)2u << 20;
+    int cpus = (int)sysconf(_SC_NPROCESSORS_ONLN);
+    run_res got;
+    size_t i;
+    memset(&got, 0, sizeof(got));
+    fprintf(stderr, "  threads for independent blocks\n");
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        size_t n = (size_t)cases[i].blocks * block;
+        int want = cases[i].want < cpus ? cases[i].want : cpus;
+        run_opts o = opts_for(cases[i].threads);
+        buf z;
+        memset(&z, 0, sizeof(z));
+        encode(data, n, 1, 1, 1, 0u, 0, &z);
+        o.use_stream = cases[i].use_stream;
+        decode(z.p, z.n, &o, &got);
+        CHECK(got.st == LOLY_OK && got.out.n == n &&
+                  memcmp(got.out.p, data, n) == 0,
+              "blocks %zu: %s", i, got.msg);
+        CHECK(threads_made == (want > 1 ? want : 0),
+              "%u blocks, threads=%u: made %d threads, want %d",
+              cases[i].blocks, cases[i].threads, threads_made,
+              want > 1 ? want : 0);
+        free(z.p);
+    }
     free(got.out.p);
 }
 
@@ -717,6 +756,8 @@ int main(void)
     test_stream("1 stream", data, (size_t)5u << 20, &z1, 1, 0);
     encode(data, (size_t)5u << 20, 1, 4, 1, 0u, 0, &zm);
     test_stream("independent blocks", data, (size_t)5u << 20, &zm, -1, 0);
+
+    test_block_threads(data);
 
     free(data);
     free(z4.p);

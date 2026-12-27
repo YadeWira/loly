@@ -28,6 +28,10 @@
 #define MSG_READ "failed to read input"
 #define MSG_SHORT "stream too short"
 
+/* Threads for independent blocks when the caller leaves the choice (0): each
+   one holds a whole block, so more of them mostly cost memory. */
+#define AUTO_BLOCK_THREADS 4u
+
 /* ------------------------------------------------------------------------- */
 /* Platform                                                                  */
 /* ------------------------------------------------------------------------- */
@@ -343,6 +347,32 @@ static int source_drain(source *s)
     return !s->failed;
 }
 
+/* The independent blocks of a buffer input, counted up to `most'.  Only the
+   four length fields are looked at; a short or odd tail ends the count. */
+static unsigned count_blocks(const uint8_t *p, size_t len, unsigned most)
+{
+    size_t pos = LZDEC_HEADER_SIZE + 2u; /* header, largest record */
+    unsigned n = 0u, field;
+
+    while (n < most) {
+        for (field = 0u; field < 2u; field++) { /* side stream, record */
+            uint32_t size;
+            if (len < pos || len - pos < 4u) {
+                return n;
+            }
+            size = (uint32_t)p[pos] | (uint32_t)p[pos + 1u] << 8 |
+                   (uint32_t)p[pos + 2u] << 16 | (uint32_t)p[pos + 3u] << 24;
+            pos += 4u;
+            if ((field == 0u && size == 0u) || size > len - pos) {
+                return n;
+            }
+            pos += size;
+        }
+        n++;
+    }
+    return n;
+}
+
 /* ------------------------------------------------------------------------- */
 /* One decode                                                                */
 /* ------------------------------------------------------------------------- */
@@ -508,6 +538,15 @@ static loly_status_t run(job *j, const loly_dec_options_t *options, int drain,
     cpus = cpu_count();
     params.threads = (options->threads == 0u || options->threads > cpus)
                          ? cpus : (unsigned)options->threads;
+    if (options->threads == 0u && info.lay == 1u) {
+        unsigned most = AUTO_BLOCK_THREADS;
+        if (s->is_mem) { /* the whole input is here to be counted */
+            most = count_blocks(s->mem, s->mem_len, most);
+        }
+        if (params.threads > most) {
+            params.threads = most;
+        }
+    }
     if (j->progress != NULL) {
         params.progress = core_progress;
         params.progress_ctx = j;
