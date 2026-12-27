@@ -630,26 +630,25 @@ A stream made with several threads holds that many independent streams
 
 - `--threads=N` lets at most `N` of them decode at the same time, never more
   than one per CPU; the calling thread also works (it reads, writes and hashes).
-  Without `--threads`, or with 0: one per CPU.
+  Without `--threads`, or with 0: one per CPU, and at most 4 for `--lmode=1`
+  streams, whose threads each hold a whole block (give `--threads` for more).
 - `--threads=1` decodes on the calling thread alone, as 0.8.2 and older did.
-- Only files with two or more streams gain (at most 16). One-stream files do
-  not: levels 4-5 without `-th`, most `--solid` blocks, inputs under 16 MiB,
-  `compat pack` without `-mt`, `--lmode=1` streams, and containers of many
-  small files (each entry is decoded by itself, one after the other).
+- Files with two or more streams gain (at most 16), and so do `--lmode=1`
+  streams of several blocks. One-stream files do not: levels 4-5 without
+  `-th`, most `--solid` blocks, inputs under 16 MiB, `compat pack` without
+  `-mt`, and containers of many small files (each entry is decoded by itself,
+  one after the other).
 - The slowest stream sets the time, so 8 streams give less than 8 times the
   speed. A container's SHA-256 check still runs on one thread.
 - The verification is a small part of the time of `a`, so it gains little.
 - Output, error messages and exit codes are those of `--threads=1`. After an
   error, what `-o -` had already written to stdout may differ in length.
-- Memory on top of what one thread uses: output buffers of up to one block per
-  stream, never more in total than RAM/8 or 512 MiB (256 MiB on 32-bit builds,
-  32 MiB there when the streams already need much address space), and for split
-  volumes up to 1/8 of that in copies of records read ahead, plus one record.
-  Smaller buffers only mean less speed. If memory runs out, try `--threads=1`.
-- Under a memory limit (`ulimit -v` or `-d`, not Windows) the calling thread
-  decodes alone, also with `--threads=N`, unless the limit leaves room for the
-  worst case: per stream its dictionary plus 192 MiB, and the buffers. So a
-  limit that is enough for `--threads=1` stays enough.
+- Memory on top of what one thread uses: the models and dictionary of each
+  extra job, and records and output waiting to be written, up to 512 MiB
+  (128 MiB on 32-bit). The dictionary grows with the output of its stream.
+- Under a memory limit (`ulimit -v` or `-d`) and in 32-bit builds, threads are
+  started only if room for them is found; otherwise fewer or none, and a file
+  made with long-distance matches (`ldmf`) is then decoded on one thread.
 
 Since 0.5.0 the optimal parser emits class 0 (one-byte rep0) tokens. With
 detection on, levels 4 and 5 also try class 0 whole chunks and a segmented

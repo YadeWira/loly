@@ -905,6 +905,56 @@ if [ "$RC" -ne 0 ] && [ "$RC" -ne 2 ]; then ok; else fail "pipe test garbage non
 expect_stderr_has "ERROR: -:" "pipe test garbage error"
 expect_no_temps "$PIPETMP" "pipe test garbage"
 
+# A cut file says it is incomplete, wherever it was cut (both block layouts and
+# a container; file, pipe and split parts). A complete damaged one does not.
+ADVICE="the file is incomplete"
+CUT="$WORK/cut"
+mkdir -p "$CUT/tree"
+seq 1 600000 > "$CUT/data"
+cp "$CUT/data" "$CUT/tree/a"
+seq 1 1000 > "$CUT/tree/b"
+run a -q -1 -th 2 --block-size=2M -o "$CUT/inter.lly" "$CUT/data"
+expect_rc 0 "cut: make interleaved"
+run a -q -1 -th 1 --lmode=1 --block-size=2M -o "$CUT/indep.lly" "$CUT/data"
+expect_rc 0 "cut: make independent"
+run a -q -1 -o "$CUT/tree.llyc" "$CUT/tree"
+expect_rc 0 "cut: make container"
+for f in inter.lly indep.lly tree.llyc; do
+  size=$(($(wc -c < "$CUT/$f")))
+  for at in 10 11 40 $((size / 3)) $((size / 2)) $((size - 70000)) \
+            $((size - 9)) $((size - 5)); do
+    head -c "$at" "$CUT/$f" > "$CUT/short.${f##*.}"
+    run t "$CUT/short.${f##*.}"
+    expect_rc 1 "cut $f at $at: test"
+    expect_stderr_has "$ADVICE" "cut $f at $at: test"
+    run x -f -o "$CUT/out" "$CUT/short.${f##*.}"
+    expect_rc 1 "cut $f at $at: extract"
+    expect_stderr_has "$ADVICE" "cut $f at $at: extract"
+    TMPDIR="$PIPETMP" "$BIN" t - < "$CUT/short.${f##*.}" >"$OUT" 2>"$ERR"
+    RC=$?
+    expect_rc 1 "cut $f at $at: pipe"
+    expect_stderr_has "$ADVICE" "cut $f at $at: pipe"
+    # the last split part is missing
+    rm -f "$CUT"/vol.*
+    head -c $((at / 2)) "$CUT/$f" > "$CUT/vol.${f##*.}.001"
+    head -c "$at" "$CUT/$f" | tail -c +$((at / 2 + 1)) > "$CUT/vol.${f##*.}.002"
+    run t "$CUT/vol.${f##*.}.001"
+    expect_rc 1 "cut $f at $at: split"
+    expect_stderr_has "$ADVICE" "cut $f at $at: split"
+  done
+done
+# one stream, no far copies: header, record size, side stream length and data,
+# then the first record's length; make that length impossibly large
+run a -q -1 -th 1 --ldmf=0 --block-size=2M -o "$CUT/one.lly" "$CUT/data"
+expect_rc 0 "cut: make one stream"
+side=$(($(od -An -tu4 -j11 -N4 "$CUT/one.lly")))
+printf '\177' | dd of="$CUT/one.lly" bs=1 seek=$((15 + side + 3)) conv=notrunc 2>/dev/null
+run t "$CUT/one.lly"
+expect_rc 1 "damaged record length: test"
+expect_stderr_has "record larger than declared" "damaged record length: message"
+expect_stderr_lacks "$ADVICE" "damaged record length: advice"
+rm -rf "$CUT"
+
 # --max-output cap on stdout decode fails cleanly (partial prefix allowed).
 TMPDIR="$PIPETMP" "$BIN" x --max-output=4 -o - - < "$WORK/pipe.lly" >"$OUT" 2>"$ERR"
 RC=$?

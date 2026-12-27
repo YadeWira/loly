@@ -2,7 +2,7 @@
  * message as the serial one (threads = 1), also on damaged input, limits,
  * cancellation and failing allocations.  Linux only: it uses the GNU linker's
  * --wrap to watch thread creation and to inject failures:
- *   -Wl,--wrap=pthread_create,--wrap=malloc,--wrap=calloc
+ *   -Wl,--wrap=pthread_create,--wrap=malloc,--wrap=calloc,--wrap=realloc
  */
 #define _POSIX_C_SOURCE 200809L
 #include "loly.h"
@@ -26,18 +26,19 @@ int __real_pthread_create(pthread_t *t, const pthread_attr_t *a,
                           void *(*fn)(void *), void *arg);
 void *__real_malloc(size_t n);
 void *__real_calloc(size_t n, size_t s);
+void *__real_realloc(void *p, size_t n);
 int __wrap_pthread_create(pthread_t *t, const pthread_attr_t *a,
                           void *(*fn)(void *), void *arg);
 void *__wrap_malloc(size_t n);
 void *__wrap_calloc(size_t n, size_t s);
+void *__wrap_realloc(void *p, size_t n);
 
 static int threads_made;       /* calls of pthread_create */
 static int fail_thread_at;     /* 1-based call to fail, 0 = none */
-static size_t fail_ring;       /* fail mallocs of this size and its halves */
-static int fail_ring_left;     /* ... this many times */
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-static int ring_pages;         /* 64 KiB callocs: dictionary pages */
-static int fail_page_at;       /* 1-based page to fail, 0 = none */
+static int counting;           /* set while the library runs */
+static int allocations;        /* malloc, calloc and realloc calls of it */
+static int fail_alloc_at;      /* 1-based allocation to fail, 0 = none */
 
 int __wrap_pthread_create(pthread_t *t, const pthread_attr_t *a,
                           void *(*fn)(void *), void *arg)
@@ -49,33 +50,31 @@ int __wrap_pthread_create(pthread_t *t, const pthread_attr_t *a,
     return __real_pthread_create(t, a, fn, arg);
 }
 
+static int alloc_fails(void)
+{
+    int fail = 0;
+    pthread_mutex_lock(&lock);
+    if (counting) {
+        allocations++;
+        fail = allocations == fail_alloc_at;
+    }
+    pthread_mutex_unlock(&lock);
+    return fail;
+}
+
 void *__wrap_malloc(size_t n)
 {
-    if (fail_ring_left > 0) {
-        size_t size;
-        for (size = fail_ring; size >= 65536u; size /= 2u) {
-            if (n == size) {
-                fail_ring_left--;
-                return NULL;
-            }
-        }
-    }
-    return __real_malloc(n);
+    return alloc_fails() ? NULL : __real_malloc(n);
 }
 
 void *__wrap_calloc(size_t n, size_t s)
 {
-    if (n == 1u && s == 65536u) {
-        int fail;
-        pthread_mutex_lock(&lock);
-        ring_pages++;
-        fail = ring_pages == fail_page_at;
-        pthread_mutex_unlock(&lock);
-        if (fail) {
-            return NULL;
-        }
-    }
-    return __real_calloc(n, s);
+    return alloc_fails() ? NULL : __real_calloc(n, s);
+}
+
+void *__wrap_realloc(void *p, size_t n)
+{
+    return alloc_fails() ? NULL : __real_realloc(p, n);
 }
 
 /* ---- helpers ------------------------------------------------------------- */
@@ -117,7 +116,7 @@ static void buf_add(buf *b, const uint8_t *d, size_t n)
 {
     if (b->n + n > b->cap) {
         b->cap = (b->n + n) * 2u + 4096u;
-        b->p = (uint8_t *)realloc(b->p, b->cap);
+        b->p = (uint8_t *)__real_realloc(b->p, b->cap);
         if (b->p == NULL) {
             exit(2);
         }
@@ -356,13 +355,15 @@ static void decode(const uint8_t *in, size_t n, const run_opts *o, run_res *r)
     stats.struct_size = (loly_u32)sizeof(stats);
     memset(&err, 0, sizeof(err));
     threads_made = 0;
-    ring_pages = 0;
+    allocations = 0;
+    counting = 1;
     if (o->use_stream) {
         r->st = loly_decode_stream(dec_read, &s, (loly_u64)n, &sink, &d,
                                    &stats, &err);
     } else {
         r->st = loly_decode(&input, &sink, &d, &stats, &err);
     }
+    counting = 0;
     r->out_bytes = stats.output_bytes;
     memcpy(r->msg, err.message, sizeof(r->msg));
     CHECK(r->caller_only, "a callback ran off the calling thread or went back");
@@ -389,8 +390,21 @@ static void same(const run_res *a, const run_res *b, const char *what,
 
 /* ---- tests ---------------------------------------------------------------- */
 
+/* `jobs' is what can be decoded side by side: the streams, or -1 for the
+   independent-block layout.  The library starts one thread per stream at
+   most, and none for a single one. */
+static int threads_for(unsigned count, int jobs)
+{
+    int cpus = (int)sysconf(_SC_NPROCESSORS_ONLN);
+    int n = (count == 0u || (int)count > cpus) ? cpus : (int)count;
+    if (n > jobs) {
+        n = jobs;
+    }
+    return n > 1 ? n : 0;
+}
+
 static void test_stream(const char *name, const uint8_t *data, size_t n,
-                        const buf *z, int streams, int heavy)
+                        const buf *z, int jobs, int heavy)
 {
     static const unsigned counts[] = { 2u, 3u, 8u, 0u };
     run_res ref;
@@ -398,12 +412,10 @@ static void test_stream(const char *name, const uint8_t *data, size_t n,
     run_opts o;
     size_t i;
     long k;
-    int cpus = (int)sysconf(_SC_NPROCESSORS_ONLN);
-    int want = (streams > 1 && cpus > 1) ? streams : 0;
     memset(&ref, 0, sizeof(ref));
     memset(&got, 0, sizeof(got));
     fprintf(stderr, "  %s: %zu -> %zu B, %d stream(s)\n", name, n, z->n,
-            streams);
+            jobs);
 
     o = opts_for(1u);
     decode(z->p, z->n, &o, &ref);
@@ -417,8 +429,19 @@ static void test_stream(const char *name, const uint8_t *data, size_t n,
         o = opts_for(counts[i]);
         decode(z->p, z->n, &o, &got);
         same(&ref, &got, "full", (long)counts[i]);
-        CHECK(threads_made == want, "%s: threads=%u made %d threads, want %d",
-              name, counts[i], threads_made, want);
+        if (jobs < 0) {
+            /* independent blocks: their number is not known in advance */
+            CHECK(threads_made <= threads_for(counts[i] ? counts[i] : 4u,
+                                              1 << 20) &&
+                      (threads_made > 0 ||
+                       threads_for(counts[i], 1 << 20) == 0),
+                  "%s: threads=%u made %d threads", name, counts[i],
+                  threads_made);
+        } else {
+            CHECK(threads_made == threads_for(counts[i], jobs),
+                  "%s: threads=%u made %d threads, want %d", name, counts[i],
+                  threads_made, threads_for(counts[i], jobs));
+        }
         o.use_stream = 1;
         decode(z->p, z->n, &o, &got);
         same(&ref, &got, "read callback", (long)counts[i]);
@@ -501,6 +524,44 @@ static void test_stream(const char *name, const uint8_t *data, size_t n,
     free(got.out.p);
 }
 
+/* Independent blocks with automatic threads: at most 4, and from a buffer no
+   more than there are blocks; an explicit count is kept. */
+static void test_block_threads(const uint8_t *data)
+{
+    static const struct {
+        unsigned blocks, threads;
+        int use_stream;
+        int want; /* threads the decoder may use */
+    } cases[] = { { 9u, 0u, 0, 4 }, { 9u, 0u, 1, 4 }, { 2u, 0u, 0, 2 },
+                  { 1u, 0u, 0, 1 }, { 9u, 8u, 0, 8 }, { 9u, 8u, 1, 8 },
+                  { 2u, 6u, 0, 6 } };
+    const size_t block = (size_t)2u << 20;
+    int cpus = (int)sysconf(_SC_NPROCESSORS_ONLN);
+    run_res got;
+    size_t i;
+    memset(&got, 0, sizeof(got));
+    fprintf(stderr, "  threads for independent blocks\n");
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        size_t n = (size_t)cases[i].blocks * block;
+        int want = cases[i].want < cpus ? cases[i].want : cpus;
+        run_opts o = opts_for(cases[i].threads);
+        buf z;
+        memset(&z, 0, sizeof(z));
+        encode(data, n, 1, 1, 1, 0u, 0, &z);
+        o.use_stream = cases[i].use_stream;
+        decode(z.p, z.n, &o, &got);
+        CHECK(got.st == LOLY_OK && got.out.n == n &&
+                  memcmp(got.out.p, data, n) == 0,
+              "blocks %zu: %s", i, got.msg);
+        CHECK(threads_made == (want > 1 ? want : 0),
+              "%u blocks, threads=%u: made %d threads, want %d",
+              cases[i].blocks, cases[i].threads, threads_made,
+              want > 1 ? want : 0);
+        free(z.p);
+    }
+    free(got.out.p);
+}
+
 /* Truncated and bit-flipped copies. */
 static void test_damage(const char *name, const buf *z, int rounds)
 {
@@ -540,64 +601,54 @@ static void test_damage(const char *name, const buf *z, int rounds)
 }
 
 /* Failures to start threads or allocate. */
-static void test_faults(const buf *z, size_t n)
+static void test_faults(const buf *z)
 {
     run_res ref;
     run_res got;
     run_opts o;
     int k;
-    int pages;
+    int total;
+    unsigned t;
     int cpus = (int)sysconf(_SC_NPROCESSORS_ONLN);
     memset(&ref, 0, sizeof(ref));
     memset(&got, 0, sizeof(got));
     fprintf(stderr, "  failing threads and allocations\n");
     o = opts_for(1u);
     decode(z->p, z->n, &o, &ref);
-    pages = ring_pages;
-    CHECK(ref.st == LOLY_OK && pages > 8, "reference: %s", ref.msg);
+    CHECK(ref.st == LOLY_OK && allocations > 4, "reference: %s", ref.msg);
 
-    /* a thread that does not start: the serial path takes over */
+    /* a thread that does not start: fewer threads, same result */
     for (k = 1; k <= 4 && cpus > 1; k++) {
         o = opts_for(4u);
         fail_thread_at = k;
         decode(z->p, z->n, &o, &got);
         fail_thread_at = 0;
         same(&ref, &got, "thread start", k);
-        CHECK(threads_made == k, "thread start %d: %d tries", k,
+        CHECK(threads_made >= k, "thread start %d: %d tries", k,
               threads_made);
     }
 
-    /* no memory for the output rings (block + 64 KiB here): smaller ones,
-       or the serial path */
-    for (k = 0; k < 2; k++) {
-        o = opts_for(4u);
-        fail_ring = (2u << 20) + 65536u;
-        fail_ring_left = (k == 0) ? 2 : 1000;
+    /* a failing allocation: "out of memory", or the whole correct result
+       when the library can do without it */
+    for (t = 1u; t <= 4u; t += 3u) {
+        o = opts_for(t);
         decode(z->p, z->n, &o, &got);
-        CHECK(fail_ring_left < ((k == 0) ? 2 : 1000) || cpus < 2,
-              "ring memory %d: no ring allocation seen", k);
-        fail_ring_left = 0;
-        same(&ref, &got, "ring memory", k);
-        CHECK(cpus < 2 || (threads_made == ((k == 0) ? 4 : 0)),
-              "ring memory %d: %d threads", k, threads_made);
-    }
-
-    /* a dictionary page that cannot be allocated must never give LOLY_OK */
-    for (k = 0; k < 6; k++) {
-        int at = (k == 0) ? 1 : (k == 1) ? pages : 1 + (int)rnd((uint32_t)pages);
-        unsigned t;
-        for (t = 1u; t <= 4u; t += 3u) {
+        total = allocations;
+        for (k = 1; k <= total && k <= 200; k++) {
             o = opts_for(t);
-            fail_page_at = at;
+            fail_alloc_at = k;
             decode(z->p, z->n, &o, &got);
-            fail_page_at = 0;
-            CHECK(got.st == LOLY_ERR_INTERNAL &&
-                      strcmp(got.msg, "out of memory") == 0,
-                  "page %d, threads=%u: %d \"%s\"", at, t, (int)got.st,
-                  got.msg);
+            fail_alloc_at = 0;
+            if (got.st == LOLY_OK) {
+                same(&ref, &got, "allocation", (long)k);
+            } else {
+                CHECK(got.st == LOLY_ERR_INTERNAL &&
+                          strcmp(got.msg, "out of memory") == 0,
+                      "allocation %d, threads=%u: %d \"%s\"", k, t,
+                      (int)got.st, got.msg);
+            }
         }
     }
-    (void)n;
     free(ref.out.p);
     free(got.out.p);
 }
@@ -616,8 +667,8 @@ static uint64_t mem_in_use(int field)
     return (uint64_t)v[field] * (uint64_t)sysconf(_SC_PAGESIZE);
 }
 
-/* Under ulimit -v or -d: the calling thread alone unless the workers surely
-   fit. */
+/* Under ulimit -v or -d: whatever threads are used, the result is that of
+   the calling thread alone.  With plenty of room all of them start. */
 static void test_limits(const buf *z, int streams)
 {
     static const struct {
@@ -626,29 +677,29 @@ static void test_limits(const buf *z, int streams)
         const char *name;
     } kinds[] = { { RLIMIT_AS, 0, "ulimit -v" },
                   { RLIMIT_DATA, 5, "ulimit -d" } };
-    int cpus = (int)sysconf(_SC_NPROCESSORS_ONLN);
+    static const uint64_t rooms[] = { (uint64_t)96u << 20,
+                                      (uint64_t)512u << 20,
+                                      (uint64_t)32u << 30 };
     run_res ref;
     run_res got;
     run_opts o;
     size_t i;
-    int roomy;
+    size_t r;
     memset(&ref, 0, sizeof(ref));
     memset(&got, 0, sizeof(got));
     fprintf(stderr, "  memory limits\n");
     o = opts_for(1u);
     decode(z->p, z->n, &o, &ref);
     for (i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
-        for (roomy = 0; roomy < 2; roomy++) {
-            uint64_t room = roomy ? (uint64_t)32u << 30 : (uint64_t)512u << 20;
+        for (r = 0; r < sizeof(rooms) / sizeof(rooms[0]); r++) {
             struct rlimit old;
             struct rlimit lim;
-            int want = (roomy && cpus > 1) ? streams : 0;
             if (getrlimit(kinds[i].resource, &old) != 0 ||
                 old.rlim_max != RLIM_INFINITY) {
                 continue; /* already limited from outside */
             }
             lim = old;
-            lim.rlim_cur = (rlim_t)(mem_in_use(kinds[i].field) + room);
+            lim.rlim_cur = (rlim_t)(mem_in_use(kinds[i].field) + rooms[r]);
             if (setrlimit(kinds[i].resource, &lim) != 0) {
                 CHECK(0, "%s: cannot set", kinds[i].name);
                 continue;
@@ -656,10 +707,11 @@ static void test_limits(const buf *z, int streams)
             o = opts_for(0u);
             decode(z->p, z->n, &o, &got);
             (void)setrlimit(kinds[i].resource, &old);
-            same(&ref, &got, kinds[i].name, roomy);
-            CHECK(threads_made == want, "%s, %s: %d threads, want %d",
-                  kinds[i].name, roomy ? "roomy" : "tight", threads_made,
-                  want);
+            same(&ref, &got, kinds[i].name, (long)(rooms[r] >> 20));
+            CHECK(rooms[r] < ((uint64_t)1u << 30) ||
+                      threads_made == threads_for(0u, streams),
+                  "%s: %d threads with plenty of room", kinds[i].name,
+                  threads_made);
         }
     }
     free(ref.out.p);
@@ -690,7 +742,7 @@ int main(void)
     encode(data, n, 1, 4, 0, 0u, 0, &z4);
     test_stream("4 streams", data, n, &z4, 4, 1);
     test_damage("4 streams", &z4, 30);
-    test_faults(&z4, n);
+    test_faults(&z4);
     test_limits(&z4, 4);
     encode(data, n / 2u, 2, 3, 0, LOLY_ENC_F_ROLZ, 1, &z3);
     test_stream("3 streams, ldmf, rolz", data, n / 2u, &z3, 3, 0);
@@ -699,11 +751,13 @@ int main(void)
     encode(data, (size_t)3u << 20, 1, 16, 0, 0u, 0, &zs);
     test_stream("16 streams, short", data, (size_t)3u << 20, &zs, 16, 0);
     test_damage("16 streams, short", &zs, 15);
-    /* one stream and mtt1 stay serial */
+    /* one stream stays serial; independent blocks do not */
     encode(data, (size_t)5u << 20, 1, 1, 0, 0u, 0, &z1);
     test_stream("1 stream", data, (size_t)5u << 20, &z1, 1, 0);
     encode(data, (size_t)5u << 20, 1, 4, 1, 0u, 0, &zm);
-    test_stream("mtt1", data, (size_t)5u << 20, &zm, 1, 0);
+    test_stream("independent blocks", data, (size_t)5u << 20, &zm, -1, 0);
+
+    test_block_threads(data);
 
     free(data);
     free(z4.p);

@@ -6,7 +6,7 @@ parsing, paths, bounds checking, output verification policy, atomic I/O and
 user-facing messages; C owns the codec itself and never touches files except
 reading through `loly_input_t` and writing through `loly_sink_t`.
 
-The build (`Makefile`) compiles every `src/c/*.c` into `build/release/obj/*.o`
+The build (`Makefile`) compiles every `src/c/*.c` and `src/c/dec/*.c` into `build/release/obj/*.o`
 (or `build/debug/obj` and `build/windows-x64/obj` for the debug/Win64 targets)
 and links all of them into `build/loly` (or `build/windows-x64/loly.exe`).
 Adding a `.c` file here is enough to pull it into the link.
@@ -31,24 +31,19 @@ and timing code: POSIX pthreads/`clock_gettime`/`sysconf` on Unix,
   Progress reports total/processed input, output bytes, stage and pass/pass
   count (the `auto` parser uses pass 1/2 greedy and 2/2 optimal; workers
   aggregate processed bytes through the shared mutex-serialised callback).
-- Decoder modules (WP13) implement `loly_decode`, `loly_inspect`,
+- The decoder: `loly_dec.c` maps `loly_decode`, `loly_inspect`,
   `loly_codec_version` ("0.10.1") and `loly_codec_capabilities`
-  (`LOLY_CAP_DECODE | LOLY_CAP_ENCODE | LOLY_CAP_INSPECT`):
-  - `lolz_common.c/.h` — decode context, error filling, input loading for all
-    four `loly_input_t` kinds, buffered sink with `max_output` cap, progress
-    and cancellation, lazy-page dictionary ring, endian/bit helpers.
-  - `lolz_rans.c/.h` — adaptive rANS primitives (7/8/9/16/32-symbol and mixed
-    models), model updates, price/cost helpers, raw residual code tables.
-  - `lolz_framing.c/.h` — 9-byte settings block parse/validation, block size.
-  - `lolz_lz.c/.h` — model template builders, per-thread state, chunk-header
-    decoder, LZ token/match/rep decoder, chunk payload and block decode.
-  - `lolz_models.c/.h` — detection special models: DXT1/3/5 colour/alpha
-    (states 0..4), raw 8/16/24/32 (states 5..8), adaptive selectors and
-    `gm` catch-up wrapper.
-  - `lolz_ldmf.c/.h` — ldmf blob rANS decoder, descriptor state machine,
-    in-memory paged VM and match copy.
-  - `loly_dec.c` — ABI orchestration: `mtt0`/`mtt1` framing, round-robin record
-    order, inspect header fields, `LOLY_DEC_F_TEST_ONLY`, stats and errors.
+  (`LOLY_CAP_DECODE | LOLY_CAP_ENCODE | LOLY_CAP_INSPECT`) onto the core in
+  `dec/` (see `dec/README.md`; do not edit it here). Decoder-only builds are
+  `loly_dec.c`, `loly_dec_only.c`, `lolz_sha256.c` and `dec/`.
+- Used by the encoder only (they date from loly's former decoder):
+  - `lolz_common.c/.h` — context, errors, input loading, buffered output,
+    progress and cancellation, lazy-page dictionary ring, bit helpers.
+  - `lolz_rans.c/.h` — model updates, price/cost helpers, raw residual code
+    tables.
+  - `lolz_ldmf.c/.h` — ldmf templates, descriptor state machine and matches.
+  - `lolz_lz.h`, `lolz_framing.h` — the model state and header fields the
+    encoder's cost models work on.
   - `lolz_tables.c/.h` — constant tables: computed from their formula where
     there is one (`lolz_price_table.h` is written by
     `tools/gen_price_table.py`), format constants of the original otherwise.

@@ -9,7 +9,7 @@
   Build (links the C codec objects from the release build; cthreads selects
   the Linux dynamic linker and libc/pthread support):
     fpc -Mobjfpc -Sh -Fu src/fpc -FU /tmp/loly-pas-units \
-        $(for o in build/lib-linux-x64/obj/*.o; do printf -- " -k%s" "$o"; done) \
+        $(for o in build/lib-linux-x64/obj/*.o build/lib-linux-x64/obj/dec/*.o; do printf -- " -k%s" "$o"; done) \
         examples/loly_pascal_demo.pas -o /tmp/loly_pascal_demo
   Run: /tmp/loly_pascal_demo
 }

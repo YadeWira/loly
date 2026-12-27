@@ -1,12 +1,41 @@
 /* lolz_enc_rolz.c -- encoder-side rolz history and matchfinder. */
 #include "lolz_enc_rolz.h"
-#include "lolz_lz.h"
+#include "lolz_tables.h"
 
 #include <string.h>
 
+/* Code 0 is index 0; then `count' codes of each width, one fewer per wider
+   step until the widest one. */
+static void rolz_codes(int rd, uint32_t code_base[16], uint8_t code_bits[16])
+{
+    uint32_t b = lolz_rolz_code_params[rd & 0xFF];
+    uint32_t count = b & 0x1Fu;
+    uint32_t max_bits = (b >> 5) + 8u;
+    uint32_t bits = 1u;
+    uint32_t step = 2u;
+    uint32_t base = 1u;
+    uint32_t idx = 1u;
+    uint32_t i;
+    code_base[0] = 0u;
+    code_bits[0] = 0u;
+    while (idx < 16u) {
+        for (i = 0; i < count && idx < 16u; i++) {
+            code_base[idx] = base;
+            code_bits[idx] = (uint8_t)bits;
+            idx++;
+            base += step;
+        }
+        if (bits < max_bits) {
+            count = (count >= 2u) ? count - 1u : 1u;
+            bits++;
+            step *= 2u;
+        }
+    }
+}
+
 int lolz_enc_rolz_codes_init(lolz_enc_rolz_codes *k, int rd)
 {
-    lolz_rolz_codes(rd, k->base, k->bits);
+    rolz_codes(rd, k->base, k->bits);
     k->umax = k->base[15] + (1u << k->bits[15]) - 1u;
     return k->umax < LOLZ_ENC_ROLZ_DEPTH &&
            LOLZ_ENC_ROLZ_DEPTH <= LOLZ_ENC_ROLZ_MAX_CANDS;

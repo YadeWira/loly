@@ -177,7 +177,7 @@ fi
 if command -v "$FPC" >/dev/null 2>&1 && [ -d "$ROOT/build/lib-linux-x64/obj" ]; then
   mkdir -p "$WORK/pasunits"
   pas_objs=""
-  for o in "$ROOT"/build/lib-linux-x64/obj/*.o; do
+  for o in "$ROOT"/build/lib-linux-x64/obj/*.o "$ROOT"/build/lib-linux-x64/obj/dec/*.o; do
     [ -e "$o" ] || continue
     pas_objs="$pas_objs -k$o"
   done

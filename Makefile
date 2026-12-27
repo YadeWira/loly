@@ -23,7 +23,8 @@
 # targets pass -Xs explicitly (Windows PE: -k-static, timestamp zero).
 #
 # Requirements: FreePascal 3.2.4, gcc (C99), POSIX make/shell. No external
-# libraries. Every src/c/*.c (except the decoder-only encoder stub) is
+# libraries. Every src/c/*.c (except the decoder-only encoder stub) and
+# src/c/dec/*.c is
 # compiled and linked automatically into the full build.
 # tools/toolchain/setup_fpc.sh installs FreePascal 3.2.4 with every RTL the
 # targets need under LOLY_FPC_TOOLCHAIN (default
@@ -78,13 +79,14 @@ C_SRC     := $(SRC)/c
 FPC_MAIN  := $(FPC_SRC)/loly.lpr
 FPC_UNITS := $(wildcard $(FPC_SRC)/*.pas)
 # Full build: every C module except the decoder-only encoder stub.
-C_FILES   := $(filter-out $(C_SRC)/loly_dec_only.c,$(wildcard $(C_SRC)/*.c))
+# The decoder core lives in $(C_SRC)/dec (see its README.md).
+DEC_CORE  := $(wildcard $(C_SRC)/dec/*.c)
+C_FILES   := $(filter-out $(C_SRC)/loly_dec_only.c,$(wildcard $(C_SRC)/*.c)) \
+             $(DEC_CORE)
 # Decoder-only build: decoder modules + the tiny loly_encode stub.
 C_DEC_ONLY_FILES := $(addprefix $(C_SRC)/, \
-  loly_dec.c loly_dec_only.c lolz_dec_mt.c lolz_sha256.c \
-  lolz_common.c lolz_framing.c lolz_ldmf.c lolz_lz.c lolz_models.c \
-  lolz_rans.c lolz_tables.c)
-C_HEADERS := $(wildcard $(C_SRC)/*.h)
+  loly_dec.c loly_dec_only.c lolz_sha256.c) $(DEC_CORE)
+C_HEADERS := $(wildcard $(C_SRC)/*.h $(C_SRC)/dec/*.h $(C_SRC)/dec/*.inc)
 
 # Select the mode before the conditionals below.  `make debug` recurses with
 # MODE=debug; `make` and `make release` build MODE=release.
@@ -600,7 +602,8 @@ endif
 $(BUILD)/test-mt/mtdec_test: tests/mt/mtdec_test.c $(C_SRC)/loly.h $(C_SRC)/loly_dec.h $(LIB_ARCHIVE)
 	@test -d "$(@D)" || mkdir -p "$(@D)"
 	$(CC) -std=c99 -O2 -g $(C_WARN) -Isrc/c $< $(LIB_ARCHIVE) -lpthread \
-	  -Wl,--wrap=pthread_create,--wrap=malloc,--wrap=calloc -o $@
+	  -Wl,--wrap=pthread_create,--wrap=malloc,--wrap=calloc,--wrap=realloc \
+	  -o $@
 
 # The library on a caller thread with a small stack (POSIX threads).
 STACK_TEST_BIN := $(BUILD)/test-stack/stack_test

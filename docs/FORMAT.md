@@ -12,12 +12,12 @@ and the source disagree, the source is what has been tested.
 
 | Topic | Source (`src/c/`) |
 |---|---|
-| Settings header | `lolz_framing.c`; written by `lolz_enc_stream.c` |
-| Container framing | `loly_dec.c`, `lolz_dec_mt.c` |
-| Entropy coder | `lolz_rans.h`, `lolz_rans.c` |
-| Chunks and LZ tokens | `lolz_lz.c` |
-| Special data models | `lolz_models.c` |
-| Long-distance matches | `lolz_ldmf.c`, `lolz_enc_ldmf.c` |
+| Settings header | `dec/lzdec.c`; written by `lolz_enc_stream.c` |
+| Container framing | `dec/lzdec.c` |
+| Entropy coder | `dec/entropy.h`; `lolz_rans.c` (encoder) |
+| Chunks and LZ tokens | `dec/lz.c` |
+| Special data models | `dec/sample.c`, `dec/texture.c` |
+| Long-distance matches | `dec/far.c`, `lolz_enc_ldmf.c` |
 | Constant tables | `lolz_tables.c` |
 
 All integers in the framing are little-endian. There is no magic number, no stored
