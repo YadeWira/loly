@@ -1,4 +1,7 @@
-/* The failure path of an encode of independent blocks on several threads. */
+/*
+ * The streaming encoder and the encoder's failure paths, through the library.
+ * Writes one temporary of 256 MiB (sparse) under TMPDIR, or /tmp.
+ */
 #define _XOPEN_SOURCE 700
 #define _FILE_OFFSET_BITS 64
 
@@ -132,9 +135,87 @@ static void cancel_blocks(void)
     free(data);
 }
 
+/* A large file is read as it is encoded: same stream as from memory, the
+ * descriptor left at the end, and a change noticed. */
+static void large_file(void)
+{
+    const char *dir = getenv("TMPDIR");
+    char path[4096];
+    unsigned char *data = (unsigned char *)calloc(1u, BIG);
+    out_buf from_fd = { NULL, 0u, 0u };
+    out_buf from_mem = { NULL, 0u, 0u };
+    loly_input_t in;
+    loly_error_t err;
+    watch w = { 0, -1, -1, -1 };
+    loly_status_t r;
+    size_t i;
+    int fd;
+
+    (void)snprintf(path, sizeof(path), "%s/loly-stream-XXXXXX",
+                   (dir != NULL && dir[0] != '\0') ? dir : "/tmp");
+    fd = mkstemp(path);
+    check(data != NULL && fd >= 0, "large: setup", path);
+    if (data == NULL || fd < 0) {
+        free(data);
+        return;
+    }
+    (void)unlink(path);
+    /* a marker every 3 MiB, so that the pieces differ */
+    for (i = 0u; i + 8u <= BIG; i += (size_t)3u << 20) {
+        memcpy(data + i, &i, sizeof(i));
+        check(pwrite(fd, &i, sizeof(i), (off_t)i) == (ssize_t)sizeof(i),
+              "large: write", path);
+    }
+    check(ftruncate(fd, (off_t)BIG) == 0, "large: size", path);
+
+    memset(&in, 0, sizeof(in));
+    in.struct_size = (loly_u32)sizeof(in);
+    in.kind = LOLY_IN_FD;
+    in.fd = fd;
+    r = encode(&in, 2, 0, &w, &from_fd, &err);
+    check(r == LOLY_OK, "large: from a descriptor", err.message);
+    check(lseek(fd, 0, SEEK_CUR) == (off_t)BIG, "large: position", "not at end");
+
+    in.kind = LOLY_IN_BUFFER;
+    in.fd = 0;
+    in.data = data;
+    in.size = BIG;
+    r = encode(&in, 2, 0, &w, &from_mem, &err);
+    check(r == LOLY_OK, "large: from memory", err.message);
+    check(from_fd.len == from_mem.len &&
+              memcmp(from_fd.p, from_mem.p, from_fd.len) == 0,
+          "large: same stream", "differs");
+
+    memset(&in, 0, sizeof(in));
+    in.struct_size = (loly_u32)sizeof(in);
+    in.kind = LOLY_IN_FD;
+    in.fd = fd;
+    check(lseek(fd, 0, SEEK_SET) == 0, "large: rewind", path);
+    w.poke_fd = fd;
+    r = encode(&in, 1, 0, &w, &from_fd, &err);
+    check(r == LOLY_ERR_FILE, "large: rewritten while read", err.message);
+
+    check(lseek(fd, 0, SEEK_SET) == 0, "large: rewind", path);
+    w.truncate_fd = fd;
+    r = encode(&in, 1, 0, &w, &from_fd, &err);
+    check(r == LOLY_ERR_FILE, "large: shrunk while read", err.message);
+
+    free(from_fd.p);
+    free(from_mem.p);
+    free(data);
+    (void)close(fd);
+}
+
 int main(void)
 {
+#ifdef __GLIBC__
+    (void)mallopt(M_PERTURB, 0x5a); /* freed memory does not keep its text */
+#endif
     cancel_blocks();
-    puts("cancel_test: OK");
+    large_file();
+    if (fails != 0) {
+        return 1;
+    }
+    printf("stream_test: ok\n");
     return 0;
 }

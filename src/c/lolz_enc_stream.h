@@ -9,6 +9,7 @@
 #include <stdint.h>
 
 #include "lolz_common.h"
+#include "lolz_enc_src.h"
 
 typedef struct lolz_enc_cfg {
     int cm;               /* context mixing model (1 default)            */
@@ -48,21 +49,8 @@ typedef struct lolz_enc_cfg {
     int model_pass;       /* 1 = AUTO also tries fewer model contexts     */
     int raw_detect;       /* 1 = also try raw models and row widths      */
     int rolz_rd;          /* -1 = off, else header rd with rt=1           */
+    int stream;           /* 1 = keep what grows with the input on disk  */
 } lolz_enc_cfg;
-
-#define LOLZ_ENC_MAX_STREAMS 16
-
-/*
- * The input as the encoder holds it: one copy.  mtt0 with several streams
- * deals the blocks out to one buffer per stream (lolz_enc_src_split) and the
- * whole input is then no longer needed; everything else encodes from data.
- */
-typedef struct lolz_enc_src {
-    const uint8_t *data;  /* whole input, not owned; NULL once split */
-    size_t len;
-    int streams;          /* mtt0 streams; 1 means no split */
-    uint8_t *stream[LOLZ_ENC_MAX_STREAMS]; /* owned, when streams > 1 */
-} lolz_enc_src;
 
 /* Fills dst with the next len input bytes; returns 0 when it cannot. */
 typedef int (*lolz_enc_read_fn)(void *user, uint8_t *dst, size_t len);
@@ -78,6 +66,12 @@ void lolz_enc_src_init(lolz_enc_src *src, const lolz_enc_cfg *cfg,
  */
 int lolz_enc_src_split(lolz_enc_src *src, const lolz_enc_cfg *cfg,
                        lolz_enc_read_fn read, void *user, lolz_ctx *c);
+
+/*
+ * Lay out an input that stays whole (data or paged form) for src->streams
+ * streams.  0 on failure, recorded in c.
+ */
+int lolz_enc_src_map(lolz_enc_src *src, const lolz_enc_cfg *cfg, lolz_ctx *c);
 
 void lolz_enc_src_free(lolz_enc_src *src);
 

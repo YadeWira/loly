@@ -956,16 +956,187 @@ static void ldmf_ht_free(ldmf_ht *ht)
 }
 
 /*
+ * The stream as the match finder reads it: from memory, or through a cache of
+ * file pages.  A miss costs one checked read of a page, so pages are small.
+ * The cache is set associative and drops the least recently used page of a
+ * set: the two pointers of a comparison stay valid.  A key that straddles two
+ * pages is put together in one of two buffers, used in turn.
+ */
+#define LDMF_PAGE_SHIFT 16
+#define LDMF_PAGE ((size_t)1u << LDMF_PAGE_SHIFT)
+#define LDMF_SETS 128
+#define LDMF_WAYS 4
+#define LDMF_KEY 16u
+
+typedef struct ldmf_slot {
+    uint8_t *page;
+    size_t tag;                  /* page number + 1; 0 empty */
+    uint64_t used;
+} ldmf_slot;
+
+typedef struct ldmf_reader {
+    const lolz_enc_view *view;
+    const uint8_t *mem;
+    size_t len;
+    lolz_ctx *ctx;
+    int failed;
+    ldmf_slot *slots;            /* LDMF_SETS x LDMF_WAYS; NULL in memory */
+    uint64_t clock;
+    unsigned turn;
+    uint8_t edge[2][LDMF_KEY];
+    uint8_t none[LDMF_KEY];      /* handed out after a failure */
+} ldmf_reader;
+
+static int ldmf_reader_init(ldmf_reader *r, const lolz_enc_view *view,
+                            lolz_ctx *ctx)
+{
+    memset(r, 0, sizeof(*r));
+    r->view = view;
+    r->mem = view->mem;
+    r->len = view->len;
+    r->ctx = ctx;
+    if (r->mem == NULL) {
+        r->slots = (ldmf_slot *)calloc((size_t)LDMF_SETS * LDMF_WAYS,
+                                       sizeof(*r->slots));
+        if (r->slots == NULL) {
+            return lolz_fail(ctx, LOLY_ERR_INTERNAL, "out of memory");
+        }
+    }
+    return 1;
+}
+
+static void ldmf_reader_free(ldmf_reader *r)
+{
+    size_t i;
+    if (r->slots != NULL) {
+        for (i = 0u; i < (size_t)LDMF_SETS * LDMF_WAYS; i++) {
+            free(r->slots[i].page);
+        }
+        free(r->slots);
+    }
+}
+
+/* The page holding pos, or NULL after a failure. */
+static const uint8_t *ldmf_page(ldmf_reader *r, size_t pos)
+{
+    size_t num = pos >> LDMF_PAGE_SHIFT;
+    size_t first = num << LDMF_PAGE_SHIFT;
+    size_t plen = r->len - first;
+    ldmf_slot *set = r->slots + (num % LDMF_SETS) * LDMF_WAYS;
+    ldmf_slot *s = set;
+    int i;
+    for (i = 0; i < LDMF_WAYS; i++) {
+        if (set[i].tag == num + 1u) {
+            set[i].used = ++r->clock;
+            return set[i].page;
+        }
+        if (set[i].used < s->used) {
+            s = &set[i];
+        }
+    }
+    if (plen > LDMF_PAGE) {
+        plen = LDMF_PAGE;
+    }
+    if (r->failed) {
+        return NULL;
+    }
+    if (s->page == NULL) {
+        s->page = (uint8_t *)malloc(LDMF_PAGE);
+        if (s->page == NULL) {
+            (void)lolz_fail(r->ctx, LOLY_ERR_INTERNAL, "out of memory");
+            r->failed = 1;
+            return NULL;
+        }
+    }
+    s->tag = 0u;
+    if (!lolz_enc_view_read(r->view, (uint64_t)first, s->page, plen,
+                            r->ctx)) {
+        r->failed = 1;
+        return NULL;
+    }
+    s->tag = num + 1u;
+    s->used = ++r->clock;
+    return s->page;
+}
+
+static const uint8_t *ldmf_load(ldmf_reader *r, size_t pos, size_t *span)
+{
+    size_t in = pos & (LDMF_PAGE - 1u);
+    size_t here = LDMF_PAGE - in;
+    size_t left = r->len - pos;
+    const uint8_t *p = ldmf_page(r, pos);
+    if (p != NULL && (here >= LDMF_KEY || here >= left)) {
+        *span = (here < left) ? here : left;
+        return p + in;
+    }
+    if (p != NULL) {
+        uint8_t *e = r->edge[r->turn++ & 1u];
+        size_t more = ((left < LDMF_KEY) ? left : LDMF_KEY) - here;
+        const uint8_t *q;
+        memset(e, 0, LDMF_KEY);
+        memcpy(e, p + in, here);
+        q = ldmf_page(r, pos + here);
+        if (q != NULL) {
+            memcpy(e + here, q, more);
+            *span = here + more;
+            return e;
+        }
+    }
+    *span = 1u;
+    return r->none;
+}
+
+/* Bytes from pos; *span of them are contiguous (at least 16, or up to the
+ * end). */
+static inline const uint8_t *ldmf_at(ldmf_reader *r, size_t pos, size_t *span)
+{
+    size_t in;
+    size_t num;
+    size_t here;
+    ldmf_slot *set;
+    int i;
+    if (r->mem != NULL) {
+        *span = r->len - pos;
+        return r->mem + pos;
+    }
+    /* A key inside a cached page, the usual case, needs no call. */
+    in = pos & (LDMF_PAGE - 1u);
+    num = pos >> LDMF_PAGE_SHIFT;
+    set = r->slots + (num % LDMF_SETS) * LDMF_WAYS;
+    here = LDMF_PAGE - in;
+    if (here >= LDMF_KEY) {
+        for (i = 0; i < LDMF_WAYS; i++) {
+            if (set[i].tag == num + 1u) {
+                size_t left = r->len - pos;
+                set[i].used = ++r->clock;
+                *span = (here < left) ? here : left;
+                return set[i].page + in;
+            }
+        }
+    }
+    return ldmf_load(r, pos, span);
+}
+
+static inline uint8_t ldmf_byte(ldmf_reader *r, size_t pos)
+{
+    size_t span;
+    return *ldmf_at(r, pos, &span);
+}
+
+/*
  * Look up key data[pos..pos+15] and optionally record latest position pos.
  * Returns the previous stored position when *found is set (returns 1);
  * returns 0 when absent.  Work is bounded by a probe limit.
  */
-static int ldmf_ht_access(ldmf_ht *ht, const uint8_t *data, size_t n,
-                          size_t pos, int insert, size_t *prev_out)
+static int ldmf_ht_access(ldmf_ht *ht, ldmf_reader *r, size_t pos,
+                          int insert, size_t *prev_out)
 {
-    uint64_t h = ldmf_hash16(data + pos);
-    uint32_t tag = (uint32_t)(h >> 32);
-    size_t idx = (size_t)(h & (uint64_t)ht->mask);
+    size_t n = r->len;
+    size_t span;
+    uint8_t key[LDMF_KEY];
+    uint64_t h;
+    uint32_t tag;
+    size_t idx;
     uint32_t p1_new = (uint32_t)(pos + 1u);
     size_t probes;
     size_t limit = 256u;
@@ -973,6 +1144,12 @@ static int ldmf_ht_access(ldmf_ht *ht, const uint8_t *data, size_t n,
     if (limit > ht->cap) {
         limit = ht->cap;
     }
+    /* a copy: the lookup of a stored position need not be followed by one of
+     * this position again */
+    memcpy(key, ldmf_at(r, pos, &span), LDMF_KEY);
+    h = ldmf_hash16(key);
+    tag = (uint32_t)(h >> 32);
+    idx = (size_t)(h & (uint64_t)ht->mask);
     for (probes = 0u; probes < limit; probes++) {
         uint64_t s = ht->slots[idx];
         uint32_t p1 = (uint32_t)(s & 0xFFFFFFFFu);
@@ -987,7 +1164,7 @@ static int ldmf_ht_access(ldmf_ht *ht, const uint8_t *data, size_t n,
         if (s_tag == tag) {
             size_t stored = (size_t)(p1 - 1u);
             if (stored + 16u <= n &&
-                memcmp(data + stored, data + pos, 16u) == 0) {
+                memcmp(ldmf_at(r, stored, &span), key, LDMF_KEY) == 0) {
                 if (prev_out != NULL) {
                     *prev_out = stored;
                 }
@@ -1004,30 +1181,56 @@ static int ldmf_ht_access(ldmf_ht *ht, const uint8_t *data, size_t n,
     return 0;
 }
 
-static size_t ldmf_lcp(const uint8_t *data, size_t x, size_t y, size_t maxlen)
+static size_t ldmf_lcp_mem(const uint8_t *px, const uint8_t *py,
+                           size_t maxlen)
 {
     size_t l = 0u;
 
     while (l + 4096u <= maxlen &&
-           memcmp(data + x + l, data + y + l, 4096u) == 0) {
+           memcmp(px + l, py + l, 4096u) == 0) {
         l += 4096u;
     }
     while (l + 64u <= maxlen &&
-           memcmp(data + x + l, data + y + l, 64u) == 0) {
+           memcmp(px + l, py + l, 64u) == 0) {
         l += 64u;
     }
     while (l + 8u <= maxlen) {
         uint64_t a;
         uint64_t b;
-        memcpy(&a, data + x + l, 8u);
-        memcpy(&b, data + y + l, 8u);
+        memcpy(&a, px + l, 8u);
+        memcpy(&b, py + l, 8u);
         if (a != b) {
             break;
         }
         l += 8u;
     }
-    while (l < maxlen && data[x + l] == data[y + l]) {
+    while (l < maxlen && px[l] == py[l]) {
         l++;
+    }
+    return l;
+}
+
+static size_t ldmf_lcp(ldmf_reader *r, size_t x, size_t y, size_t maxlen)
+{
+    size_t l = 0u;
+    while (l < maxlen && !r->failed) {
+        size_t sx;
+        size_t sy;
+        const uint8_t *px = ldmf_at(r, x + l, &sx);
+        const uint8_t *py = ldmf_at(r, y + l, &sy);
+        size_t n = maxlen - l;
+        size_t k;
+        if (n > sx) {
+            n = sx;
+        }
+        if (n > sy) {
+            n = sy;
+        }
+        k = ldmf_lcp_mem(px, py, n);
+        l += k;
+        if (k < n) {
+            break;
+        }
     }
     return l;
 }
@@ -1051,13 +1254,16 @@ static size_t ldmf_next_pow2_cap(uint64_t want, uint64_t max_slots)
     return (size_t)cap;
 }
 
-int lolz_enc_ldmf_find_matches(const uint8_t *data, size_t len,
+int lolz_enc_ldmf_find_matches(const lolz_enc_view *view,
                                uint64_t dict_bytes, uint32_t min_len,
                                uint32_t parser_level, uint32_t memory_level,
                                lolz_enc_ldmf_match **out,
                                size_t *out_count, lolz_ctx *ctx)
 {
     uint32_t step;
+    size_t len = view->len;
+    ldmf_reader rd;
+    size_t span;
     uint64_t budget_bytes;
     uint64_t budget_slots;
     size_t cap;
@@ -1114,14 +1320,18 @@ int lolz_enc_ldmf_find_matches(const uint8_t *data, size_t len,
     if (!ldmf_ht_init(&ht, cap)) {
         return lolz_fail(ctx, LOLY_ERR_INTERNAL, "out of memory");
     }
+    if (!ldmf_reader_init(&rd, view, ctx)) {
+        ldmf_ht_free(&ht);
+        return 0;
+    }
 
     {
         size_t mask = step - 1u;
-        while (i + 16u <= len) {
-            uint64_t h = ldmf_hash16(data + i);
+        while (i + 16u <= len && !rd.failed) {
+            uint64_t h = ldmf_hash16(ldmf_at(&rd, i, &span));
             if ((size_t)(h & (uint64_t)mask) == 0u) {
                 size_t prev = 0u;
-                int found = ldmf_ht_access(&ht, data, len, i, 0, &prev);
+                int found = ldmf_ht_access(&ht, &rd, i, 0, &prev);
                 int matched = 0;
                 if (found && (uint64_t)(i - prev) > dict_bytes &&
                     (uint64_t)prev >= last_src_end) {
@@ -1132,7 +1342,7 @@ int lolz_enc_ldmf_find_matches(const uint8_t *data, size_t len,
                         maxl = dist;
                     }
                     if ((uint64_t)maxl >= (uint64_t)min_len) {
-                        l = ldmf_lcp(data, prev, i, maxl);
+                        l = ldmf_lcp(&rd, prev, i, maxl);
                         if ((uint64_t)l >= (uint64_t)min_len) {
                             lolz_enc_ldmf_match *nm;
                             size_t back = 0u;
@@ -1160,9 +1370,11 @@ int lolz_enc_ldmf_find_matches(const uint8_t *data, size_t len,
                                     }
                                 }
                             }
-                            while (back < maxback &&
-                                   data[i - back - 1u] ==
-                                       data[prev - back - 1u]) {
+                            while (back < maxback) {
+                                uint8_t b = ldmf_byte(&rd, i - back - 1u);
+                                if (b != ldmf_byte(&rd, prev - back - 1u)) {
+                                    break;
+                                }
                                 back++;
                             }
                             if (nmatch == mcap) {
@@ -1171,6 +1383,7 @@ int lolz_enc_ldmf_find_matches(const uint8_t *data, size_t len,
                                 if (ncap < mcap ||
                                     ncap > ((~(size_t)0) /
                                             sizeof(lolz_enc_ldmf_match))) {
+                                    ldmf_reader_free(&rd);
                                     ldmf_ht_free(&ht);
                                     free(matches);
                                     return lolz_fail(ctx, LOLY_ERR_INTERNAL,
@@ -1180,6 +1393,7 @@ int lolz_enc_ldmf_find_matches(const uint8_t *data, size_t len,
                                     matches,
                                     ncap * sizeof(lolz_enc_ldmf_match));
                                 if (tmp == NULL) {
+                                    ldmf_reader_free(&rd);
                                     ldmf_ht_free(&ht);
                                     free(matches);
                                     return lolz_fail(ctx, LOLY_ERR_INTERNAL,
@@ -1202,10 +1416,11 @@ int lolz_enc_ldmf_find_matches(const uint8_t *data, size_t len,
                                      j + 16u <= span_end &&
                                      j + 16u <= len;
                                      j++) {
-                                    uint64_t hj = ldmf_hash16(data + j);
+                                    uint64_t hj =
+                                        ldmf_hash16(ldmf_at(&rd, j, &span));
                                     if ((size_t)(hj & (uint64_t)mask) == 0u) {
-                                        (void)ldmf_ht_access(&ht, data, len,
-                                                             j, 1, NULL);
+                                        (void)ldmf_ht_access(&ht, &rd, j, 1,
+                                                             NULL);
                                     }
                                 }
                             }
@@ -1218,6 +1433,7 @@ int lolz_enc_ldmf_find_matches(const uint8_t *data, size_t len,
                     if (i >= progress_next) {
                         progress_next = i + 65536u;
                         if (!lolz_progress(ctx, LOLY_STAGE_ENCODE)) {
+                            ldmf_reader_free(&rd);
                             ldmf_ht_free(&ht);
                             free(matches);
                             return 0;
@@ -1225,12 +1441,13 @@ int lolz_enc_ldmf_find_matches(const uint8_t *data, size_t len,
                     }
                     continue;
                 }
-                (void)ldmf_ht_access(&ht, data, len, i, 1, NULL);
+                (void)ldmf_ht_access(&ht, &rd, i, 1, NULL);
             }
             i++;
             if (i >= progress_next) {
                 progress_next = i + 65536u;
                 if (!lolz_progress(ctx, LOLY_STAGE_ENCODE)) {
+                    ldmf_reader_free(&rd);
                     ldmf_ht_free(&ht);
                     free(matches);
                     return 0;
@@ -1238,7 +1455,12 @@ int lolz_enc_ldmf_find_matches(const uint8_t *data, size_t len,
             }
         }
     }
+    ldmf_reader_free(&rd);
     ldmf_ht_free(&ht);
+    if (rd.failed) {
+        free(matches);
+        return 0;
+    }
     *out = matches;
     *out_count = nmatch;
     ok = 1;
@@ -1311,7 +1533,7 @@ static int ldmf_add_span(lolz_enc_ldmf_plan *plan, size_t *scap,
     return 1;
 }
 
-int lolz_enc_ldmf_plan_build(const uint8_t *data, size_t len,
+int lolz_enc_ldmf_plan_build(const lolz_enc_view *view,
                              uint64_t dict_bytes, uint32_t min_len,
                              uint32_t parser_level, uint32_t memory_level,
                              const uint64_t *chunk_starts,
@@ -1333,7 +1555,7 @@ int lolz_enc_ldmf_plan_build(const uint8_t *data, size_t len,
         return lolz_fail(ctx, LOLY_ERR_INTERNAL, "out of memory");
     }
     plan->chunk_off[0] = 0u;
-    if (!lolz_enc_ldmf_find_matches(data, len, dict_bytes, min_len,
+    if (!lolz_enc_ldmf_find_matches(view, dict_bytes, min_len,
                                     parser_level, memory_level, &matches,
                                     &nmatch, ctx)) {
         lolz_enc_ldmf_plan_free(plan);

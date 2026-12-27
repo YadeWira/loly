@@ -119,6 +119,8 @@ int lolz_enc_matcher_init(lolz_enc_matcher *m, const uint8_t *data,
                           uint32_t max_chain, int no_lz, uint64_t *hist,
                           lolz_ctx *c);
 void lolz_enc_matcher_free(lolz_enc_matcher *m);
+/* Take in everything before limit, so that the data before it may go. */
+void lolz_enc_matcher_advance(lolz_enc_matcher *m, size_t limit);
 int lolz_enc_matcher_enable_rolz(lolz_enc_matcher *m, lolz_ctx *c);
 
 /*

@@ -7,8 +7,15 @@
  * the encoder is not present in this binary.
  */
 #include "loly_dec.h"
+#include "lolz_tmp.h"
 
 #include <string.h>
+
+/* The loly program calls this whatever it was built with. */
+void lolz_tmp_set_dir(const char *dir)
+{
+    (void)dir;
+}
 
 loly_status_t loly_encode(const loly_input_t *input,
                           const loly_sink_t *sink,

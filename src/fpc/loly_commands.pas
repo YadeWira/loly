@@ -3399,6 +3399,22 @@ begin
   Result := CompareStr(List[a], List[b]);
 end;
 
+{ Encoder temporaries go next to the output; when nothing is written there,
+  to the default temporary directory. }
+procedure SetEncoderTempDir(const dest: string; noOutput: Boolean);
+var
+  dir: string;
+begin
+  dir := '';
+  if not noOutput then
+  begin
+    dir := ExtractFileDir(dest);
+    if dir = '' then
+      dir := '.';
+  end;
+  lolz_tmp_set_dir(PAnsiChar(AnsiString(dir)));
+end;
+
 procedure ProcessAddContainer(const opts: TOptions; var state: TRunState;
   const input: string; var res: TFileResult);
 var
@@ -4420,6 +4436,7 @@ begin
     res.ErrorMsg := errMsg;
     Exit;
   end;
+  SetEncoderTempDir(dest, opts.DryRun);
   FillContainerOptions(opts, opt);
   if solid and not opts.ThreadsGiven then
     opt.Threads := 1;
@@ -5678,6 +5695,7 @@ begin
       end;
     end;
 
+    SetEncoderTempDir(dest, stdoutMode or opts.DryRun);
     if opts.DryRun then
     begin
       SetupSink(sink, sinkState, smDiscard, nil);

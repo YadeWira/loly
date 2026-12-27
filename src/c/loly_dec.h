@@ -383,6 +383,14 @@ typedef struct loly_enc_options {
 /*
  * Encode one lolz stream from `input` to `sink`.
  *
+ * Inputs of 256 MiB or more are not held in memory: a regular file is read
+ * again as needed (and must not change meanwhile), a pipe or FILE* is copied
+ * to a private temporary, and so are the compressed records.  Temporaries go
+ * to TMPDIR, else /var/tmp (Windows: the system temporary directory), and are
+ * gone when the call returns.  Without a usable directory everything stays in
+ * memory.  A buffer input stays the caller's.  The output does not depend on
+ * which way was taken.
+ *
  * Same error/stats/callback contract as loly_decode.  The encoder must emit a
  * valid v22c4b stream readable by both loly and the original decoder.  It does
  * not verify its own output; the CLI optionally round-trips the temp file

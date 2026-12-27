@@ -221,6 +221,9 @@ memory is used to compress and to decompress such files.
 Unreleased: `x`, `t` and the verification of `a` decode the streams of multi-stream
 files on several threads (`--threads=1` as before).
 
+Unreleased: `a` no longer holds inputs of 256 MiB or more in memory (not yet with `--osrep`,
+`--srep` or `--solid`); it needs temporary disk space for that, see `NEWS`. Same output.
+
 Known 0.5.2 limits (still apply): the Windows console may show
 `?` for characters its code page or font lacks; the automated test suites run on Linux and
 Wine, the real-Windows checks were separate manual runs; real
