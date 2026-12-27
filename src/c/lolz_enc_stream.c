@@ -2759,24 +2759,13 @@ static void enc_par_destroy(enc_par *par)
 }
 
 /* Rough upper estimate of one pass: dictionary ring, match finder, output and
- * the fixed model/event tables. */
+ * the fixed model/event tables.  A streaming pass needs less, but is counted
+ * the same: more passes side by side would take more memory than the passes of
+ * an encode held in memory. */
 static uint64_t enc_pass_memory(const lolz_enc_cfg *cfg, size_t len)
 {
-    uint64_t dict = (uint64_t)cfg->dict_field * ((uint64_t)16u << 20);
-    uint64_t fixed = (uint64_t)96u << 20;
-    if (cfg->stream) {
-        /* ring, window and match finder chains; records are on disk */
-        uint64_t window = dict + ((uint64_t)cfg->blockbyte + 1u) * ENC_TWO_MIB;
-        uint64_t chain = dict + (uint64_t)cfg->chunk_max;
-        if (window > (uint64_t)len) {
-            window = (uint64_t)len;
-        }
-        if (chain > (uint64_t)len) {
-            chain = (uint64_t)len;
-        }
-        return dict + window + chain * 4u + fixed;
-    }
-    return dict + (uint64_t)len * 6u + fixed;
+    return (uint64_t)cfg->dict_field * ((uint64_t)16u << 20) +
+           (uint64_t)len * 6u + ((uint64_t)96u << 20);
 }
 
 static int enc_job_progress(void *user_data, const loly_codec_progress_t *p)
