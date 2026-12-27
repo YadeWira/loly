@@ -222,7 +222,9 @@ Unreleased: `x`, `t` and the verification of `a` decode the streams of multi-str
 files on several threads (`--threads=1` as before).
 
 Unreleased: `a` no longer holds inputs of 256 MiB or more in memory (not yet with `--osrep`,
-`--srep` or `--solid`); it needs temporary disk space for that, see `NEWS`. Same output.
+`--srep` or `--solid`); it needs temporary disk space for that. Same output. There is also a
+new decoder core, which decodes `--lmode=1` blocks on several threads and uses more memory on
+multithreaded files. See `NEWS`.
 
 Known 0.5.2 limits (still apply): the Windows console may show
 `?` for characters its code page or font lacks; the automated test suites run on Linux and

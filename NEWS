@@ -1,21 +1,46 @@
 loly NEWS
 =========
 
-unreleased
+Unreleased
 ----------
 
-* Changed: compression memory no longer follows the input size for inputs of
-  256 MiB or more.  The input is read again as needed instead of being held,
-  and compressed records wait in temporary files.  Memory still grows with the
-  number of streams and the dictionary size, and slowly with the number of
-  long-distance matches and chunks.  Compressed output is unchanged.
+* Changed: inputs of 256 MiB or more are no longer held in memory while they
+  are compressed.  The input is read again as needed, and compressed records
+  wait in temporary files.  Memory still grows with the number of streams and
+  the dictionary size, and slowly with the number of long-distance matches and
+  chunks, so with many streams the saving is small until the input is much
+  larger than what the streams use.  Compressed output is unchanged.
 * This needs disk space besides the output: about the compressed size at
   levels 1-2, twice that at level 3 and up to five times at levels 4-5, plus
   the input itself when it comes from a pipe.  The temporaries are private,
   already removed (Windows: deleted on close), and made next to the output,
-  else in TMPDIR or /var/tmp; the libraries use TMPDIR or /var/tmp.
+  else in TMPDIR or /var/tmp (Windows: the system temporary directory); the
+  libraries use the latter two.  Where none can be created the data stays in
+  memory, as before; a failed write, a full disk included, is an error.
+* Reading the input as needed can cost some speed: up to about 15 % more CPU
+  time in our tests (one stream, `--ldmf=on`, repetitive data).
 * New error: an input file that changes while it is being compressed this way.
-* --osrep, --srep and --solid still hold their data in memory.
+* `--osrep`, `--srep` and `--solid` still hold their data in memory.
+* Changed: the decoder was replaced by a new core (src/c/dec).  It reads the
+  same files and writes the same bytes; `x`, `t`, the verification of `a`, the
+  libraries and the decoder-only builds all use it.
+* Changed: most error messages for damaged files are worded differently; exit
+  codes are the same in the damaged files tried (600).  One of them, with a
+  record after the end of its stream, was accepted by 0.10.1 and is now an
+  error.
+* Changed: the independent blocks of `--lmode=1` files are now decoded on
+  several threads, faster but with more memory: each thread holds a whole
+  block.  Without `--threads` (library: `threads = 0`) at most 4 are used.  A
+  300 MB file made at level 1 tested in 2 s instead of 8 s, with a peak of
+  290 MB instead of 52 MB.  `--threads=1` uses one.
+* Changed: files with several streams take more memory to decode than in
+  0.10.1.  With 16 streams and 300 MB of data the peak of `t` rose from about
+  510-560 MB to 660-750 MB.  Records and output waiting to be written are
+  limited to 512 MiB, 128 MiB on 32-bit (0.10.1 sized its output buffers from
+  the RAM: at most 512 MiB, 256 or 32 MiB on 32-bit).
+* Changed: under a memory limit (`ulimit -v` or `-d`) and in 32-bit builds,
+  the decoder now starts as many threads as it finds room for, instead of all
+  or none.
 
 0.10.1 (2026-12-26) — cancelled encode
 --------------------------------------
