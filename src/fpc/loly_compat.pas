@@ -2284,7 +2284,7 @@ begin
             if tmpBuf[k] <> data[off + k] then
             begin
               st^.ErrMsg := 'verification failed: decoded bytes differ from the input at offset ' +
-                IntToStr(st^.CompareOffset + QWord(done) + QWord(k));
+                IntToStr(st^.CompareOffset + QWord(k));
               Exit(cint(LOLY_ERR_FILE));
             end;
           Inc(done, got);

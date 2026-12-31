@@ -4,6 +4,8 @@ loly NEWS
 Unreleased
 ----------
 
+* Fixed: the offset in "verification failed: decoded bytes differ" was too
+  large when the difference was not in the first 4 KiB of a decoded block.
 * Changed: inputs of 256 MiB or more are no longer held in memory while they
   are compressed.  The input is read again as needed, and compressed records
   wait in temporary files.  Memory still grows with the number of streams and
