@@ -1794,6 +1794,164 @@ else
 fi
 rm -rf "$LM"
 
+# --- symlinks judged against the whole tree -------------------------------
+SL="$WORK/links"
+mkdir -p "$SL/base/e" "$SL/legit/sub/deeper" "$SL/trap/d"
+in_dir "$SL" a -q --metadata=full -o base.llyc base
+expect_rc 0 "links base a"
+craft() {
+  local out="$1"; shift
+  python3 -I "$SCRIPT_DIR/manifest_craft.py" "$SL/base.llyc" "$SL/$out" "$@" || fail "craft $out"
+}
+# escapes that only show when other links are followed
+craft dot.llyc l:a:. l:b:a/..
+craft dotrev.llyc l:b:z/.. l:z:.
+craft chain.llyc l:s1:s2/.. l:s2:s3 l:s3:.
+craft deep.llyc d:p d:p/q l:p/q/up:../.. l:p/out:q/up/..
+craft fold.llyc l:a:. l:b:A/..
+for c in dot dotrev chain deep fold; do
+  run x -o "$SL/$c-out" "$SL/$c.llyc"
+  expect_rc 1 "x $c escape refused"
+  expect_stderr_has "escapes container root (or nests too deep) through another symlink" "x $c escape message"
+  expect_absent "$SL/$c-out" "x $c no output"
+  run t "$SL/$c.llyc"
+  expect_rc 1 "t $c escape refused"
+done
+# a ".." behind something that is no directory could be redirected later
+craft unbacked.llyc l:b:a/.. l:ok:b
+run x -o "$SL/unbacked-out" "$SL/unbacked.llyc"
+expect_rc 0 "x unbacked"
+expect_stderr_has 'skipping symlink "b"' "x unbacked warning"
+expect_absent "$SL/unbacked-out/b" "x unbacked not created"
+
+# a loop must not hide a ".." from the check
+craft loopdd.llyc l:a:gone/../b l:b:a/.. l:s:s
+run x -o "$SL/loopdd-out" "$SL/loopdd.llyc"
+expect_rc 0 "x loop with .."
+expect_absent "$SL/loopdd-out/a" "x loop with .. a"
+expect_absent "$SL/loopdd-out/b" "x loop with .. b"
+if [ -L "$SL/loopdd-out/s" ]; then ok; else fail "x self loop kept"; fi
+
+# legitimate relative links, through other links, dangling and looping
+printf 'data\n' > "$SL/legit/file"
+ln -s ../file "$SL/legit/sub/up"
+ln -s ../../file "$SL/legit/sub/deeper/up2"
+ln -s . "$SL/legit/here"
+ln -s sub/deeper "$SL/legit/dirlink"
+ln -s dirlink/../up "$SL/legit/via"
+ln -s dirlink/../deeper/up2 "$SL/legit/via2"
+ln -s sub/deeper/../../file "$SL/legit/dots"
+ln -s chain2 "$SL/legit/chain1"
+ln -s here/file "$SL/legit/chain2"
+ln -s nothing/yet "$SL/legit/dangling"
+ln -s loop2 "$SL/legit/loop1"
+ln -s loop1 "$SL/legit/loop2"
+in_dir "$SL" a --metadata=full -o legit.llyc legit
+expect_rc 0 "links legit a"
+expect_stdout_has "0 warning(s)" "links legit a no warnings"
+in_dir "$SL" x -o legit-out legit.llyc
+expect_rc 0 "links legit x"
+expect_stdout_has "0 warning(s)" "links legit x no warnings"
+for l in sub/up sub/deeper/up2 here dirlink via via2 dots chain1 chain2 dangling loop1 loop2; do
+  if [ "$(readlink "$SL/legit-out/$l")" = "$(readlink "$SL/legit/$l")" ]; then ok; else fail "links legit $l"; fi
+done
+for l in via via2 dots chain1; do
+  expect_file_content "$SL/legit-out/$l" "data" "links legit $l resolves"
+done
+# a selection that leaves out a directory a link backs out of
+printf 'x\n' > "$SL/trap/file"
+ln -s d/../file "$SL/trap/w"
+in_dir "$SL" a -q --metadata=full -o sel.llyc trap
+run x --exclude=d -o "$SL/sel-out" "$SL/sel.llyc"
+expect_rc 0 "links selection x"
+expect_stderr_has 'skipping symlink "w"' "links selection warning"
+expect_absent "$SL/sel-out/w" "links selection not created"
+
+# creation leaves out what extraction would refuse
+ln -s . "$SL/trap/a"
+ln -s a/.. "$SL/trap/b"
+ln -s b "$SL/trap/c"
+ln -s gone/.. "$SL/trap/g"
+in_dir "$SL" a --metadata=full -o trap.llyc trap
+expect_rc 0 "links trap a"
+for l in b c g; do
+  expect_stderr_has "skipping symlink \"$l\"" "links trap a warns $l"
+done
+in_dir "$SL" x -o trap-out trap.llyc
+expect_rc 0 "links trap x"
+expect_absent "$SL/trap-out/b" "links trap b not stored"
+expect_file_content "$SL/trap-out/w" "x" "links trap good link kept"
+
+# merging: a link of the archive must not lead into one already on disk
+mkdir -p "$SL/merge/d" "$SL/merge-dest/d" "$SL/outside"
+printf 'precious\n' > "$SL/outside/x"
+ln -s d "$SL/merge/j"
+ln -s j/out/x "$SL/merge/s"
+ln -s "$SL/outside" "$SL/merge-dest/d/out"
+in_dir "$SL" a -q --metadata=full -o merge.llyc merge
+expect_rc 0 "links merge a"
+in_dir "$SL" x -f -o merge-dest merge.llyc
+expect_rc 1 "links merge through manifest link refused"
+expect_stderr_has "destination symlink target contains a symlink" "links merge message"
+expect_absent "$SL/merge-dest/s" "links merge nothing published"
+expect_no_temps "$SL" "links merge"
+
+# a link that is left out still gets its parent directories: another link was
+# judged with them there
+mkdir -p "$SL/later"
+ln -s . "$SL/later/m"
+in_dir "$SL" a -q --metadata=full -o later.llyc later
+expect_rc 0 "links later a"
+craft parent.llyc l:b:m/.. l:m/s:zz/..
+craft deepparent.llyc 'l:b:m/m/m/m/../../../..' l:m/m/m/m/s:zz/..
+for c in parent deepparent; do
+  run x -o "$SL/$c-out" "$SL/$c.llyc"
+  expect_rc 0 "x $c"
+  run x -f -o "$SL/$c-merge" "$SL/base.llyc"
+  run x -f -o "$SL/$c-merge" "$SL/$c.llyc"
+  expect_rc 0 "x $c merged"
+  for o in out merge; do
+    if [ -d "$SL/$c-$o/m" ]; then ok; else fail "links $c $o parent missing"; fi
+    run x -q -f -o "$SL/$c-$o" "$SL/later.llyc"
+    expect_rc 1 "links $c $o later x refused"
+    expect_stderr_has "cannot replace directory with file" "links $c $o later message"
+    if [ "$(realpath -m "$SL/$c-$o/b")" = "$(realpath "$SL/$c-$o")" ]; then ok; else fail "links $c $o later escape"; fi
+  done
+done
+
+# a link that cannot be created takes those backing out of it with it
+D="$(printf 'd%.0s' $(seq 200))"
+long="$(printf "$D/../%.0s" $(seq 20))eeeeeeeeeeeeeeee"
+craft nocreate.llyc "d:$D" d:eeeeeeeeeeeeeeee l:b:a/.. "l:a:$long"
+run x -o "$SL/nocreate-out" "$SL/nocreate.llyc"
+expect_rc 0 "x link that cannot be created"
+expect_stderr_has 'skipping symlink "a": cannot create symlink' "x nocreate a warning"
+expect_stderr_has 'skipping symlink "b"' "x nocreate b warning"
+if [ -L "$SL/nocreate-out/b" ]; then fail "x nocreate b kept"; else ok; fi
+chmod -R u+rwx "$SL/nocreate-out"
+
+# merging: a failed move leaves no link going through a missing one
+if [ "$(id -u)" -ne 0 ]; then
+  craft move.llyc d:d l:b:d/a/.. l:d/a:.
+  mkdir -p "$SL/move-dest/d"
+  chmod 500 "$SL/move-dest/d"
+  run x -f --no-metadata -o "$SL/move-dest" "$SL/move.llyc"
+  expect_rc 1 "x merge failed link move"
+  if [ -L "$SL/move-dest/b" ]; then fail "x merge left link b"; else ok; fi
+  chmod 700 "$SL/move-dest/d"
+fi
+
+# a length with the top bit set is a malformed container, not a crash
+craft xattr.llyc x:e
+run info "$SL/xattr.llyc"
+expect_rc 1 "info huge xattr length"
+expect_stderr_has "invalid extended attribute value length" "info huge xattr length message"
+
+# path validation stays fast with many entries (was quadratic)
+craft many.llyc many:300000
+timeout -s KILL 20 "$BIN" info "$SL/many.llyc" >"$OUT" 2>"$ERR"; RC=$?
+expect_rc 0 "info 300000 entries in time"
+
 # --- final report ---------------------------------------------------------
 if [ "$FAILS" -ne 0 ]; then
 

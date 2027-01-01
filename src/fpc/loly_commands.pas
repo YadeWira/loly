@@ -2908,81 +2908,6 @@ begin
   Result := True;
 end;
 
-function ResolveSymlinkRelPath(const entryName, target: string): string;
-var
-  comps: array of string;
-  depth, i, start: Integer;
-  comp: string;
-
-  procedure Push(const c: string);
-  begin
-    if depth >= Length(comps) then SetLength(comps, depth + 16);
-    comps[depth] := c;
-    Inc(depth);
-  end;
-begin
-  comps := nil;
-  depth := 0;
-  start := 1;
-  for i := 1 to Length(entryName) do
-    if entryName[i] = '/' then
-    begin
-      comp := Copy(entryName, start, i - start);
-      if comp <> '' then Push(comp);
-      start := i + 1;
-    end;
-  start := 1;
-  for i := 1 to Length(target) + 1 do
-    if (i > Length(target)) or (target[i] = '/') then
-    begin
-      comp := Copy(target, start, i - start);
-      if comp = '.' then
-      begin
-      end
-      else if comp = '..' then
-      begin
-        if depth > 0 then Dec(depth);
-      end
-      else if comp <> '' then
-        Push(comp);
-      start := i + 1;
-    end;
-  Result := '';
-  for i := 0 to depth - 1 do
-  begin
-    if Result <> '' then Result := Result + '/';
-    Result := Result + comps[i];
-  end;
-end;
-
-function ValidateMergeSymlinkTarget(const dest: string;
-  const e: TContainerEntry; out errMsg: string): Boolean;
-var
-  relp, cur, part: string;
-  p, start: Integer;
-begin
-  Result := False;
-  errMsg := '';
-  relp := ResolveSymlinkRelPath(e.Name, e.SymlinkTarget);
-  cur := dest;
-  start := 1;
-  for p := 1 to Length(relp) + 1 do
-    if (p > Length(relp)) or (relp[p] = '/') then
-    begin
-      part := Copy(relp, start, p - start);
-      start := p + 1;
-      if part = '' then Continue;
-      cur := JoinPath(cur, part);
-      if EntryIsSymlinkNoFollow(cur) then
-      begin
-        errMsg := 'destination symlink target contains a symlink: ' + cur;
-        Exit;
-      end;
-      if not EntryExists(cur) then Break;
-    end;
-  Result := True;
-end;
-
 function ComposeXattrBlob(const attrs: TXattrList; out blob: string;
   out errMsg: string): Boolean;
 var
@@ -3468,6 +3393,32 @@ var
       SetLength(entries, entryCount + 16);
     entries[entryCount] := e;
     Inc(entryCount);
+  end;
+
+  { A link can be harmless by itself and still leave the tree through another
+    one, so this needs the whole list. }
+  procedure DropUnsafeSymlinks;
+  var
+    verdicts: TLinkVerdicts;
+    diskLink: string;
+    k, kept: Integer;
+  begin
+    CheckSymlinkTree(entries, '', verdicts, diskLink);
+    kept := 0;
+    for k := 0 to Length(entries) - 1 do
+      if verdicts[k] >= lvUnbacked then
+      begin
+        WarnFile(input, 'skipping symlink "' + entries[k].Name +
+          '": its target does not stay inside the archived tree');
+        Inc(state.Counts.Warnings);
+      end
+      else
+      begin
+        if kept <> k then entries[kept] := entries[k];
+        Inc(kept);
+      end;
+    entryCount := kept;
+    SetLength(entries, kept);
   end;
 
   function MatchesInclude(const rel: string): Boolean;
@@ -4532,6 +4483,7 @@ begin
       Exit;
     end;
     SetLength(entries, entryCount);
+    DropUnsafeSymlinks;
     if solid then
       verified := SerializeManifestSolid(metadataMode, metadataFeatures,
         entries, blocks, opt, filterInfo, manifestData, errMsg)
@@ -4934,11 +4886,14 @@ procedure ProcessExtractContainer(const opts: TOptions; var state: TRunState;
   const input: string; const nameInput: string; const src: TContainerSource;
   var res: TFileResult);
 var
+  verdicts: TLinkVerdicts;
+  diskLink: string;
   cont, whole: TContainer;
   errMsg, err2, dest, staging, target, linkErr: string;
   totalSize, outTotal, cUs, cap: QWord;
   files, dirs, symlinks, hardlinks, i, idx, canonIdx: Integer;
   stagingActive, suppressMeta, applyMeta, created, singleFile: Boolean;
+  linkPass: Boolean;
   parent, baseName: string;
   e, canon: TContainerEntry;
   fa: TAtomicOut;
@@ -5276,21 +5231,47 @@ begin
       ProgressEndUnit;
     end;
 
-    { 4. symlink entries (validated at parse time; unsupported hosts warn) }
+    { 4. symlink entries (escapes are refused at parse time; unsupported hosts
+      warn).  The entries extracted here may be a selection, so judge them
+      again, then once more against what is really on disk: a file system that
+      matches names more loosely than the manifest check does. }
+    CheckSymlinkTree(cont.Entries, '', verdicts, diskLink);
     for i := 0 to Length(cont.Entries) - 1 do
     begin
       if StopRequested then HaltIfStopped;
       e := cont.Entries[i];
       if e.Kind <> CONTAINER_KIND_SYMLINK then Continue;
       target := JoinPath(staging, e.Name);
+      { also for a link that is left out: other links were judged with its
+        parents being directories }
       if not EnsureDirPath(ExtractFileDir(target), err2) then
       begin
         res.ErrorMsg := 'entry "' + e.Name + '": ' + err2;
         Exit;
       end;
+      if verdicts[i] >= lvUnbacked then
+      begin
+        WarnFile(input, 'skipping symlink "' + e.Name +
+          '": its target does not stay inside the extracted tree');
+        Inc(state.Counts.Warnings);
+        Continue;
+      end;
       if not EntryCreateSymlink(e.SymlinkTarget, target, linkErr) then
       begin
         WarnFile(input, 'skipping symlink "' + e.Name + '": ' + linkErr);
+        Inc(state.Counts.Warnings);
+      end;
+    end;
+
+    CheckSymlinkTree(cont.Entries, staging, verdicts, diskLink, True);
+    for i := 0 to Length(cont.Entries) - 1 do
+    begin
+      target := JoinPath(staging, cont.Entries[i].Name);
+      if (verdicts[i] >= lvUnbacked) and EntryIsSymlinkNoFollow(target) then
+      begin
+        RemoveFileQuiet(target);
+        WarnFile(input, 'skipping symlink "' + cont.Entries[i].Name +
+          '": its target does not stay inside the extracted tree');
         Inc(state.Counts.Warnings);
       end;
     end;
@@ -5354,47 +5335,58 @@ begin
           res.ErrorMsg := errMsg;
           Exit;
         end;
-        if (e.Kind = CONTAINER_KIND_SYMLINK) and
-           not ValidateMergeSymlinkTarget(dest, e, errMsg) then
-        begin
-          res.ErrorMsg := errMsg;
-          Exit;
-        end;
       end;
+      { new links must not lead through links already in the destination }
+      CheckSymlinkTree(cont.Entries, dest, verdicts, diskLink);
+      if diskLink <> '' then
+      begin
+        res.ErrorMsg := 'destination symlink target contains a symlink: ' +
+          diskLink;
+        Exit;
+      end;
+      { every directory first, including the parents of links left out: a
+        link must never be published while a name it goes through is missing }
       for i := 0 to Length(cont.Entries) - 1 do
       begin
         e := cont.Entries[i];
         if e.Kind = CONTAINER_KIND_DIR then
-        begin
-          if not EnsureDirPath(JoinPath(dest, e.Name), err2) then
-          begin
-            res.ErrorMsg := 'entry "' + e.Name + '": ' + err2;
-            Exit;
-          end;
-        end;
-      end;
-      for i := 0 to Length(cont.Entries) - 1 do
-      begin
-        e := cont.Entries[i];
-        if (e.Kind <> CONTAINER_KIND_FILE) and
-           (e.Kind <> CONTAINER_KIND_HARDLINK) and
-           (e.Kind <> CONTAINER_KIND_SYMLINK) then Continue;
-        srcPath := JoinPath(staging, e.Name);
-        if e.Kind = CONTAINER_KIND_SYMLINK then
-          if not (EntryExists(srcPath) or EntryIsSymlinkNoFollow(srcPath)) then
-            Continue;
-        dstPath := JoinPath(dest, e.Name);
-        if not EnsureDirPath(ExtractFileDir(dstPath), err2) then
+          dstPath := JoinPath(dest, e.Name)
+        else
+          dstPath := ExtractFileDir(JoinPath(dest, e.Name));
+        if not EnsureDirPath(dstPath, err2) then
         begin
           res.ErrorMsg := 'entry "' + e.Name + '": ' + err2;
           Exit;
         end;
-        if not MovePathReplace(srcPath, dstPath, errMsg) then
-        begin
-          res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
-          Exit;
-        end;
       end;
+      { links last, and taken back if one of them cannot be moved, since they
+        may go through each other }
+      for linkPass := False to True do
+        for i := 0 to Length(cont.Entries) - 1 do
+        begin
+          e := cont.Entries[i];
+          if (e.Kind = CONTAINER_KIND_DIR) or
+             ((e.Kind = CONTAINER_KIND_SYMLINK) <> linkPass) then Continue;
+          srcPath := JoinPath(staging, e.Name);
+          if linkPass then
+            if not EntryIsSymlinkNoFollow(srcPath) then Continue;
+          dstPath := JoinPath(dest, e.Name);
+          if not MovePathReplace(srcPath, dstPath, errMsg) then
+          begin
+            res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
+            if linkPass then
+              for idx := 0 to i - 1 do
+                if (cont.Entries[idx].Kind = CONTAINER_KIND_SYMLINK) and
+                   not EntryIsSymlinkNoFollow(
+                     JoinPath(staging, cont.Entries[idx].Name)) then
+                begin
+                  dstPath := JoinPath(dest, cont.Entries[idx].Name);
+                  if EntryIsSymlinkNoFollow(dstPath) then
+                    RemoveFileQuiet(dstPath);
+                end;
+            Exit;
+          end;
+        end;
       if applyMeta then
         ApplyDirMetadata(dest, cont, state, input);
       RemoveTreeQuiet(staging);

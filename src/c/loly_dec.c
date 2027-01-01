@@ -779,7 +779,7 @@ loly_status_t loly_inspect_stream(loly_stream_read_fn read_fn,
 
 const char *loly_codec_version(void)
 {
-    return "0.10.1";
+    return "0.10.2";
 }
 
 loly_u32 loly_codec_capabilities(void)

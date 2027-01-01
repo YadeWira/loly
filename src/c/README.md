@@ -32,7 +32,7 @@ and timing code: POSIX pthreads/`clock_gettime`/`sysconf` on Unix,
   count (the `auto` parser uses pass 1/2 greedy and 2/2 optimal; workers
   aggregate processed bytes through the shared mutex-serialised callback).
 - The decoder: `loly_dec.c` maps `loly_decode`, `loly_inspect`,
-  `loly_codec_version` ("0.10.1") and `loly_codec_capabilities`
+  `loly_codec_version` ("0.10.2") and `loly_codec_capabilities`
   (`LOLY_CAP_DECODE | LOLY_CAP_ENCODE | LOLY_CAP_INSPECT`) onto the core in
   `dec/` (see `dec/README.md`; do not edit it here). Decoder-only builds are
   `loly_dec.c`, `loly_dec_only.c`, `lolz_sha256.c` and `dec/`.

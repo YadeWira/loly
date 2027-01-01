@@ -19,7 +19,7 @@ a public C/Pascal library.
 📖 **[Documentation is in the wiki](https://github.com/YadeWira/loly/wiki)** — status,
 format notes, benchmarks, compatibility and roadmap.
 
-> **Status: 0.10.1 — work in progress, not finished or guaranteed stable.**
+> **Status: 0.10.2 — work in progress, not finished or guaranteed stable.**
 > Raw `.lly`/`.loly`/`.lolz` v22c4b streams stay unchanged; loly writes `.lly` by default
 > (`.loly` alias) and still reads original `.lolz` streams. Use at your own risk;
 > keep backups and test on copies.
@@ -68,17 +68,17 @@ Details: [`NEWS`](NEWS).
 
 ## Download
 
-Prebuilt binaries are on the [Releases](https://github.com/YadeWira/loly/releases/tag/v0.10.1)
+Prebuilt binaries are on the [Releases](https://github.com/YadeWira/loly/releases/tag/v0.10.2)
 page (same sources for all targets):
 
 | Platform | Full (encode + decode) | Decoder only (decode + inspect) |
 |---|---|---|
-| Linux x86_64 | `loly-0.10.1-linux-x86_64` | `loly-0.10.1-linux-x86_64-decoder` |
-| Windows x86_64 | `loly-0.10.1-windows-x86_64.exe` | `loly-0.10.1-windows-x86_64-decoder.exe` |
-| Linux x86 (32-bit) | — | `loly-0.10.1-linux-x86-decoder` |
-| Windows x86 (32-bit) | — | `loly-0.10.1-windows-x86-decoder.exe` |
+| Linux x86_64 | `loly-0.10.2-linux-x86_64` | `loly-0.10.2-linux-x86_64-decoder` |
+| Windows x86_64 | `loly-0.10.2-windows-x86_64.exe` | `loly-0.10.2-windows-x86_64-decoder.exe` |
+| Linux x86 (32-bit) | — | `loly-0.10.2-linux-x86-decoder` |
+| Windows x86 (32-bit) | — | `loly-0.10.2-windows-x86-decoder.exe` |
 
-Also on the release: `loly-0.10.1-linux.tar.gz`, `loly-0.10.1-windows.zip` (binaries + docs +
+Also on the release: `loly-0.10.2-linux.tar.gz`, `loly-0.10.2-windows.zip` (binaries + docs +
 OSREP license; since 0.10.0 also the shared libraries and C headers: `libloly.so` and
 `loly.dll`, x86_64 with the full codec and x86 decoder-only) and `SHA256SUMS`. The Windows x86 decoder runs on Windows XP since 0.5.1
 (0.5.0 and earlier do not load there). Decoder-only builds also extract `.llyc` containers
