@@ -59,6 +59,8 @@ Decisions (Wira, 2026-12-20):
   libraries (`libloly.so`, `loly.dll`), OSREP 1.3.1; output unchanged.
 - 0.10.1 (2026-12-26): a cancelled or failed `--lmode=1` multithread encode no longer reads
   freed memory.
+- 0.10.2 (2027-01-01): security fix: extracting a crafted `.llyc` with symlinks could create
+  links pointing outside the output folder. Versions 0.4.0 to 0.10.1 are affected.
 - Future ideas/backlog (after 0.8.0): see `docs/ROADMAP.md` (encoder/decoder tuning, CLS Windows/VM matrix, verification follow-ups, optional
   non-v22c4b extensions).
 - File extension policy (Wira, 2026-12-21): loly's default compressed-output extension
