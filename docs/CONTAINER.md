@@ -545,6 +545,15 @@ On extraction, in addition to validating the manifest:
   point on Windows) the extraction is refused, and a directory/file type
   conflict is refused. Existing extra files in the destination are kept;
   regular files listed in the container are replaced atomically.
+- symlink targets are checked lexically and then again against the whole
+  manifest, following the other symlink entries (chains included), once with
+  case-sensitive and once with case-insensitive name matching. A target that
+  leaves the root this way makes the container malformed. A `..` that backs out
+  of something that is not a directory in the extracted set (a missing name or
+  a file) could be redirected by a later extraction: writers and extractors
+  skip that symlink with a warning. Loops and chains longer than 40 links never
+  resolve and are kept. When merging into an existing directory, a target that
+  goes through a symlink or reparse point already there is refused;
 - version 3 metadata is validated without trusting it: symlink targets are
   relative paths whose lexical resolution against the entry's parent stays
   inside the container root (absolute paths, backslash/colon/control bytes,

@@ -1,6 +1,23 @@
 loly NEWS
 =========
 
+0.10.2 (2027-01-01)
+-------------------
+
+* SECURITY: extracting a crafted .llyc with --metadata=full symlinks could
+  create links that point outside the output folder, with status OK, by
+  chaining links (for example a -> "." and b -> "a/..").  Versions 0.4.0 to
+  0.10.1 are affected: do not extract containers from untrusted
+  sources with them, or remove the links afterwards.  Targets are now checked
+  against all the entries and against links already in the destination; such a
+  container is refused as malformed.  Creating a container, and extracting one,
+  now skips with a warning a link whose ".." backs out of a missing name or a
+  file (for example a folder left out with --exclude).
+* Fixed: an extended attribute length with the top bit set ended in a range
+  check error (exit 3) instead of "malformed container".
+* Fixed: checking the paths of a container with very many entries took
+  quadratic time.
+
 0.10.1 (2026-12-26) — cancelled encode
 --------------------------------------
 

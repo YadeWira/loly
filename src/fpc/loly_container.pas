@@ -115,6 +115,16 @@ type
   end;
   TContainerEntries = array of TContainerEntry;
 
+  { Where a symlink entry leads once the other symlinks on its way are followed.
+    Ordered from harmless to worst.
+      lvLoop      never resolves (cycle or too many links): harmless
+      lvUnbacked  a ".." backs out of something that is no directory here, so a
+                  later extraction into the tree could redirect it: not created
+      lvEscape    leaves the root, or goes deeper than any path may
+      lvDiskLink  goes through a symlink or reparse point already on disk }
+  TLinkVerdict = (lvOk, lvLoop, lvUnbacked, lvEscape, lvDiskLink);
+  TLinkVerdicts = array of TLinkVerdict;
+
   { One solid block: where its stream is stored and how many original bytes
     it holds.  A file entry with method 2 has StoredOffset = offset of its
     bytes inside the decoded block and StoredSize = block number. }
@@ -170,6 +180,12 @@ function ValidateSymlinkTarget(const entryName, target: string;
   out errMsg: string): Boolean;
 function ParseXattrBlob(const blob: string; out attrs: TXattrList;
   out errMsg: string): Boolean;
+{ Judge every symlink entry against all the entries, under case-sensitive and
+  case-insensitive name matching.  With root <> '' the names that no entry
+  provides are also looked up below that directory; diskLink then names the
+  first link found there.  Non-symlink entries get lvOk. }
+procedure CheckSymlinkTree(const entries: TContainerEntries;
+  const root: string; out verdicts: TLinkVerdicts; out diskLink: string);
 function MetadataPolicyName(policy: LongWord): string;
 function MetadataFeaturesText(features: LongWord; const sep: string): string;
 { Container entry-selection globs (--include/--exclude): case-sensitive,
@@ -708,7 +724,8 @@ end;
 function ParseXattrBlob(const blob: string; out attrs: TXattrList;
   out errMsg: string): Boolean;
 var
-  pos, nameLen, valLen, i, j, c: Integer;
+  pos, i, j, c: Integer;
+  nameLen, valLen: LongWord;
   name, value: string;
   dup: Boolean;
 begin
@@ -733,17 +750,21 @@ begin
       errMsg := 'truncated extended attribute metadata';
       Exit;
     end;
-    nameLen := Ord(blob[pos + 1]) or (Ord(blob[pos + 2]) shl 8) or
-      (Ord(blob[pos + 3]) shl 16) or (Ord(blob[pos + 4]) shl 24);
-    valLen := Ord(blob[pos + 5]) or (Ord(blob[pos + 6]) shl 8) or
-      (Ord(blob[pos + 7]) shl 16) or (Ord(blob[pos + 8]) shl 24);
+    nameLen := LongWord(Ord(blob[pos + 1])) or
+      (LongWord(Ord(blob[pos + 2])) shl 8) or
+      (LongWord(Ord(blob[pos + 3])) shl 16) or
+      (LongWord(Ord(blob[pos + 4])) shl 24);
+    valLen := LongWord(Ord(blob[pos + 5])) or
+      (LongWord(Ord(blob[pos + 6])) shl 8) or
+      (LongWord(Ord(blob[pos + 7])) shl 16) or
+      (LongWord(Ord(blob[pos + 8])) shl 24);
     Inc(pos, 8);
     if (nameLen < 1) or (nameLen > METADATA_MAX_XATTR_NAME) then
     begin
       errMsg := 'invalid extended attribute name length';
       Exit;
     end;
-    if (valLen < 0) or (valLen > METADATA_MAX_XATTR_VALUE) then
+    if valLen > METADATA_MAX_XATTR_VALUE then
     begin
       errMsg := 'invalid extended attribute value length';
       Exit;
@@ -797,130 +818,450 @@ begin
   if Result then Move(PAnsiChar(s)^, d[0], 32);
 end;
 
-function ValidateManifestPaths(const cont: TContainer; out errMsg: string): Boolean;
+type
+  TPathKeys = array of string;
+
+{ Entry names as sort keys: '/' becomes #1 (no name holds control characters),
+  so everything below a directory follows it directly in sorted order. }
+function PathKey(const name: string; fold: Boolean): string;
 var
-  sl: TStringList;
-  i, idx, p, anc: Integer;
-  lname, prefix: string;
-  ok: Boolean;
+  i: Integer;
+begin
+  if fold then
+    Result := LowerCase(name)
+  else
+    Result := name;
+  for i := 1 to Length(Result) do
+    if Result[i] = '/' then Result[i] := #1;
+end;
+
+{ Indices of the keys in sorted order.  Merge sort: n log n whatever the input
+  (inserting into a sorted list is quadratic). }
+procedure SortPathKeys(const keys: TPathKeys; out order: TIntArray);
+var
+  tmp: TIntArray;
+
+  procedure Sort(lo, hi: Integer);   { [lo, hi) }
+  var
+    mid, i, j, k: Integer;
+  begin
+    if hi - lo < 2 then Exit;
+    mid := lo + (hi - lo) div 2;
+    Sort(lo, mid);
+    Sort(mid, hi);
+    if CompareStr(keys[order[mid - 1]], keys[order[mid]]) <= 0 then Exit;
+    for i := lo to mid - 1 do tmp[i] := order[i];
+    i := lo;
+    j := mid;
+    k := lo;
+    while (i < mid) and (j < hi) do
+    begin
+      if CompareStr(keys[tmp[i]], keys[order[j]]) <= 0 then
+      begin
+        order[k] := tmp[i];
+        Inc(i);
+      end
+      else
+      begin
+        order[k] := order[j];
+        Inc(j);
+      end;
+      Inc(k);
+    end;
+    while i < mid do
+    begin
+      order[k] := tmp[i];
+      Inc(i);
+      Inc(k);
+    end;
+  end;
+
+var
+  i: Integer;
+begin
+  order := nil;
+  tmp := nil;
+  SetLength(order, Length(keys));
+  SetLength(tmp, Length(keys));
+  for i := 0 to Length(keys) - 1 do order[i] := i;
+  Sort(0, Length(keys));
+end;
+
+{ No two entries under one case-folded name, and nothing below a non-directory. }
+function ValidateUniquePaths(const entries: TContainerEntries;
+  out errMsg: string): Boolean;
+var
+  keys: TPathKeys;
+  order: TIntArray;
+  i, n, a, b, len: Integer;
 begin
   Result := False;
   errMsg := '';
-  sl := TStringList.Create;
-  ok := True;
-  try
-    sl.Sorted := True;
-    sl.CaseSensitive := True;
-    for i := 0 to Length(cont.Entries) - 1 do
+  keys := nil;
+  SetLength(keys, Length(entries));
+  for i := 0 to Length(entries) - 1 do
+    keys[i] := PathKey(entries[i].Name, True);
+  SortPathKeys(keys, order);
+  for n := 0 to Length(entries) - 2 do
+  begin
+    a := order[n];
+    b := order[n + 1];
+    if keys[a] = keys[b] then
     begin
-      lname := LowerCase(cont.Entries[i].Name);
-      if sl.Find(lname, idx) then
-      begin
-        errMsg := 'malformed container: duplicate or case-colliding path "' +
-          cont.Entries[i].Name + '"';
-        ok := False;
-        Break;
-      end;
-      sl.AddObject(lname, TObject(PtrInt(i)));
+      if b < a then b := a;
+      errMsg := 'duplicate or case-colliding path "' + entries[b].Name + '"';
+      Exit;
     end;
-    if ok then
+    len := Length(keys[a]);
+    if (entries[a].Kind <> CONTAINER_KIND_DIR) and (Length(keys[b]) > len) and
+       (keys[b][len + 1] = #1) and (Copy(keys[b], 1, len) = keys[a]) then
     begin
-      for i := 0 to Length(cont.Entries) - 1 do
-      begin
-        lname := LowerCase(cont.Entries[i].Name);
-        p := 1;
-        while p <= Length(lname) do
-        begin
-          if lname[p] = '/' then
-          begin
-            prefix := Copy(lname, 1, p - 1);
-            if (prefix <> '') and sl.Find(prefix, idx) then
-            begin
-              anc := PtrInt(sl.Objects[idx]);
-              if cont.Entries[anc].Kind <> CONTAINER_KIND_DIR then
-              begin
-                errMsg := 'malformed container: "' +
-                  cont.Entries[anc].Name +
-                  '" is used as a directory but is a file';
-                ok := False;
-                Break;
-              end;
-            end;
-          end;
-          Inc(p);
-        end;
-        if not ok then Break;
-      end;
+      errMsg := '"' + entries[a].Name + '" is used as a directory but is a file';
+      Exit;
     end;
-    Result := ok;
-  finally
-    sl.Free;
   end;
+  Result := True;
+end;
+
+function ValidateManifestPaths(const cont: TContainer; out errMsg: string): Boolean;
+begin
+  Result := ValidateUniquePaths(cont.Entries, errMsg);
+  if not Result then errMsg := 'malformed container: ' + errMsg;
 end;
 
 function ValidateEntryListPaths(const entries: TContainerEntries;
   out errMsg: string): Boolean;
 var
-  sl: TStringList;
-  i, idx, p, anc: Integer;
-  lname, prefix: string;
-  ok: Boolean;
+  i: Integer;
 begin
   Result := False;
   errMsg := '';
-  sl := TStringList.Create;
-  try
-    sl.Sorted := True;
-    sl.CaseSensitive := True;
-    ok := True;
-    for i := 0 to Length(entries) - 1 do
+  for i := 0 to Length(entries) - 1 do
+    if not ValidateContainerPath(entries[i].Name, errMsg) then
     begin
-      if not ValidateContainerPath(entries[i].Name, errMsg) then
-      begin
-        errMsg := 'unsafe path "' + entries[i].Name + '": ' + errMsg;
-        ok := False;
-        Break;
-      end;
-      lname := LowerCase(entries[i].Name);
-      if sl.Find(lname, idx) then
-      begin
-        errMsg := 'duplicate or case-colliding path "' + entries[i].Name + '"';
-        ok := False;
-        Break;
-      end;
-      sl.AddObject(lname, TObject(PtrInt(i)));
+      errMsg := 'unsafe path "' + entries[i].Name + '": ' + errMsg;
+      Exit;
     end;
-    if ok then
+  Result := ValidateUniquePaths(entries, errMsg);
+end;
+
+const
+  { Linux follows at most 40 links in one lookup; beyond that it fails. }
+  LINK_MAX_HOPS = 40;
+
+type
+  { One directory level while walking a target: the sorted keys [lo, hi) at or
+    below it, and the length of its own key. }
+  TLinkNode = record
+    Lo, Hi, KeyLen: Integer;
+    IsDir: Boolean;
+    Name: string;   { as spelled, for the disk lookup }
+  end;
+  TLinkStack = record
+    Nodes: array of TLinkNode;
+    Count: Integer;
+  end;
+  TLinkMemo = record
+    State: Byte;   { 0 new, 1 being resolved, 2 done }
+    Verdict: TLinkVerdict;
+    Looped: Boolean;
+    Hops: Integer;
+    Stack: TLinkStack;   { kept only for links that other links go through }
+  end;
+
+  TLinkWalker = class
+  private
+    FEntries: TContainerEntries;
+    FKeys: TPathKeys;
+    FOrder: TIntArray;
+    FMemo: array of TLinkMemo;
+    FFold: Boolean;
+    FRoot: string;
+    procedure Push(var stack: TLinkStack; const node: TLinkNode);
+    function Child(const node: TLinkNode; const name: string): TLinkNode;
+    function ExactEntry(const node: TLinkNode): Integer;
+    function DiskPath(const stack: TLinkStack; const name: string): string;
+    function Walk(idx, depth: Integer; var stack: TLinkStack; out hops: Integer;
+      out looped, tooDeep: Boolean): TLinkVerdict;
+  public
+    DiskLink: string;
+    constructor Create(const entries: TContainerEntries; const root: string;
+      fold: Boolean);
+    function Resolve(idx, depth: Integer;
+      out looped, tooDeep: Boolean): TLinkVerdict;
+  end;
+
+constructor TLinkWalker.Create(const entries: TContainerEntries;
+  const root: string; fold: Boolean);
+var
+  i: Integer;
+begin
+  inherited Create;
+  FEntries := entries;
+  FRoot := root;
+  FFold := fold;
+  SetLength(FKeys, Length(entries));
+  for i := 0 to Length(entries) - 1 do
+    FKeys[i] := PathKey(entries[i].Name, fold);
+  SortPathKeys(FKeys, FOrder);
+  SetLength(FMemo, Length(entries));
+end;
+
+procedure TLinkWalker.Push(var stack: TLinkStack; const node: TLinkNode);
+begin
+  if stack.Count >= Length(stack.Nodes) then
+    SetLength(stack.Nodes, 2 * stack.Count + 8);
+  stack.Nodes[stack.Count] := node;
+  Inc(stack.Count);
+end;
+
+function TLinkWalker.Child(const node: TLinkNode;
+  const name: string): TLinkNode;
+var
+  want: string;
+  start: Integer;
+
+  { Order of the path component at "start" of a key relative to "want". }
+  function Cmp(k: Integer): Integer;
+  var
+    p, i, n: Integer;
+    key: string;
+  begin
+    key := FKeys[FOrder[k]];
+    n := Length(key);
+    p := start;
+    for i := 1 to Length(want) do
     begin
+      if (p > n) or (key[p] = #1) then Exit(-1);
+      if key[p] <> want[i] then Exit(Ord(key[p]) - Ord(want[i]));
+      Inc(p);
+    end;
+    if (p > n) or (key[p] = #1) then
+      Result := 0
+    else
+      Result := 1;
+  end;
+
+  function Bound(lo, hi, limit: Integer): Integer;
+  var
+    mid: Integer;
+  begin
+    while lo < hi do
+    begin
+      mid := lo + (hi - lo) div 2;
+      if Cmp(mid) < limit then
+        lo := mid + 1
+      else
+        hi := mid;
+    end;
+    Result := lo;
+  end;
+
+begin
+  want := PathKey(name, FFold);
+  if node.KeyLen = 0 then
+    start := 1
+  else
+    start := node.KeyLen + 2;
+  Result.Lo := Bound(node.Lo, node.Hi, 0);
+  Result.Hi := Bound(Result.Lo, node.Hi, 1);
+  Result.KeyLen := start - 1 + Length(want);
+  Result.IsDir := False;
+  Result.Name := name;
+end;
+
+function TLinkWalker.ExactEntry(const node: TLinkNode): Integer;
+begin
+  Result := -1;
+  if (node.Lo < node.Hi) and (Length(FKeys[FOrder[node.Lo]]) = node.KeyLen) then
+    Result := FOrder[node.Lo];
+end;
+
+function TLinkWalker.DiskPath(const stack: TLinkStack;
+  const name: string): string;
+var
+  i: Integer;
+begin
+  Result := FRoot;
+  for i := 1 to stack.Count - 1 do   { node 0 is the root itself }
+    Result := JoinPath(Result, stack.Nodes[i].Name);
+  Result := JoinPath(Result, name);
+end;
+
+{ Follow the target of symlink entry idx, starting at its parent (the stack on
+  entry) and leaving the stack where it leads. }
+function TLinkWalker.Walk(idx, depth: Integer; var stack: TLinkStack;
+  out hops: Integer; out looped, tooDeep: Boolean): TLinkVerdict;
+
+  { The walk stops here for good.  Where the rest of the target would go is
+    unknown, and one of the links on the way may not be created, so a ".."
+    anywhere is not to be trusted. }
+  function Loops(sofar: TLinkVerdict): TLinkVerdict;
+  begin
+    looped := True;
+    if (sofar = lvUnbacked) or
+       (Pos('/../', '/' + FEntries[idx].SymlinkTarget + '/') > 0) then
+      Result := lvUnbacked
+    else
+      Result := lvLoop;
+  end;
+
+var
+  target, comp, path: string;
+  i, start, j, e: Integer;
+  node: TLinkNode;
+  r: TLinkVerdict;
+  inDir: Boolean;
+begin
+  Result := lvOk;
+  hops := 0;
+  looped := False;
+  tooDeep := False;
+  target := FEntries[idx].SymlinkTarget;
+  start := 1;
+  for i := 1 to Length(target) + 1 do
+  begin
+    if (i <= Length(target)) and (target[i] <> '/') then Continue;
+    comp := Copy(target, start, i - start);
+    start := i + 1;
+    if (comp = '') or (comp = '.') then Continue;
+    if comp = '..' then
+    begin
+      if stack.Count <= 1 then Exit(lvEscape);
+      if not stack.Nodes[stack.Count - 1].IsDir then Result := lvUnbacked;
+      Dec(stack.Count);
+      Continue;
+    end;
+    inDir := stack.Nodes[stack.Count - 1].IsDir;
+    node := Child(stack.Nodes[stack.Count - 1], comp);
+    e := ExactEntry(node);
+    if (e >= 0) and (FEntries[e].Kind = CONTAINER_KIND_SYMLINK) then
+    begin
+      r := Resolve(e, depth + 1, looped, tooDeep);
+      if r >= lvEscape then Exit(r);
+      if looped or tooDeep then Exit(Loops(Result));
+      Inc(hops, 1 + FMemo[e].Hops);
+      if hops >= LINK_MAX_HOPS then Exit(Loops(Result));
+      if r > Result then Result := r;
+      stack.Count := 0;
+      for j := 0 to FMemo[e].Stack.Count - 1 do
+        Push(stack, FMemo[e].Stack.Nodes[j]);
+      Continue;
+    end;
+    if e >= 0 then
+      node.IsDir := FEntries[e].Kind = CONTAINER_KIND_DIR
+    else if node.Lo < node.Hi then
+      node.IsDir := True
+    else if (FRoot <> '') and inDir then
+    begin
+      path := DiskPath(stack, comp);
+      if EntryIsSymlinkNoFollow(path) then
+      begin
+        DiskLink := path;
+        Exit(lvDiskLink);
+      end;
+      node.IsDir := EntryIsDirectory(path);
+    end;
+    { only reachable through links: the lexical check caps a target alone }
+    if stack.Count > CONTAINER_MAX_PATH_COMPONENTS then Exit(lvEscape);
+    Push(stack, node);
+  end;
+end;
+
+{ Memoised verdict of one link.  depth > 0: another link goes through it, so
+  where it leads is kept.  tooDeep: the chain that led here is longer than any
+  lookup follows. }
+function TLinkWalker.Resolve(idx, depth: Integer;
+  out looped, tooDeep: Boolean): TLinkVerdict;
+var
+  stack: TLinkStack;
+  node: TLinkNode;
+  name: string;
+  i, start, hops: Integer;
+begin
+  looped := False;
+  tooDeep := False;
+  if FMemo[idx].State = 1 then
+  begin
+    looped := True;
+    Exit(lvLoop);
+  end;
+  if (FMemo[idx].State = 2) and ((depth = 0) or FMemo[idx].Looped or
+     (FMemo[idx].Verdict >= lvEscape) or (FMemo[idx].Stack.Count > 0)) then
+  begin
+    looped := FMemo[idx].Looped;
+    Exit(FMemo[idx].Verdict);
+  end;
+  if depth > LINK_MAX_HOPS then
+  begin
+    tooDeep := True;
+    Exit(lvLoop);
+  end;
+  FMemo[idx].State := 1;
+  stack.Nodes := nil;
+  stack.Count := 0;
+  node.Lo := 0;
+  node.Hi := Length(FOrder);
+  node.KeyLen := 0;
+  node.IsDir := True;
+  node.Name := '';
+  Push(stack, node);
+  name := FEntries[idx].Name;
+  start := 1;
+  for i := 1 to Length(name) do   { the directories above the link }
+    if name[i] = '/' then
+    begin
+      node := Child(stack.Nodes[stack.Count - 1], Copy(name, start, i - start));
+      node.IsDir := True;
+      Push(stack, node);
+      start := i + 1;
+    end;
+  Result := Walk(idx, depth, stack, hops, looped, tooDeep);
+  if tooDeep and (depth > 0) then
+  begin
+    FMemo[idx].State := 0;   { judged again on its own later }
+    Exit;
+  end;
+  tooDeep := False;
+  FMemo[idx].State := 2;
+  FMemo[idx].Verdict := Result;
+  FMemo[idx].Looped := looped;
+  FMemo[idx].Hops := hops;
+  if depth > 0 then FMemo[idx].Stack := stack;
+end;
+
+procedure CheckSymlinkTree(const entries: TContainerEntries;
+  const root: string; out verdicts: TLinkVerdicts; out diskLink: string);
+var
+  walker: TLinkWalker;
+  fold, looped, tooDeep, any: Boolean;
+  i: Integer;
+  r: TLinkVerdict;
+begin
+  diskLink := '';
+  verdicts := nil;
+  SetLength(verdicts, Length(entries));
+  any := False;
+  for i := 0 to Length(entries) - 1 do
+  begin
+    verdicts[i] := lvOk;
+    if entries[i].Kind = CONTAINER_KIND_SYMLINK then any := True;
+  end;
+  if not any then Exit;
+  for fold := False to True do
+  begin
+    walker := TLinkWalker.Create(entries, root, fold);
+    try
       for i := 0 to Length(entries) - 1 do
-      begin
-        lname := LowerCase(entries[i].Name);
-        p := 1;
-        while p <= Length(lname) do
+        if entries[i].Kind = CONTAINER_KIND_SYMLINK then
         begin
-          if lname[p] = '/' then
-          begin
-            prefix := Copy(lname, 1, p - 1);
-            if (prefix <> '') and sl.Find(prefix, idx) then
-            begin
-              anc := PtrInt(sl.Objects[idx]);
-              if entries[anc].Kind <> CONTAINER_KIND_DIR then
-              begin
-                errMsg := '"' + entries[anc].Name +
-                  '" is used as a directory but is a file';
-                ok := False;
-                Break;
-              end;
-            end;
-          end;
-          Inc(p);
+          r := walker.Resolve(i, 0, looped, tooDeep);
+          if r > verdicts[i] then verdicts[i] := r;
         end;
-        if not ok then Break;
-      end;
+      if diskLink = '' then diskLink := walker.DiskLink;
+    finally
+      walker.Free;
     end;
-    Result := ok;
-  finally
-    sl.Free;
   end;
 end;
 
@@ -1368,6 +1709,8 @@ end;
 function ParseManifest(const data: string; containerVersion: LongWord;
   const trailerCount: QWord; var cont: TContainer; out errMsg: string): Boolean;
 var
+  verdicts: TLinkVerdicts;
+  diskLink: string;
   pos: SizeInt;
   v32: LongWord;
   i, nameLen, offsetCount, headerSize, fixedSize: Integer;
@@ -2048,6 +2391,15 @@ begin
     Exit;
   end;
   if not ValidateManifestPaths(cont, errMsg) then Exit;
+  CheckSymlinkTree(cont.Entries, '', verdicts, diskLink);
+  for i := 0 to Length(verdicts) - 1 do
+    if verdicts[i] = lvEscape then
+    begin
+      errMsg := 'malformed container: unsafe symlink target: "' +
+        cont.Entries[i].Name +
+        '" escapes container root (or nests too deep) through another symlink';
+      Exit;
+    end;
   if metaLayout then
     if not ValidateHardlinkGroups(cont.Entries, err2) then
     begin
@@ -2360,6 +2712,8 @@ function SerializeManifestAny(version, metadataPolicy, metadataFeatures: LongWor
   const opt: TContainerOptions; const filter: TFilterInfo;
   out data: string; out errMsg: string): Boolean;
 var
+  verdicts: TLinkVerdicts;
+  diskLink: string;
   metaLayout: Boolean;
   total, need: QWord;
   i, nameLen, paramsLen, verLen, metaLen, targetLen: Integer;
@@ -2460,6 +2814,13 @@ begin
     Exit;
   end;
   if not ValidateEntryListPaths(entries, errMsg) then Exit;
+  CheckSymlinkTree(entries, '', verdicts, diskLink);
+  for i := 0 to Length(verdicts) - 1 do
+    if verdicts[i] >= lvEscape then
+    begin
+      errMsg := 'internal error: unsafe symlink target: ' + entries[i].Name;
+      Exit;
+    end;
   for i := 0 to Length(entries) - 1 do
   begin
     e := entries[i];
