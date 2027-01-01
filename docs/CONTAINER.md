@@ -554,6 +554,10 @@ On extraction, in addition to validating the manifest:
   skip that symlink with a warning. Loops and chains longer than 40 links never
   resolve and are kept. When merging into an existing directory, a target that
   goes through a symlink or reparse point already there is refused;
+- the parent directories of a skipped symlink are still created, and a link
+  that the system fails to create counts as a missing name for the links going
+  through it. A merge creates all directories before moving anything and moves
+  symlinks last, removing those already moved if one of them fails;
 - version 3 metadata is validated without trusting it: symlink targets are
   relative paths whose lexical resolution against the entry's parent stays
   inside the container root (absolute paths, backslash/colon/control bytes,

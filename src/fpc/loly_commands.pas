@@ -4876,6 +4876,7 @@ var
   totalSize, outTotal, cUs, cap: QWord;
   files, dirs, symlinks, hardlinks, i, idx, canonIdx: Integer;
   stagingActive, suppressMeta, applyMeta, created, singleFile: Boolean;
+  linkPass: Boolean;
   parent, baseName: string;
   e, canon: TContainerEntry;
   fa: TAtomicOut;
@@ -5223,18 +5224,20 @@ begin
       if StopRequested then HaltIfStopped;
       e := cont.Entries[i];
       if e.Kind <> CONTAINER_KIND_SYMLINK then Continue;
+      target := JoinPath(staging, e.Name);
+      { also for a link that is left out: other links were judged with its
+        parents being directories }
+      if not EnsureDirPath(ExtractFileDir(target), err2) then
+      begin
+        res.ErrorMsg := 'entry "' + e.Name + '": ' + err2;
+        Exit;
+      end;
       if verdicts[i] >= lvUnbacked then
       begin
         WarnFile(input, 'skipping symlink "' + e.Name +
           '": its target does not stay inside the extracted tree');
         Inc(state.Counts.Warnings);
         Continue;
-      end;
-      target := JoinPath(staging, e.Name);
-      if not EnsureDirPath(ExtractFileDir(target), err2) then
-      begin
-        res.ErrorMsg := 'entry "' + e.Name + '": ' + err2;
-        Exit;
       end;
       if not EntryCreateSymlink(e.SymlinkTarget, target, linkErr) then
       begin
@@ -5243,7 +5246,7 @@ begin
       end;
     end;
 
-    CheckSymlinkTree(cont.Entries, staging, verdicts, diskLink);
+    CheckSymlinkTree(cont.Entries, staging, verdicts, diskLink, True);
     for i := 0 to Length(cont.Entries) - 1 do
     begin
       target := JoinPath(staging, cont.Entries[i].Name);
@@ -5324,40 +5327,49 @@ begin
           diskLink;
         Exit;
       end;
+      { every directory first, including the parents of links left out: a
+        link must never be published while a name it goes through is missing }
       for i := 0 to Length(cont.Entries) - 1 do
       begin
         e := cont.Entries[i];
         if e.Kind = CONTAINER_KIND_DIR then
-        begin
-          if not EnsureDirPath(JoinPath(dest, e.Name), err2) then
-          begin
-            res.ErrorMsg := 'entry "' + e.Name + '": ' + err2;
-            Exit;
-          end;
-        end;
-      end;
-      for i := 0 to Length(cont.Entries) - 1 do
-      begin
-        e := cont.Entries[i];
-        if (e.Kind <> CONTAINER_KIND_FILE) and
-           (e.Kind <> CONTAINER_KIND_HARDLINK) and
-           (e.Kind <> CONTAINER_KIND_SYMLINK) then Continue;
-        srcPath := JoinPath(staging, e.Name);
-        if e.Kind = CONTAINER_KIND_SYMLINK then
-          if not (EntryExists(srcPath) or EntryIsSymlinkNoFollow(srcPath)) then
-            Continue;
-        dstPath := JoinPath(dest, e.Name);
-        if not EnsureDirPath(ExtractFileDir(dstPath), err2) then
+          dstPath := JoinPath(dest, e.Name)
+        else
+          dstPath := ExtractFileDir(JoinPath(dest, e.Name));
+        if not EnsureDirPath(dstPath, err2) then
         begin
           res.ErrorMsg := 'entry "' + e.Name + '": ' + err2;
           Exit;
         end;
-        if not MovePathReplace(srcPath, dstPath, errMsg) then
-        begin
-          res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
-          Exit;
-        end;
       end;
+      { links last, and taken back if one of them cannot be moved, since they
+        may go through each other }
+      for linkPass := False to True do
+        for i := 0 to Length(cont.Entries) - 1 do
+        begin
+          e := cont.Entries[i];
+          if (e.Kind = CONTAINER_KIND_DIR) or
+             ((e.Kind = CONTAINER_KIND_SYMLINK) <> linkPass) then Continue;
+          srcPath := JoinPath(staging, e.Name);
+          if linkPass then
+            if not EntryIsSymlinkNoFollow(srcPath) then Continue;
+          dstPath := JoinPath(dest, e.Name);
+          if not MovePathReplace(srcPath, dstPath, errMsg) then
+          begin
+            res.ErrorMsg := 'entry "' + e.Name + '": ' + errMsg;
+            if linkPass then
+              for idx := 0 to i - 1 do
+                if (cont.Entries[idx].Kind = CONTAINER_KIND_SYMLINK) and
+                   not EntryIsSymlinkNoFollow(
+                     JoinPath(staging, cont.Entries[idx].Name)) then
+                begin
+                  dstPath := JoinPath(dest, cont.Entries[idx].Name);
+                  if EntryIsSymlinkNoFollow(dstPath) then
+                    RemoveFileQuiet(dstPath);
+                end;
+            Exit;
+          end;
+        end;
       if applyMeta then
         ApplyDirMetadata(dest, cont, state, input);
       RemoveTreeQuiet(staging);

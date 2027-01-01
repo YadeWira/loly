@@ -1896,6 +1896,51 @@ expect_stderr_has "destination symlink target contains a symlink" "links merge m
 expect_absent "$SL/merge-dest/s" "links merge nothing published"
 expect_no_temps "$SL" "links merge"
 
+# a link that is left out still gets its parent directories: another link was
+# judged with them there
+mkdir -p "$SL/later"
+ln -s . "$SL/later/m"
+in_dir "$SL" a -q --metadata=full -o later.llyc later
+expect_rc 0 "links later a"
+craft parent.llyc l:b:m/.. l:m/s:zz/..
+craft deepparent.llyc 'l:b:m/m/m/m/../../../..' l:m/m/m/m/s:zz/..
+for c in parent deepparent; do
+  run x -o "$SL/$c-out" "$SL/$c.llyc"
+  expect_rc 0 "x $c"
+  run x -f -o "$SL/$c-merge" "$SL/base.llyc"
+  run x -f -o "$SL/$c-merge" "$SL/$c.llyc"
+  expect_rc 0 "x $c merged"
+  for o in out merge; do
+    if [ -d "$SL/$c-$o/m" ]; then ok; else fail "links $c $o parent missing"; fi
+    run x -q -f -o "$SL/$c-$o" "$SL/later.llyc"
+    expect_rc 1 "links $c $o later x refused"
+    expect_stderr_has "cannot replace directory with file" "links $c $o later message"
+    if [ "$(realpath -m "$SL/$c-$o/b")" = "$(realpath "$SL/$c-$o")" ]; then ok; else fail "links $c $o later escape"; fi
+  done
+done
+
+# a link that cannot be created takes those backing out of it with it
+D="$(printf 'd%.0s' $(seq 200))"
+long="$(printf "$D/../%.0s" $(seq 20))eeeeeeeeeeeeeeee"
+craft nocreate.llyc "d:$D" d:eeeeeeeeeeeeeeee l:b:a/.. "l:a:$long"
+run x -o "$SL/nocreate-out" "$SL/nocreate.llyc"
+expect_rc 0 "x link that cannot be created"
+expect_stderr_has 'skipping symlink "a": cannot create symlink' "x nocreate a warning"
+expect_stderr_has 'skipping symlink "b"' "x nocreate b warning"
+if [ -L "$SL/nocreate-out/b" ]; then fail "x nocreate b kept"; else ok; fi
+chmod -R u+rwx "$SL/nocreate-out"
+
+# merging: a failed move leaves no link going through a missing one
+if [ "$(id -u)" -ne 0 ]; then
+  craft move.llyc d:d l:b:d/a/.. l:d/a:.
+  mkdir -p "$SL/move-dest/d"
+  chmod 500 "$SL/move-dest/d"
+  run x -f --no-metadata -o "$SL/move-dest" "$SL/move.llyc"
+  expect_rc 1 "x merge failed link move"
+  if [ -L "$SL/move-dest/b" ]; then fail "x merge left link b"; else ok; fi
+  chmod 700 "$SL/move-dest/d"
+fi
+
 # a length with the top bit set is a malformed container, not a crash
 craft xattr.llyc x:e
 run info "$SL/xattr.llyc"

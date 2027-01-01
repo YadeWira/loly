@@ -183,9 +183,12 @@ function ParseXattrBlob(const blob: string; out attrs: TXattrList;
 { Judge every symlink entry against all the entries, under case-sensitive and
   case-insensitive name matching.  With root <> '' the names that no entry
   provides are also looked up below that directory; diskLink then names the
-  first link found there.  Non-symlink entries get lvOk. }
+  first link found there.  extracted: root holds the entries as just written,
+  so a link entry that is not on disk there (it could not be created) is a
+  missing name.  Non-symlink entries get lvOk. }
 procedure CheckSymlinkTree(const entries: TContainerEntries;
-  const root: string; out verdicts: TLinkVerdicts; out diskLink: string);
+  const root: string; out verdicts: TLinkVerdicts; out diskLink: string;
+  extracted: Boolean = False);
 function MetadataPolicyName(policy: LongWord): string;
 function MetadataFeaturesText(features: LongWord; const sep: string): string;
 { Container entry-selection globs (--include/--exclude): case-sensitive,
@@ -977,6 +980,8 @@ type
     FMemo: array of TLinkMemo;
     FFold: Boolean;
     FRoot: string;
+    FExtracted: Boolean;
+    function Present(e: Integer): Boolean;
     procedure Push(var stack: TLinkStack; const node: TLinkNode);
     function Child(const node: TLinkNode; const name: string): TLinkNode;
     function ExactEntry(const node: TLinkNode): Integer;
@@ -986,17 +991,18 @@ type
   public
     DiskLink: string;
     constructor Create(const entries: TContainerEntries; const root: string;
-      fold: Boolean);
+      fold, extracted: Boolean);
     function Resolve(idx, depth: Integer;
       out looped, tooDeep: Boolean): TLinkVerdict;
   end;
 
 constructor TLinkWalker.Create(const entries: TContainerEntries;
-  const root: string; fold: Boolean);
+  const root: string; fold, extracted: Boolean);
 var
   i: Integer;
 begin
   inherited Create;
+  FExtracted := extracted;
   FEntries := entries;
   FRoot := root;
   FFold := fold;
@@ -1005,6 +1011,13 @@ begin
     FKeys[i] := PathKey(entries[i].Name, fold);
   SortPathKeys(FKeys, FOrder);
   SetLength(FMemo, Length(entries));
+end;
+
+{ Whether link entry e is there to be followed. }
+function TLinkWalker.Present(e: Integer): Boolean;
+begin
+  Result := (not FExtracted) or
+    EntryIsSymlinkNoFollow(JoinPath(FRoot, FEntries[e].Name));
 end;
 
 procedure TLinkWalker.Push(var stack: TLinkStack; const node: TLinkNode);
@@ -1135,7 +1148,8 @@ begin
     inDir := stack.Nodes[stack.Count - 1].IsDir;
     node := Child(stack.Nodes[stack.Count - 1], comp);
     e := ExactEntry(node);
-    if (e >= 0) and (FEntries[e].Kind = CONTAINER_KIND_SYMLINK) then
+    if (e >= 0) and (FEntries[e].Kind = CONTAINER_KIND_SYMLINK) and
+       Present(e) then
     begin
       r := Resolve(e, depth + 1, looped, tooDeep);
       if r >= lvEscape then Exit(r);
@@ -1231,7 +1245,8 @@ begin
 end;
 
 procedure CheckSymlinkTree(const entries: TContainerEntries;
-  const root: string; out verdicts: TLinkVerdicts; out diskLink: string);
+  const root: string; out verdicts: TLinkVerdicts; out diskLink: string;
+  extracted: Boolean);
 var
   walker: TLinkWalker;
   fold, looped, tooDeep, any: Boolean;
@@ -1250,7 +1265,7 @@ begin
   if not any then Exit;
   for fold := False to True do
   begin
-    walker := TLinkWalker.Create(entries, root, fold);
+    walker := TLinkWalker.Create(entries, root, fold, extracted);
     try
       for i := 0 to Length(entries) - 1 do
         if entries[i].Kind = CONTAINER_KIND_SYMLINK then
